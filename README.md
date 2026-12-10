@@ -50,6 +50,9 @@ Server integration tests against a real database run when `BRINKETASK_TEST_DATAB
 (the Nix check does it automatically). Database schema changes: edit `apps/server/src/db/schema.ts`
 and run `pnpm --filter @brinketask/server db:generate`.
 
+After changing dependencies (`pnpm-lock.yaml`), update the pnpm dependency `hash` in
+`nix/package.nix`: set it to `lib.fakeHash`, run `nix build .#brinketask` and copy the `got:` hash.
+
 ## Build
 
 ```sh
