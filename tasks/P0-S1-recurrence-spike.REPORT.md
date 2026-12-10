@@ -43,7 +43,7 @@ $ tsc --noEmit
 (exit 0, 0 errors)
 
 $ cd spikes/recurrence && pnpm test
- RUN  v5.1.2 /home/hermes/projects/brinketask-wt/spike-recurrence/spikes/recurrence
+ RUN  v5.1.2 ./spikes/recurrence
 
  Test Files  2 passed (2)
       Tests  100 passed (100)
