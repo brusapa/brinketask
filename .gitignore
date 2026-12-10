@@ -10,3 +10,4 @@ result-*
 dist/
 *.tsbuildinfo
 coverage/
+.pgdata/
