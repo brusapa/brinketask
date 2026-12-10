@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Web Push spike</title>
+<h1>Localhost Web Push</h1>
+<p id="features"></p>
+<button id="subscribe">Subscribe</button>
+<button id="send" disabled>Send in 10 seconds</button>
+<label><input id="twice" type="checkbox">Repeat with the same tag after 5 seconds</label>
+<pre id="status" role="status"></pre>
+<script type="module">
+const el = id => document.getElementById(id)
+el('features').textContent = 'Secure context: ' + isSecureContext + ' | Notification.maxActions: ' + (globalThis.Notification?.maxActions ?? 'undefined')
+const ready = navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)
+let id
+el('subscribe').onclick = async () => {
+  try {
+    if (await Notification.requestPermission() !== 'granted') throw Error('Permission required')
+    const reg = await ready
+    const key = await (await fetch('/key')).text()
+    const bytes = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+    let sub = await reg.pushManager.getSubscription()
+    if (sub && new Uint8Array(sub.options.applicationServerKey).toString() !== bytes.toString()) {
+      await sub.unsubscribe()
+      sub = null
+    }
+    sub ??= await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: bytes})
+    const response = await post('/subscriptions', sub)
+    id = response.id
+    el('send').disabled = false
+    el('status').textContent = 'Subscribed'
+  } catch (error) { el('status').textContent = String(error) }
+}
+async function post(path, value) {
+  const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(value)})
+  if (!response.ok) throw Error(await response.text())
+  return response.json()
+}
+el('send').onclick = async () => {
+  try {
+    const {tag} = await post('/send', {id, twice: el('twice').checked})
+    el('status').textContent = 'Queued ' + tag + '. Close this tab now.'
+  } catch (error) { el('status').textContent = String(error) }
+}
+</script></html>
