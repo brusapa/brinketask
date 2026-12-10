@@ -112,6 +112,10 @@ The full reviews are in `reviews/`. From now on `research/` is **frozen**: it is
 - Quick add in the MVP: `#tag`/`!prio`/`^List` shortcuts and simple dates in English. Natural-language recurrence goes to phase 2.
 - UI: the base is `design/proposals/gemini-a` (see design/ui-decisions.md).
 
+## CI and image publishing (2026-12-10)
+- **CI:** GitHub Actions on every pull request and on `main`: typecheck, lint, tests, Nix build and the NixOS module `nixosTest` (KVM on GitHub-hosted runners). Required to be green before Hermes merges.
+- **Image publishing:** from phase 1, release images are published to `ghcr.io/brusapa/brinketask` (built with Nix, tagged by version and `latest`). The NixOS module keeps building from the flake and does not depend on the registry.
+
 ## Technical consequences
 - Reminders on web: they need Web Push sent from the server (Service Worker + VAPID). The server has a reminder scheduler from the MVP.
 - Web Push on iOS only works with the PWA installed on the home screen (verify current status).

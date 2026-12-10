@@ -32,5 +32,6 @@ Bruno delegates execution. He only steps in for specification doubts, ambiguitie
 - Repository: https://github.com/brusapa/brinketask (public). Never commit secrets, credentials, internal IPs, hostnames, network ranges or personal data.
 - All docs, code, comments, commit messages and file names are in English.
 - Commits authored as `brusapa-ai <300441892+brusapa-ai@users.noreply.github.com>`. Conventional Commits style.
+- CI (GitHub Actions) must be green before merging.
 - During the initial implementation `main` is **not protected** and Bruno's approval is not required: each task still lives on its own branch with a pull request (the cross-reviews are posted on the PR), and Hermes merges once the exit criteria are met. Protection of `main` will be revisited later.
 
