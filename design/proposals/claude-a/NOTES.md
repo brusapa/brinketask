@@ -1,0 +1,11 @@
+# Proposal claude-a — "Familiar"
+
+- **Idea:** the closest to TickTick. It is dense and quiet, so the user scans a list rather than looking at cards. Light grey sidebar, white list, fixed detail panel always docked on the right (with an empty state when nothing is selected).
+- **Compared with B:** A is compact (40 px rows on one line with a divider), uses square checkboxes tinted by priority (red/orange/blue, as in TickTick) and puts the metadata on the right edge of the row (tags, icons, list, date in blue or red). The sidebar is a plain text list and search lives in the sidebar. B uses cards, a navy sidebar with tiles and a floating detail sheet.
+- **Detail:** a top bar with checkbox, date, repeat and bell icons, flag and a priority `<select>`. Then an editable title, a short property list (Date / Repeat / Reminders / Priority), the description, the checklist and the subtasks. The footer holds the list `<select>` and the tags.
+- **Quick add:** a grey bar that turns white with a blue focus ring. Date, priority, tag and list chips appear below it, and each one can be dismissed, which leaves its text as plain text. It parses `#tag`, `!high|!medium|!low`, `^List`, today/tomorrow/weekday/next week, `9am`/`21:00` and `dd/mm`.
+- **Data rules from the SPEC:** Today shows an "Overdue" section with "Postpone to today". Next 7 Days is grouped by day. Subtasks with a date also appear in the smart lists with a reference to their parent. Completing a recurring task moves it to its next date, unticks the checklist and subtasks, and records the completion in Completed. Every completion shows a 10-second toast with "Undo".
+- **Formats:** dates use `en-GB` with `Intl` and 24-hour time, as in the SPEC defaults.
+- **Accessibility:** semantic landmarks (nav/main/aside), checkboxes are `role="checkbox"` with `aria-checked`, a skip link, visible `:focus-visible` everywhere, tokens chosen for AA in both themes, and a live region for the toast. Shortcuts: `N`/`Q` quick add, `/` search, `Esc` closes the detail, `↑`/`↓` move between tasks.
+- **Theme:** semantic CSS variables. It follows `prefers-color-scheme` unless the System/Light/Dark switch forces a theme (`data-theme`, saved in localStorage).
+- **Mobile (≤760 px):** stacked panes, Lists → Tasks → Detail, with back buttons and 44–46 px touch targets.

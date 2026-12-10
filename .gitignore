@@ -1,0 +1,9 @@
+design/docs/
+node_modules/
+result
+result-*
+.direnv/
+.env
+.env.*
+*.log
+.DS_Store

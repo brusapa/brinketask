@@ -1,0 +1,3369 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BrinkeTask — Proposal A (Classic Productivity)</title>
+  <style>
+    /* ==========================================================================
+       Design Tokens — Semantic Light & Dark Themes (WCAG 2.2 AA verified)
+       ========================================================================== */
+    :root {
+      color-scheme: light dark;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+      /* Light theme defaults */
+      --bg-sidebar: #F6F8FB;
+      --bg-main: #FFFFFF;
+      --bg-detail: #FFFFFF;
+      --bg-subtle: #EFF3F8;
+      --bg-hover: #EDF2FA;
+      --bg-selected: #E8F0FE;
+      --bg-input: #F6F8FB;
+      --bg-popover: #FFFFFF;
+      --bg-backdrop: rgba(15, 23, 42, 0.42);
+
+      --text-primary: #18202C;
+      --text-secondary: #4B5565;
+      --text-muted: #5F6B7C;
+      --text-on-accent: #FFFFFF;
+
+      --border-subtle: #E4E9F0;
+      --border-strong: #CBD5E1;
+
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-soft: #E8F0FE;
+      --accent-text: #1D4ED8;
+      --focus-ring: #2563EB;
+
+      --danger: #DC2626;
+      --danger-soft: #FEF2F2;
+      --danger-border: #FECACA;
+      --warning: #B45309;
+      --warning-soft: #FFFBEB;
+      --success: #047857;
+      --success-soft: #ECFDF5;
+
+      --prio-none: #8B95A5;
+      --prio-low: #2563EB;
+      --prio-medium: #C2650A;
+      --prio-high: #DC2626;
+
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.12);
+
+      --radius-sm: 4px;
+      --radius-md: 7px;
+      --radius-lg: 10px;
+
+      --sidebar-w: 260px;
+      --detail-w: 384px;
+      --topbar-h: 52px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root[data-theme="system"] {
+        --bg-sidebar: #14171F;
+        --bg-main: #1B1F29;
+        --bg-detail: #181B24;
+        --bg-subtle: #232836;
+        --bg-hover: #252B3B;
+        --bg-selected: #1E2E4D;
+        --bg-input: #14171F;
+        --bg-popover: #222736;
+        --bg-backdrop: rgba(0, 0, 0, 0.62);
+
+        --text-primary: #F1F5F9;
+        --text-secondary: #B6C2D4;
+        --text-muted: #8F9DB2;
+        --text-on-accent: #FFFFFF;
+
+        --border-subtle: #283040;
+        --border-strong: #3A4459;
+
+        --accent: #3B82F6;
+        --accent-hover: #2563EB;
+        --accent-soft: #1C2E4F;
+        --accent-text: #7AA7FF;
+        --focus-ring: #60A5FA;
+
+        --danger: #F87171;
+        --danger-soft: #351B20;
+        --danger-border: #5E2830;
+        --warning: #FBBF24;
+        --warning-soft: #332613;
+        --success: #34D399;
+        --success-soft: #132F28;
+
+        --prio-none: #7D8BA1;
+        --prio-low: #60A5FA;
+        --prio-medium: #FBBF24;
+        --prio-high: #F87171;
+
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+        --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-sidebar: #14171F;
+      --bg-main: #1B1F29;
+      --bg-detail: #181B24;
+      --bg-subtle: #232836;
+      --bg-hover: #252B3B;
+      --bg-selected: #1E2E4D;
+      --bg-input: #14171F;
+      --bg-popover: #222736;
+      --bg-backdrop: rgba(0, 0, 0, 0.62);
+
+      --text-primary: #F1F5F9;
+      --text-secondary: #B6C2D4;
+      --text-muted: #8F9DB2;
+      --text-on-accent: #FFFFFF;
+
+      --border-subtle: #283040;
+      --border-strong: #3A4459;
+
+      --accent: #3B82F6;
+      --accent-hover: #2563EB;
+      --accent-soft: #1C2E4F;
+      --accent-text: #7AA7FF;
+      --focus-ring: #60A5FA;
+
+      --danger: #F87171;
+      --danger-soft: #351B20;
+      --danger-border: #5E2830;
+      --warning: #FBBF24;
+      --warning-soft: #332613;
+      --success: #34D399;
+      --success-soft: #132F28;
+
+      --prio-none: #7D8BA1;
+      --prio-low: #60A5FA;
+      --prio-medium: #FBBF24;
+      --prio-high: #F87171;
+
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    /* ==========================================================================
+       Base & Accessibility
+       ========================================================================== */
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--text-primary);
+      background: var(--bg-main);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, textarea, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      background: none;
+      border: none;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .skip-link {
+      position: fixed;
+      top: -48px;
+      left: 12px;
+      z-index: 1000;
+      background: var(--accent);
+      color: var(--text-on-accent);
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      font-weight: 600;
+      text-decoration: none;
+      transition: top 0.15s ease;
+    }
+    .skip-link:focus {
+      top: 12px;
+    }
+
+    /* ==========================================================================
+       3-Column Classic TickTick Layout
+       ========================================================================== */
+    .app-shell {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(320px, 1fr) var(--detail-w);
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      z-index: 30;
+    }
+
+    .sidebar-header {
+      height: var(--topbar-h);
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.015em;
+      color: var(--text-primary);
+    }
+
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: var(--text-on-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      min-width: 30px;
+      min-height: 30px;
+      border-radius: var(--radius-md);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .icon-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .sidebar-search {
+      padding: 10px 12px 6px;
+      flex-shrink: 0;
+    }
+
+    .search-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-box svg {
+      position: absolute;
+      left: 9px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .search-input {
+      width: 100%;
+      height: 32px;
+      padding: 0 28px 0 30px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-main);
+      font-size: 13px;
+      color: var(--text-primary);
+    }
+    .search-input::placeholder {
+      color: var(--text-muted);
+    }
+    .search-input:focus {
+      border-color: var(--accent);
+      outline: none;
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+
+    .search-clear {
+      position: absolute;
+      right: 4px;
+      width: 24px;
+      height: 24px;
+      border-radius: var(--radius-sm);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+    }
+    .search-clear:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 8px 14px;
+    }
+
+    .nav-group {
+      margin-bottom: 14px;
+    }
+
+    .nav-group-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    .nav-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .nav-item-btn {
+      width: 100%;
+      min-height: 34px;
+      padding: 5px 10px;
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 13.5px;
+      color: var(--text-primary);
+      text-align: left;
+      transition: background 0.1s ease;
+    }
+    .nav-item-btn:hover {
+      background: var(--bg-hover);
+    }
+    .nav-item-btn[aria-current="page"] {
+      background: var(--bg-selected);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    .nav-item-label {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-count {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      margin-left: auto;
+    }
+    .nav-item-btn[aria-current="page"] .nav-count {
+      color: var(--accent-text);
+    }
+    .nav-count.has-overdue {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .nav-icon {
+      width: 17px;
+      height: 17px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--text-secondary);
+    }
+    .nav-item-btn[aria-current="page"] .nav-icon {
+      color: var(--accent-text);
+    }
+
+    .list-color-bar {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin: 0 4px;
+    }
+
+    .folder-toggle {
+      width: 100%;
+      min-height: 30px;
+      padding: 4px 8px;
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-align: left;
+    }
+    .folder-toggle:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+    .folder-chevron {
+      transition: transform 0.15s ease;
+      flex-shrink: 0;
+    }
+    .folder-toggle[aria-expanded="false"] .folder-chevron {
+      transform: rotate(-90deg);
+    }
+    .folder-children {
+      list-style: none;
+      margin: 1px 0 4px 0;
+      padding: 0 0 0 12px;
+    }
+    .folder-children[hidden] {
+      display: none;
+    }
+
+    .sidebar-footer {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .theme-switcher {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--bg-subtle);
+      padding: 2px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .theme-btn {
+      min-height: 28px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .theme-btn:hover {
+      color: var(--text-primary);
+    }
+    .theme-btn[aria-pressed="true"] {
+      background: var(--bg-main);
+      color: var(--accent-text);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .tz-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 0 2px;
+    }
+
+    /* ==========================================================================
+       Center Column — Task List & Quick Add
+       ========================================================================== */
+    .main-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg-main);
+      border-right: 1px solid var(--border-subtle);
+    }
+
+    .main-header {
+      height: var(--topbar-h);
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .main-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .mobile-menu-btn {
+      display: none;
+    }
+
+    .view-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .view-date-sub {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .main-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .sort-select {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    /* Quick Add Bar */
+    .quick-add-wrap {
+      padding: 12px 20px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .quick-add-box {
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      border-radius: var(--radius-md);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+    }
+    .quick-add-box:focus-within {
+      background: var(--bg-main);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+
+    .quick-add-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 6px 4px 11px;
+    }
+
+    .quick-add-plus {
+      color: var(--accent-text);
+      display: inline-flex;
+      flex-shrink: 0;
+    }
+
+    .quick-add-input {
+      flex: 1;
+      min-width: 0;
+      height: 32px;
+      border: none;
+      background: transparent;
+      font-size: 14px;
+      color: var(--text-primary);
+    }
+    .quick-add-input:focus {
+      outline: none;
+    }
+    .quick-add-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .quick-add-submit {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 5px;
+      background: var(--accent);
+      color: var(--text-on-accent);
+      font-size: 12.5px;
+      font-weight: 600;
+      flex-shrink: 0;
+      transition: background 0.12s ease;
+    }
+    .quick-add-submit:hover {
+      background: var(--accent-hover);
+    }
+    .quick-add-submit:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .quick-chips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 0 11px 8px 33px;
+    }
+    .quick-chips:empty {
+      display: none;
+    }
+
+    .parsed-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+    }
+    .parsed-chip.chip-prio-high {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+    .parsed-chip.chip-prio-medium {
+      background: var(--warning-soft);
+      color: var(--warning);
+    }
+    .parsed-chip.chip-tag {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+    .parsed-chip button {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      line-height: 1;
+      opacity: 0.8;
+    }
+    .parsed-chip button:hover {
+      opacity: 1;
+      background: rgba(128, 128, 128, 0.2);
+    }
+
+    .quick-hint {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .quick-hint kbd {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+
+    /* Task List Stream */
+    .task-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 12px 32px;
+    }
+
+    .task-section {
+      margin-bottom: 14px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      gap: 8px;
+    }
+
+    .section-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      min-height: 26px;
+    }
+    .section-toggle.overdue-title {
+      color: var(--danger);
+    }
+
+    .section-count {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .section-action {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent-text);
+      padding: 3px 8px;
+      border-radius: var(--radius-sm);
+    }
+    .section-action:hover {
+      background: var(--accent-soft);
+    }
+
+    .task-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .task-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      border-bottom: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: background 0.1s ease;
+    }
+    .task-row:last-child {
+      border-bottom-color: transparent;
+    }
+    .task-row:hover {
+      background: var(--bg-hover);
+    }
+    .task-row.is-selected {
+      background: var(--bg-selected);
+    }
+    .task-row.is-completed .task-row-title {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    /* TickTick-inspired rounded square checkbox */
+    .task-check {
+      width: 18px;
+      height: 18px;
+      min-width: 18px;
+      margin-top: 1px;
+      border-radius: 4px;
+      border: 1.8px solid var(--prio-none);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      color: var(--text-on-accent);
+      transition: background 0.12s ease, border-color 0.12s ease;
+      position: relative;
+    }
+    /* Expand accessible touch hit area to >= 28px */
+    .task-check::after {
+      content: "";
+      position: absolute;
+      inset: -6px;
+    }
+    .task-check[data-prio="low"] { border-color: var(--prio-low); }
+    .task-check[data-prio="medium"] { border-color: var(--prio-medium); }
+    .task-check[data-prio="high"] { border-color: var(--prio-high); background: rgba(220, 38, 38, 0.06); }
+    .task-check:hover {
+      background: var(--bg-subtle);
+    }
+    .task-check[aria-checked="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .task-row-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .task-row-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .task-row-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task-row-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meta-due {
+      color: var(--accent-text);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .meta-due.is-overdue {
+      color: var(--danger);
+      font-weight: 600;
+    }
+    .meta-due.is-muted {
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    .meta-icon {
+      display: inline-flex;
+      align-items: center;
+      color: var(--text-muted);
+    }
+    .meta-icon.is-active {
+      color: var(--accent-text);
+    }
+
+    .task-row-sub {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .parent-ref {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+    }
+
+    .mini-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mini-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 6px;
+      height: 18px;
+      border-radius: 4px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .mini-list-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 48px 20px;
+      color: var(--text-muted);
+    }
+    .empty-state p {
+      margin: 8px 0 0;
+      font-size: 13.5px;
+    }
+
+    /* ==========================================================================
+       Right Column — Fixed Task Detail Inspector
+       ========================================================================== */
+    .detail-pane {
+      background: var(--bg-detail);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+    }
+
+    .detail-topbar {
+      height: var(--topbar-h);
+      padding: 0 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .detail-topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .mobile-back-btn {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent-text);
+      padding: 4px 8px 4px 2px;
+      border-radius: var(--radius-md);
+    }
+
+    .detail-due-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+    .detail-due-pill.is-overdue {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .detail-topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .prio-select {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .prio-select[data-prio="high"] { color: var(--prio-high); border-color: var(--danger-border); }
+    .prio-select[data-prio="medium"] { color: var(--prio-medium); }
+    .prio-select[data-prio="low"] { color: var(--prio-low); }
+
+    .detail-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .detail-title-input {
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: var(--radius-md);
+      padding: 4px 6px;
+      margin: -4px -6px;
+      background: transparent;
+      font-size: 17px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--text-primary);
+    }
+    .detail-title-input:hover {
+      background: var(--bg-hover);
+    }
+    .detail-title-input:focus {
+      background: var(--bg-input);
+      border-color: var(--accent);
+      outline: none;
+    }
+
+    .detail-desc {
+      width: 100%;
+      min-height: 64px;
+      resize: vertical;
+      border: 1px solid transparent;
+      border-radius: var(--radius-md);
+      padding: 6px;
+      margin: -4px -6px;
+      background: transparent;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+    .detail-desc:hover {
+      background: var(--bg-hover);
+    }
+    .detail-desc:focus {
+      background: var(--bg-input);
+      border-color: var(--accent);
+      color: var(--text-primary);
+      outline: none;
+    }
+
+    .detail-block {
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .detail-block-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .meta-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+
+    .meta-row-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+      min-height: 28px;
+    }
+
+    .meta-row-val {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 6px;
+      text-align: right;
+    }
+
+    .inline-select {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      font-size: 12.5px;
+      color: var(--text-primary);
+    }
+
+    .chip-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 26px;
+      padding: 2px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      font-size: 12px;
+      color: var(--text-primary);
+    }
+    .chip-btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+    .chip-btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    .reminder-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 100%;
+    }
+
+    .reminder-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      font-size: 12.5px;
+    }
+
+    .reminder-item-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-primary);
+    }
+
+    .snooze-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .snooze-btn {
+      height: 24px;
+      padding: 0 7px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-main);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .snooze-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent-text);
+    }
+
+    /* Subtasks & Checklist inside Detail */
+    .progress-bar-track {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+
+    .sub-items-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sub-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 5px 6px;
+      border-radius: var(--radius-md);
+    }
+    .sub-item:hover {
+      background: var(--bg-hover);
+    }
+
+    .sub-item-text {
+      flex: 1;
+      min-width: 0;
+      font-size: 13px;
+      color: var(--text-primary);
+    }
+    .sub-item.is-done .sub-item-text {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    .sub-item-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--accent-text);
+      margin-top: 2px;
+    }
+
+    .inline-add-form {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .inline-add-input {
+      flex: 1;
+      height: 30px;
+      padding: 0 8px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      font-size: 13px;
+    }
+    .inline-add-input:focus {
+      border-color: var(--accent);
+      outline: none;
+    }
+
+    .detail-footer {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+    }
+
+    .tag-cloud {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
+    .tag-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-main);
+      color: var(--text-secondary);
+    }
+    .tag-toggle[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    /* Toast with Undo */
+    .toast-region {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 100;
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: var(--radius-lg);
+      background: #18202C;
+      color: #F8FAFC;
+      box-shadow: var(--shadow-md);
+      font-size: 13px;
+      max-width: calc(100vw - 32px);
+      animation: toastIn 0.18s ease-out;
+    }
+
+    :root[data-theme="dark"] .toast {
+      background: #2C354A;
+      border: 1px solid var(--border-strong);
+    }
+
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .toast-undo {
+      color: #7AA7FF;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: var(--radius-sm);
+    }
+    .toast-undo:hover {
+      background: rgba(255, 255, 255, 0.12);
+    }
+
+    .toast-close {
+      color: #CBD5E1;
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-sm);
+    }
+    .toast-close:hover {
+      background: rgba(255, 255, 255, 0.12);
+    }
+
+    .drawer-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: var(--bg-backdrop);
+      z-index: 25;
+    }
+
+    /* ==========================================================================
+       Responsive — Tablet & Mobile (390px stacked navigation)
+       ========================================================================== */
+    @media (max-width: 1024px) {
+      .app-shell {
+        grid-template-columns: var(--sidebar-w) 1fr;
+      }
+      .detail-pane {
+        position: fixed;
+        inset: 0 0 0 auto;
+        width: min(420px, 100vw);
+        z-index: 40;
+        border-left: 1px solid var(--border-subtle);
+        box-shadow: var(--shadow-md);
+        transform: translateX(100%);
+        transition: transform 0.2s ease;
+      }
+      .app-shell.detail-open .detail-pane {
+        transform: translateX(0);
+      }
+      .mobile-back-btn {
+        display: inline-flex;
+      }
+    }
+
+    @media (max-width: 768px) {
+      .app-shell {
+        grid-template-columns: 1fr;
+      }
+      .mobile-menu-btn {
+        display: inline-flex;
+      }
+      .sidebar {
+        position: fixed;
+        inset: 0 auto 0 0;
+        width: min(296px, 84vw);
+        transform: translateX(-100%);
+        transition: transform 0.2s ease;
+        box-shadow: var(--shadow-md);
+      }
+      .app-shell.sidebar-open .sidebar {
+        transform: translateX(0);
+      }
+      .app-shell.sidebar-open .drawer-backdrop {
+        display: block;
+      }
+      .main-pane {
+        border-right: none;
+      }
+      .main-header {
+        padding: 0 12px;
+      }
+      .quick-add-wrap {
+        padding: 10px 12px;
+      }
+      .task-stream {
+        padding: 6px 8px 80px;
+      }
+      .detail-pane {
+        width: 100vw;
+        border-left: none;
+      }
+      .view-date-sub {
+        display: none;
+      }
+      .quick-hint {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-tasks" class="skip-link">Skip to task list</a>
+
+  <div class="app-shell" id="appShell">
+    <div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+
+    <!-- ====================================================================
+         LEFT COLUMN: Sidebar Navigation
+         ==================================================================== -->
+    <aside class="sidebar" id="sidebar" aria-label="Task lists and filters">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+          </span>
+          <span>BrinkeTask</span>
+        </div>
+        <button type="button" class="icon-btn mobile-menu-btn" id="closeSidebarBtn" aria-label="Close navigation menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-search">
+        <div class="search-box">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+          <label for="searchInput" class="sr-only">Search tasks</label>
+          <input type="search" id="searchInput" class="search-input" placeholder="Search tasks ( / )" autocomplete="off">
+          <button type="button" class="search-clear" id="clearSearchBtn" aria-label="Clear search" hidden>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav" aria-label="Smart lists, folders, lists, and tags"></nav>
+
+      <div class="sidebar-footer">
+        <div class="theme-switcher" role="group" aria-label="Color theme">
+          <button type="button" class="theme-btn" data-theme-choice="system" aria-pressed="true">System</button>
+          <button type="button" class="theme-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
+        <div class="tz-bar">
+          <span>Europe/Madrid · 24h</span>
+          <span>10/12/2026</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ====================================================================
+         CENTER COLUMN: View Header, Quick Add & Task Stream
+         ==================================================================== -->
+    <main class="main-pane" id="main-tasks" tabindex="-1">
+      <header class="main-header">
+        <div class="main-header-left">
+          <button type="button" class="icon-btn mobile-menu-btn" id="openSidebarBtn" aria-label="Open navigation menu" aria-controls="sidebar" aria-expanded="false">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+          </button>
+          <h1 class="view-title" id="viewTitle">Today</h1>
+          <span class="view-date-sub" id="viewSubtitle">Thu, 10/12/2026</span>
+        </div>
+        <div class="main-header-actions">
+          <label for="sortSelect" class="sr-only">Sort tasks</label>
+          <select id="sortSelect" class="sort-select" aria-label="Sort tasks">
+            <option value="manual">Sort: Manual</option>
+            <option value="due">Sort: Due date</option>
+            <option value="priority">Sort: Priority</option>
+          </select>
+        </div>
+      </header>
+
+      <section class="quick-add-wrap" aria-label="Quick add task">
+        <form id="quickAddForm" class="quick-add-box" autocomplete="off">
+          <div class="quick-add-row">
+            <span class="quick-add-plus" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </span>
+            <label for="quickAddInput" class="sr-only">Quick add task</label>
+            <input
+              type="text"
+              id="quickAddInput"
+              class="quick-add-input"
+              placeholder='Add task… e.g. "Call mom tomorrow 9am #family !high"'
+            >
+            <button type="submit" class="quick-add-submit" id="quickAddSubmit" disabled>Add</button>
+          </div>
+          <div class="quick-chips" id="quickChips" aria-live="polite"></div>
+        </form>
+        <div class="quick-hint">
+          <span>Supports dates (<code>today</code>, <code>tomorrow</code>, <code>15/12</code>, <code>9am</code>/<code>21:00</code>), <code>#tag</code>, <code>!high</code>, <code>^List</code></span>
+          <span><kbd>N</kbd> New · <kbd>/</kbd> Search · <kbd>↑</kbd><kbd>↓</kbd> Move</span>
+        </div>
+      </section>
+
+      <div class="task-stream" id="taskStream" role="region" aria-label="Tasks"></div>
+    </main>
+
+    <!-- ====================================================================
+         RIGHT COLUMN: Fixed Task Detail Panel
+         ==================================================================== -->
+    <aside class="detail-pane" id="detailPane" aria-label="Task details"></aside>
+  </div>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      /* ======================================================================
+         Constants & Reference Date (Thu 10/12/2026, Europe/Madrid)
+         ====================================================================== */
+      const TODAY = "2026-12-10";
+      const TOMORROW = "2026-12-11";
+      const NOW_MINUTES = 14 * 60 + 30; // 14:30 local time for realistic overdue check
+
+      const ICONS = {
+        today: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><text x="12" y="18.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" stroke="none">10</text></svg>',
+        tomorrow: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>',
+        next7: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></svg>',
+        inbox: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+        completed: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+        folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+        chevron: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+        tag: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>',
+        repeat: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
+        bell: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+        check: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+        subtask: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
+        checklist: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+        calendar: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+        pin: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+        trash: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
+        skip: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>',
+        back: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
+        x: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>'
+      };
+
+      /* ======================================================================
+         Initial Realistic Dataset
+         ====================================================================== */
+      const state = {
+        view: { type: "smart", id: "today" }, // smart | list | tag
+        sort: "manual",
+        search: "",
+        selectedTaskId: "t-backup",
+        collapsedFolders: {},
+        collapsedSections: {},
+        dismissedChips: new Set(),
+        theme: "system",
+        toastTimer: null,
+        undoAction: null,
+
+        folders: [
+          { id: "f-projects", name: "Projects" },
+          { id: "f-personal", name: "Personal" }
+        ],
+
+        lists: [
+          { id: "inbox", name: "Inbox", color: "#2563EB", folderId: null, isInbox: true },
+          { id: "l-brinke", name: "BrinkeTask", color: "#2563EB", folderId: "f-projects" },
+          { id: "l-server", name: "Home Server", color: "#7C3AED", folderId: "f-projects" },
+          { id: "l-bills", name: "Home & Bills", color: "#059669", folderId: "f-personal" },
+          { id: "l-family", name: "Family", color: "#D97706", folderId: "f-personal" },
+          { id: "l-errands", name: "Errands", color: "#DB2777", folderId: "f-personal" },
+          { id: "l-health", name: "Health", color: "#0891B2", folderId: "f-personal" }
+        ],
+
+        tags: [
+          { id: "selfhost", name: "selfhost", color: "#7C3AED" },
+          { id: "finance", name: "finance", color: "#059669" },
+          { id: "family", name: "family", color: "#D97706" },
+          { id: "errands", name: "errands", color: "#DB2777" },
+          { id: "health", name: "health", color: "#0891B2" },
+          { id: "urgent", name: "urgent", color: "#DC2626" }
+        ],
+
+        tasks: [
+          {
+            id: "t-bill",
+            title: "Pay electricity bill",
+            description: "Review December invoice PDF and confirm SEPA direct debit cleared on the joint account.",
+            listId: "l-bills",
+            priority: "high",
+            tags: ["finance"],
+            dueDate: "2026-12-08",
+            dueTime: null,
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: ["On day at 06:00"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 1
+          },
+          {
+            id: "t-cert",
+            title: "Renew Caddy internal TLS root cert on laptop",
+            description: "Import the example.test internal CA certificate into Firefox so example.test loads without warnings.",
+            listId: "l-server",
+            priority: "medium",
+            tags: ["selfhost"],
+            dueDate: "2026-12-09",
+            dueTime: "18:00",
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: ["15 min before (17:45)"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 2
+          },
+          {
+            id: "t-backup",
+            title: "Weekly server backup & ZFS scrub check",
+            description: "Verify off-site BorgBackup snapshot integrity and inspect ZFS pool health before weekend NixOS updates.",
+            listId: "l-server",
+            priority: "high",
+            tags: ["selfhost"],
+            dueDate: "2026-12-10",
+            dueTime: "20:00",
+            pinnedTz: false,
+            recurrence: "weekly",
+            repeatFrom: "due",
+            reminders: ["30 min before (19:30)", "At due time (20:00)"],
+            completed: false,
+            completedAt: null,
+            subtasks: [
+              { id: "st-b1", title: "Inspect SMART NVMe health report", done: false, dueDate: "2026-12-10", dueTime: "19:45", reminder: "At due time" },
+              { id: "st-b2", title: "Prune old Podman build cache", done: true, dueDate: null, dueTime: null, reminder: null }
+            ],
+            checklist: [
+              { id: "cl-b1", text: "Check zpool status for zero read/write errors", done: true },
+              { id: "cl-b2", text: "Confirm latest Borg archive on Storage Box", done: true },
+              { id: "cl-b3", text: "Verify PostgreSQL dump size in /var/backups/pg", done: false },
+              { id: "cl-b4", text: "Check systemd failed units", done: false }
+            ],
+            order: 3
+          },
+          {
+            id: "t-phase0",
+            title: "Prepare BrinkeTask Phase 0 kickoff",
+            description: "Finalize monorepo skeleton, NixOS 26.11 flake check, and Pocket ID test container setup on hermes.",
+            listId: "l-brinke",
+            priority: "high",
+            tags: ["selfhost", "urgent"],
+            dueDate: "2026-12-10",
+            dueTime: "16:30",
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: ["10 min before (16:20)"],
+            completed: false,
+            completedAt: null,
+            subtasks: [
+              { id: "st-p1", title: "Draft DATA-MODEL.md and review migrations", done: true, dueDate: null, dueTime: null, reminder: null },
+              { id: "st-p2", title: "Test Web Push action buttons in Firefox & Chrome", done: false, dueDate: "2026-12-10", dueTime: "17:30", reminder: "At due time" },
+              { id: "st-p3", title: "Verify Nix flake OCI image on Podman", done: false, dueDate: "2026-12-11", dueTime: "10:00", reminder: "15 min before" }
+            ],
+            checklist: [
+              { id: "cl-p1", text: "Confirm nixos-26.11 nixpkgs pin", done: true },
+              { id: "cl-p2", text: "Add Caddy reverse proxy route for example.test", done: false },
+              { id: "cl-p3", text: "Document BRINKETASK_* env variables", done: false }
+            ],
+            order: 4
+          },
+          {
+            id: "t-groceries",
+            title: "Buy groceries for weekend dinner",
+            description: "Stop by the neighbourhood market on the way back home.",
+            listId: "l-errands",
+            priority: "low",
+            tags: ["errands", "family"],
+            dueDate: "2026-12-10",
+            dueTime: null,
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: ["On day at 06:00"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [
+              { id: "cl-g1", text: "Sourdough bread", done: true },
+              { id: "cl-g2", text: "Extra virgin olive oil", done: true },
+              { id: "cl-g3", text: "Fresh salmon fillets (600 g)", done: false },
+              { id: "cl-g4", text: "Cherry tomatoes & fresh basil", done: false },
+              { id: "cl-g5", text: "Sparkling water (6-pack)", done: false }
+            ],
+            order: 5
+          },
+          {
+            id: "t-vitamins",
+            title: "Take evening vitamin D & magnesium",
+            description: "Take after dinner with a full glass of water.",
+            listId: "l-health",
+            priority: "none",
+            tags: ["health"],
+            dueDate: "2026-12-10",
+            dueTime: "21:00",
+            pinnedTz: false,
+            recurrence: "daily",
+            repeatFrom: "completion",
+            reminders: ["At due time (21:00)"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 6
+          },
+          {
+            id: "t-mom",
+            title: "Call mom about Christmas train tickets",
+            description: "Check morning AVE departures on 23/12 and reserve adjacent seats.",
+            listId: "l-family",
+            priority: "medium",
+            tags: ["family"],
+            dueDate: "2026-12-11",
+            dueTime: "09:00",
+            pinnedTz: true,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: ["10 min before (08:50)", "At due time (09:00)"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 7
+          },
+          {
+            id: "t-dentist",
+            title: "Dentist annual checkup",
+            description: "Clínica Dental Centro, 2nd floor. Bring health insurance card.",
+            listId: "l-health",
+            priority: "medium",
+            tags: ["health"],
+            dueDate: "2026-12-11",
+            dueTime: "11:30",
+            pinnedTz: true,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: ["1 hour before (10:30)", "1 day before at 09:00"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 8
+          },
+          {
+            id: "t-plants",
+            title: "Water indoor plants",
+            description: "Monstera, ficus, and balcony rosemary.",
+            listId: "l-bills",
+            priority: "low",
+            tags: ["errands"],
+            dueDate: "2026-12-12",
+            dueTime: null,
+            pinnedTz: false,
+            recurrence: "weekly",
+            repeatFrom: "due",
+            reminders: ["On day at 09:00"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 9
+          },
+          {
+            id: "t-budget",
+            title: "Monthly budget reconciliation",
+            description: "Export bank CSV, categorize recurring subscriptions, and update savings goal.",
+            listId: "l-bills",
+            priority: "medium",
+            tags: ["finance"],
+            dueDate: "2026-12-14",
+            dueTime: "19:00",
+            pinnedTz: false,
+            recurrence: "monthly",
+            repeatFrom: "due",
+            reminders: ["1 day before at 06:00"],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 10
+          },
+          {
+            id: "t-gloves",
+            title: "Order winter cycling gloves",
+            description: "Windproof, touchscreen-compatible, size L.",
+            listId: "l-errands",
+            priority: "low",
+            tags: ["errands"],
+            dueDate: "2026-12-15",
+            dueTime: null,
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: [],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 11
+          },
+          {
+            id: "t-inbox1",
+            title: "Research UnifiedPush providers for GrapheneOS",
+            description: "Compare self-hosted ntfy vs MollySocket for future Android notification transport.",
+            listId: "inbox",
+            priority: "low",
+            tags: ["selfhost"],
+            dueDate: null,
+            dueTime: null,
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: [],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 12
+          },
+          {
+            id: "t-inbox2",
+            title: "Review Temporal API DST disambiguation rules",
+            description: "Check 'compatible' mode behaviour for Europe/Madrid spring-forward gap (02:30 -> 03:30).",
+            listId: "inbox",
+            priority: "none",
+            tags: [],
+            dueDate: null,
+            dueTime: null,
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: [],
+            completed: false,
+            completedAt: null,
+            subtasks: [],
+            checklist: [],
+            order: 13
+          },
+          {
+            id: "t-comp1",
+            title: "Submit quarterly VAT return",
+            description: "Filed via tax portal and archived PDF receipt.",
+            listId: "l-bills",
+            priority: "high",
+            tags: ["finance"],
+            dueDate: "2026-12-10",
+            dueTime: null,
+            pinnedTz: false,
+            recurrence: null,
+            repeatFrom: "due",
+            reminders: [],
+            completed: true,
+            completedAt: "2026-12-10 09:42",
+            subtasks: [],
+            checklist: [],
+            order: 14
+          }
+        ],
+
+        /* Immutable completion history for recurring occurrences (task_completions) */
+        completionLog: [
+          {
+            id: "rec-c1",
+            taskId: "t-vitamins",
+            title: "Take evening vitamin D & magnesium",
+            listId: "l-health",
+            priority: "none",
+            tags: ["health"],
+            recurrence: "daily",
+            completedAt: "2026-12-09 21:14"
+          },
+          {
+            id: "rec-c2",
+            taskId: "t-backup",
+            title: "Weekly server backup & ZFS scrub check",
+            listId: "l-server",
+            priority: "high",
+            tags: ["selfhost"],
+            recurrence: "weekly",
+            completedAt: "2026-12-03 20:18"
+          }
+        ]
+      };
+
+      /* ======================================================================
+         Date & Formatting Helpers (European dd/mm/yyyy, 24h)
+         ====================================================================== */
+      function parseISO(iso) {
+        const [y, m, d] = iso.split("-").map(Number);
+        return new Date(Date.UTC(y, m - 1, d));
+      }
+
+      function toISO(date) {
+        const y = date.getUTCFullYear();
+        const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+        const d = String(date.getUTCDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+      }
+
+      function addDays(iso, days) {
+        const dt = parseISO(iso);
+        dt.setUTCDate(dt.getUTCDate() + days);
+        return toISO(dt);
+      }
+
+      function addMonths(iso, months) {
+        const [y, m, d] = iso.split("-").map(Number);
+        const targetMonth = m - 1 + months;
+        const targetYear = y + Math.floor(targetMonth / 12);
+        const normMonth = ((targetMonth % 12) + 12) % 12;
+        const lastDay = new Date(Date.UTC(targetYear, normMonth + 1, 0)).getUTCDate();
+        const day = Math.min(d, lastDay);
+        return `${targetYear}-${String(normMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+
+      function diffDays(isoA, isoB) {
+        return Math.round((parseISO(isoA) - parseISO(isoB)) / 86400000);
+      }
+
+      function weekdayShort(iso) {
+        return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parseISO(iso).getUTCDay()];
+      }
+
+      function formatEuroDate(iso, withYear = false) {
+        if (!iso) return "";
+        const [y, m, d] = iso.split("-");
+        return withYear ? `${d}/${m}/${y}` : `${d}/${m}`;
+      }
+
+      function formatDueLabel(dueDate, dueTime) {
+        if (!dueDate) return "";
+        const delta = diffDays(dueDate, TODAY);
+        let dayPart = "";
+        if (delta === 0) dayPart = "Today";
+        else if (delta === 1) dayPart = "Tomorrow";
+        else if (delta === -1) dayPart = "Yesterday";
+        else if (delta > 1 && delta <= 6) dayPart = `${weekdayShort(dueDate)} ${formatEuroDate(dueDate)}`;
+        else dayPart = formatEuroDate(dueDate);
+        return dueTime ? `${dayPart}, ${dueTime}` : dayPart;
+      }
+
+      function isOverdue(dueDate, dueTime) {
+        if (!dueDate) return false;
+        if (dueDate < TODAY) return true;
+        if (dueDate === TODAY && dueTime) {
+          const [h, m] = dueTime.split(":").map(Number);
+          return (h * 60 + m) < NOW_MINUTES;
+        }
+        return false;
+      }
+
+      function recurrenceLabel(rule, dueDate) {
+        if (!rule) return "None";
+        const wd = dueDate ? weekdayShort(dueDate) : "Thu";
+        const dayNum = dueDate ? Number(dueDate.split("-")[2]) : 10;
+        switch (rule) {
+          case "daily": return "Daily";
+          case "weekdays": return "Weekdays (Mon–Fri)";
+          case "weekly": return `Weekly on ${wd}`;
+          case "monthly": return `Monthly on day ${dayNum}`;
+          case "yearly": return `Yearly on ${formatEuroDate(dueDate || TODAY)}`;
+          default: return rule;
+        }
+      }
+
+      function nextRecurrenceDate(rule, baseDate) {
+        let next = baseDate || TODAY;
+        do {
+          if (rule === "daily") next = addDays(next, 1);
+          else if (rule === "weekdays") {
+            next = addDays(next, 1);
+            while ([0, 6].includes(parseISO(next).getUTCDay())) next = addDays(next, 1);
+          } else if (rule === "weekly") next = addDays(next, 7);
+          else if (rule === "monthly") next = addMonths(next, 1);
+          else if (rule === "yearly") next = addMonths(next, 12);
+          else return addDays(next, 7);
+        } while (next <= TODAY);
+        return next;
+      }
+
+      function prioRank(p) {
+        return { high: 3, medium: 2, low: 1, none: 0 }[p] || 0;
+      }
+
+      function escapeHtml(str) {
+        return String(str ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function getList(id) {
+        return state.lists.find(l => l.id === id) || state.lists[0];
+      }
+
+      function getTag(id) {
+        return state.tags.find(t => t.id === id);
+      }
+
+      /* ======================================================================
+         Quick Add Natural Language Parser (Deterministic English Grammar)
+         ====================================================================== */
+      function parseQuickAdd(raw) {
+        const result = {
+          title: raw,
+          dueDate: null,
+          dueTime: null,
+          priority: null,
+          tags: [],
+          listId: null,
+          chips: []
+        };
+        if (!raw.trim()) return result;
+
+        let working = raw;
+
+        // 1. Priority (!high | !medium | !med | !low)
+        const prioMatch = working.match(/(?:^|\s)!(high|medium|med|low)\b/i);
+        if (prioMatch && !state.dismissedChips.has("priority")) {
+          const val = prioMatch[1].toLowerCase() === "med" ? "medium" : prioMatch[1].toLowerCase();
+          result.priority = val;
+          result.chips.push({ key: "priority", type: "priority", value: val, label: `Priority: ${val[0].toUpperCase() + val.slice(1)}` });
+          working = working.replace(prioMatch[0], " ");
+        }
+
+        // 2. Tags (#tag matching existing tags)
+        const tagRegex = /(?:^|\s)#([a-z0-9_-]+)/gi;
+        let tm;
+        const foundTags = [];
+        while ((tm = tagRegex.exec(working)) !== null) {
+          const existing = state.tags.find(t => t.id.toLowerCase() === tm[1].toLowerCase());
+          if (existing && !state.dismissedChips.has(`tag:${existing.id}`) && !foundTags.includes(existing.id)) {
+            foundTags.push(existing.id);
+            result.tags.push(existing.id);
+            result.chips.push({ key: `tag:${existing.id}`, type: "tag", value: existing.id, label: `#${existing.name}`, color: existing.color });
+          }
+        }
+        foundTags.forEach(tid => {
+          working = working.replace(new RegExp(`(?:^|\\s)#${tid}\\b`, "i"), " ");
+        });
+
+        // 3. List (^ListName matching existing lists)
+        const listMatch = working.match(/(?:^|\s)\^([a-z0-9&-]+)/i);
+        if (listMatch && !state.dismissedChips.has("list")) {
+          const q = listMatch[1].toLowerCase();
+          const matched = state.lists.find(l => l.name.toLowerCase().replace(/\s+/g, "").startsWith(q) || l.name.toLowerCase().startsWith(q));
+          if (matched) {
+            result.listId = matched.id;
+            result.chips.push({ key: "list", type: "list", value: matched.id, label: `List: ${matched.name}`, color: matched.color });
+            working = working.replace(listMatch[0], " ");
+          }
+        }
+
+        // 4. Date keywords: today, tomorrow, next week, weekday, dd/mm
+        if (!state.dismissedChips.has("date")) {
+          const datePatterns = [
+            { re: /(?:^|\s)\btoday\b/i, fn: () => TODAY },
+            { re: /(?:^|\s)\b(?:tomorrow|tmr)\b/i, fn: () => TOMORROW },
+            { re: /(?:^|\s)\bnext week\b/i, fn: () => "2026-12-14" },
+            { re: /(?:^|\s)\b(mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday|sun|sunday)\b/i, fn: (m) => {
+              const map = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+              const target = map[m[1].slice(0, 3).toLowerCase()];
+              const curr = parseISO(TODAY).getUTCDay();
+              const delta = ((target - curr + 7) % 7) || 7;
+              return addDays(TODAY, delta);
+            }},
+            { re: /(?:^|\s)\b(\d{1,2})\/(\d{1,2})\b/, fn: (m) => {
+              const dd = Number(m[1]), mm = Number(m[2]);
+              if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+                return `2026-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+              }
+              return null;
+            }}
+          ];
+
+          for (const dp of datePatterns) {
+            const m = working.match(dp.re);
+            if (m) {
+              const parsed = dp.fn(m);
+              if (parsed) {
+                result.dueDate = parsed;
+                working = working.replace(m[0], " ");
+                break;
+              }
+            }
+          }
+        }
+
+        // 5. Time (9am, 9:30pm, 21:00)
+        if (!state.dismissedChips.has("time")) {
+          const time12 = working.match(/(?:^|\s)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+          const time24 = working.match(/(?:^|\s)\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+          if (time12) {
+            let h = Number(time12[1]);
+            const min = time12[2] ? Number(time12[2]) : 0;
+            const mer = time12[3].toLowerCase();
+            if (mer === "pm" && h < 12) h += 12;
+            if (mer === "am" && h === 12) h = 0;
+            if (h <= 23 && min <= 59) {
+              result.dueTime = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+              if (!result.dueDate) result.dueDate = TODAY;
+              working = working.replace(time12[0], " ");
+            }
+          } else if (time24) {
+            result.dueTime = `${String(Number(time24[1])).padStart(2, "0")}:${time24[2]}`;
+            if (!result.dueDate) result.dueDate = TODAY;
+            working = working.replace(time24[0], " ");
+          }
+        }
+
+        if (result.dueDate) {
+          result.chips.unshift({
+            key: result.dueTime ? "time" : "date",
+            type: "date",
+            label: formatDueLabel(result.dueDate, result.dueTime)
+          });
+        }
+
+        result.title = working.replace(/\s+/g, " ").trim() || raw.trim();
+        return result;
+      }
+
+      /* ======================================================================
+         Task Queries & Smart List Counters
+         ====================================================================== */
+      function getOpenTasks() {
+        return state.tasks.filter(t => !t.completed);
+      }
+
+      function getDatedSubtaskEntries(datePredicate) {
+        const entries = [];
+        for (const t of getOpenTasks()) {
+          for (const st of t.subtasks) {
+            if (!st.done && st.dueDate && datePredicate(st.dueDate)) {
+              entries.push({
+                isSubtaskRow: true,
+                id: st.id,
+                parentId: t.id,
+                parentTitle: t.title,
+                title: st.title,
+                dueDate: st.dueDate,
+                dueTime: st.dueTime,
+                reminder: st.reminder,
+                listId: t.listId,
+                priority: t.priority,
+                tags: []
+              });
+            }
+          }
+        }
+        return entries;
+      }
+
+      function countSmart(id) {
+        const open = getOpenTasks();
+        if (id === "today") {
+          const own = open.filter(t => t.dueDate && t.dueDate <= TODAY).length;
+          const subs = getDatedSubtaskEntries(d => d <= TODAY).length;
+          return own + subs;
+        }
+        if (id === "tomorrow") {
+          const own = open.filter(t => t.dueDate === TOMORROW).length;
+          const subs = getDatedSubtaskEntries(d => d === TOMORROW).length;
+          return own + subs;
+        }
+        if (id === "next7") {
+          const end = addDays(TODAY, 6);
+          const own = open.filter(t => t.dueDate && t.dueDate <= end).length;
+          const subs = getDatedSubtaskEntries(d => d <= end).length;
+          return own + subs;
+        }
+        if (id === "inbox") return open.filter(t => t.listId === "inbox").length;
+        if (id === "completed") return state.tasks.filter(t => t.completed).length + state.completionLog.length;
+        return 0;
+      }
+
+      function hasOverdueTasks() {
+        return getOpenTasks().some(t => isOverdue(t.dueDate, t.dueTime));
+      }
+
+      function sortItems(items) {
+        const copy = [...items];
+        if (state.sort === "due") {
+          copy.sort((a, b) => {
+            const da = a.dueDate ? `${a.dueDate} ${a.dueTime || "23:59"}` : "9999-99-99";
+            const db = b.dueDate ? `${b.dueDate} ${b.dueTime || "23:59"}` : "9999-99-99";
+            return da.localeCompare(db);
+          });
+        } else if (state.sort === "priority") {
+          copy.sort((a, b) => prioRank(b.priority) - prioRank(a.priority));
+        } else {
+          copy.sort((a, b) => (a.order || 999) - (b.order || 999));
+        }
+        return copy;
+      }
+
+      function matchesSearch(task, q) {
+        if (!q) return true;
+        const needle = q.toLowerCase();
+        if (task.title.toLowerCase().includes(needle)) return true;
+        if ((task.description || "").toLowerCase().includes(needle)) return true;
+        if ((task.checklist || []).some(c => c.text.toLowerCase().includes(needle))) return true;
+        if ((task.subtasks || []).some(s => s.title.toLowerCase().includes(needle))) return true;
+        return false;
+      }
+
+      /* ======================================================================
+         Rendering: Sidebar
+         ====================================================================== */
+      function renderSidebar() {
+        const nav = document.getElementById("sidebarNav");
+        const smarts = [
+          { id: "today", name: "Today", icon: ICONS.today, overdue: hasOverdueTasks() },
+          { id: "tomorrow", name: "Tomorrow", icon: ICONS.tomorrow },
+          { id: "next7", name: "Next 7 Days", icon: ICONS.next7 },
+          { id: "inbox", name: "Inbox", icon: ICONS.inbox },
+          { id: "completed", name: "Completed", icon: ICONS.completed }
+        ];
+
+        let html = `<div class="nav-group"><ul class="nav-list">`;
+        for (const s of smarts) {
+          const active = state.view.type === "smart" && state.view.id === s.id && !state.search;
+          const cnt = countSmart(s.id);
+          html += `
+            <li>
+              <button type="button" class="nav-item-btn" data-nav="smart:${s.id}" ${active ? 'aria-current="page"' : ""}>
+                <span class="nav-icon" aria-hidden="true">${s.icon}</span>
+                <span class="nav-item-label">${s.name}</span>
+                ${cnt > 0 ? `<span class="nav-count ${s.overdue ? "has-overdue" : ""}">${cnt}</span>` : ""}
+              </button>
+            </li>`;
+        }
+        html += `</ul></div>`;
+
+        // Folders & Lists
+        html += `<div class="nav-group"><div class="nav-group-label"><span>Lists</span></div>`;
+        for (const folder of state.folders) {
+          const collapsed = !!state.collapsedFolders[folder.id];
+          const childLists = state.lists.filter(l => l.folderId === folder.id);
+          html += `
+            <div>
+              <button type="button" class="folder-toggle" data-folder-toggle="${folder.id}" aria-expanded="${!collapsed}">
+                <span class="folder-chevron" aria-hidden="true">${ICONS.chevron}</span>
+                <span aria-hidden="true">${ICONS.folder}</span>
+                <span>${escapeHtml(folder.name)}</span>
+              </button>
+              <ul class="folder-children" ${collapsed ? "hidden" : ""}>
+                ${childLists.map(list => {
+                  const active = state.view.type === "list" && state.view.id === list.id && !state.search;
+                  const cnt = getOpenTasks().filter(t => t.listId === list.id).length;
+                  return `
+                    <li>
+                      <button type="button" class="nav-item-btn" data-nav="list:${list.id}" ${active ? 'aria-current="page"' : ""}>
+                        <span class="list-color-bar" style="background:${list.color}" aria-hidden="true"></span>
+                        <span class="nav-item-label">${escapeHtml(list.name)}</span>
+                        ${cnt > 0 ? `<span class="nav-count">${cnt}</span>` : ""}
+                      </button>
+                    </li>`;
+                }).join("")}
+              </ul>
+            </div>`;
+        }
+        html += `</div>`;
+
+        // Tags
+        html += `<div class="nav-group"><div class="nav-group-label"><span>Tags</span></div><ul class="nav-list">`;
+        for (const tag of state.tags) {
+          const active = state.view.type === "tag" && state.view.id === tag.id && !state.search;
+          const cnt = getOpenTasks().filter(t => t.tags.includes(tag.id)).length;
+          html += `
+            <li>
+              <button type="button" class="nav-item-btn" data-nav="tag:${tag.id}" ${active ? 'aria-current="page"' : ""}>
+                <span class="nav-icon" style="color:${tag.color}" aria-hidden="true">${ICONS.tag}</span>
+                <span class="nav-item-label">#${escapeHtml(tag.name)}</span>
+                ${cnt > 0 ? `<span class="nav-count">${cnt}</span>` : ""}
+              </button>
+            </li>`;
+        }
+        html += `</ul></div>`;
+
+        nav.innerHTML = html;
+      }
+
+      /* ======================================================================
+         Rendering: Main Task List
+         ====================================================================== */
+      function renderTaskRow(item, opts = {}) {
+        const list = getList(item.listId);
+        const isSelected = !item.isSubtaskRow && !item.isLogEntry && state.selectedTaskId === item.id;
+        const overdue = !item.completed && !item.isLogEntry && isOverdue(item.dueDate, item.dueTime);
+        const dueText = item.isLogEntry
+          ? `Done ${item.completedAt.slice(11)}`
+          : item.completed && item.completedAt
+            ? `Done ${item.completedAt.slice(11)}`
+            : formatDueLabel(item.dueDate, item.dueTime);
+
+        const subTotal = (item.subtasks || []).length;
+        const subDone = (item.subtasks || []).filter(s => s.done).length;
+        const clTotal = (item.checklist || []).length;
+        const clDone = (item.checklist || []).filter(c => c.done).length;
+        const showList = opts.showList !== false;
+
+        const rowIdAttr = item.isSubtaskRow
+          ? `data-subtask-open="${item.parentId}" data-subtask-id="${item.id}"`
+          : item.isLogEntry
+            ? `data-task-id="${item.taskId}"`
+            : `data-task-id="${item.id}"`;
+
+        const checkAttr = item.isSubtaskRow
+          ? `data-toggle-subtask="${item.parentId}:${item.id}"`
+          : item.isLogEntry
+            ? `disabled`
+            : `data-toggle-task="${item.id}"`;
+
+        const isChecked = !!(item.completed || item.isLogEntry);
+
+        return `
+          <li class="task-row ${isSelected ? "is-selected" : ""} ${isChecked ? "is-completed" : ""}" ${rowIdAttr} tabindex="0" role="option" aria-selected="${isSelected}">
+            <button
+              type="button"
+              class="task-check"
+              role="checkbox"
+              aria-checked="${isChecked}"
+              aria-label="${isChecked ? "Mark incomplete:" : "Complete"} ${escapeHtml(item.title)}"
+              data-prio="${item.priority || "none"}"
+              ${checkAttr}
+            >${isChecked ? ICONS.check : ""}</button>
+            <div class="task-row-body">
+              <div class="task-row-top">
+                <span class="task-row-title">${escapeHtml(item.title)}</span>
+                <span class="task-row-right">
+                  ${item.recurrence ? `<span class="meta-icon is-active" title="Recurring: ${escapeHtml(recurrenceLabel(item.recurrence, item.dueDate))}">${ICONS.repeat}</span>` : ""}
+                  ${((item.reminders && item.reminders.length) || item.reminder) ? `<span class="meta-icon is-active" title="Reminders set">${ICONS.bell}</span>` : ""}
+                  ${dueText ? `<span class="meta-due ${overdue ? "is-overdue" : isChecked ? "is-muted" : ""}">${escapeHtml(dueText)}</span>` : ""}
+                </span>
+              </div>
+              ${(item.isSubtaskRow || subTotal || clTotal || (item.tags && item.tags.length) || showList) ? `
+                <div class="task-row-sub">
+                  ${item.isSubtaskRow ? `<span class="parent-ref">↳ ${escapeHtml(item.parentTitle)}</span>` : ""}
+                  ${showList ? `<span class="mini-list-pill"><span class="list-color-bar" style="background:${list.color};margin:0"></span>${escapeHtml(list.name)}</span>` : ""}
+                  ${subTotal ? `<span class="mini-badge" title="Subtasks">${ICONS.subtask} ${subDone}/${subTotal}</span>` : ""}
+                  ${clTotal ? `<span class="mini-badge" title="Checklist">${ICONS.checklist} ${clDone}/${clTotal}</span>` : ""}
+                  ${(item.tags || []).map(tid => {
+                    const tg = getTag(tid);
+                    return tg ? `<span class="mini-tag"><span style="color:${tg.color}">#</span>${escapeHtml(tg.name)}</span>` : "";
+                  }).join("")}
+                </div>` : ""}
+            </div>
+          </li>`;
+      }
+
+      function renderSection(key, title, items, opts = {}) {
+        const collapsed = !!state.collapsedSections[key];
+        return `
+          <section class="task-section">
+            <div class="section-header">
+              <button type="button" class="section-toggle ${opts.isOverdue ? "overdue-title" : ""}" data-section-toggle="${key}" aria-expanded="${!collapsed}">
+                <span class="folder-chevron" aria-hidden="true" style="${collapsed ? "transform:rotate(-90deg)" : ""}">${ICONS.chevron}</span>
+                <span>${escapeHtml(title)}</span>
+                <span class="section-count">${items.length}</span>
+              </button>
+              ${opts.isOverdue ? `<button type="button" class="section-action" id="rescheduleOverdueBtn">Move to Today</button>` : ""}
+            </div>
+            <ul class="task-list" role="listbox" aria-label="${escapeHtml(title)}" ${collapsed ? "hidden" : ""}>
+              ${items.map(it => renderTaskRow(it, opts)).join("")}
+            </ul>
+          </section>`;
+      }
+
+      function renderMain() {
+        const titleEl = document.getElementById("viewTitle");
+        const subEl = document.getElementById("viewSubtitle");
+        const stream = document.getElementById("taskStream");
+        const quickAddWrap = document.querySelector(".quick-add-wrap");
+
+        if (state.search.trim()) {
+          const q = state.search.trim();
+          titleEl.textContent = `Search: "${q}"`;
+          subEl.textContent = "Title, notes & checklist";
+          quickAddWrap.hidden = true;
+          const hits = sortItems(state.tasks.filter(t => matchesSearch(t, q)));
+          if (!hits.length) {
+            stream.innerHTML = `<div class="empty-state"><strong>No matching tasks</strong><p>Try another keyword or clear search.</p></div>`;
+          } else {
+            stream.innerHTML = renderSection("search-res", "Matching tasks", hits, { showList: true });
+          }
+          return;
+        }
+
+        quickAddWrap.hidden = state.view.type === "smart" && state.view.id === "completed";
+        const open = getOpenTasks();
+
+        if (state.view.type === "smart" && state.view.id === "today") {
+          titleEl.textContent = "Today";
+          subEl.textContent = "Thu, 10/12/2026";
+          const overdueTasks = sortItems([
+            ...open.filter(t => isOverdue(t.dueDate, t.dueTime)),
+            ...getDatedSubtaskEntries(d => d < TODAY)
+          ]);
+          const todayTasks = sortItems([
+            ...open.filter(t => t.dueDate === TODAY && !isOverdue(t.dueDate, t.dueTime)),
+            ...getDatedSubtaskEntries(d => d === TODAY)
+          ]);
+          let html = "";
+          if (overdueTasks.length) html += renderSection("overdue", "Overdue", overdueTasks, { isOverdue: true, showList: true });
+          if (todayTasks.length) html += renderSection("today-sec", "Today · Thu 10/12", todayTasks, { showList: true });
+          if (!html) html = `<div class="empty-state"><strong>All caught up for today</strong><p>Add a task above or enjoy the calm.</p></div>`;
+          stream.innerHTML = html;
+          return;
+        }
+
+        if (state.view.type === "smart" && state.view.id === "tomorrow") {
+          titleEl.textContent = "Tomorrow";
+          subEl.textContent = "Fri, 11/12/2026";
+          const items = sortItems([
+            ...open.filter(t => t.dueDate === TOMORROW),
+            ...getDatedSubtaskEntries(d => d === TOMORROW)
+          ]);
+          stream.innerHTML = items.length
+            ? renderSection("tmr-sec", "Tomorrow · Fri 11/12", items, { showList: true })
+            : `<div class="empty-state"><strong>Nothing scheduled for tomorrow</strong><p>Use Quick Add to plan ahead.</p></div>`;
+          return;
+        }
+
+        if (state.view.type === "smart" && state.view.id === "next7") {
+          titleEl.textContent = "Next 7 Days";
+          subEl.textContent = "10/12 – 16/12/2026";
+          let html = "";
+          const overdue = sortItems(open.filter(t => t.dueDate && t.dueDate < TODAY));
+          if (overdue.length) html += renderSection("n7-overdue", "Overdue", overdue, { isOverdue: true, showList: true });
+          for (let i = 0; i < 7; i++) {
+            const iso = addDays(TODAY, i);
+            const items = sortItems([
+              ...open.filter(t => t.dueDate === iso),
+              ...getDatedSubtaskEntries(d => d === iso)
+            ]);
+            if (items.length) {
+              const prefix = i === 0 ? "Today · " : i === 1 ? "Tomorrow · " : "";
+              html += renderSection(`n7-${iso}`, `${prefix}${weekdayShort(iso)} ${formatEuroDate(iso)}`, items, { showList: true });
+            }
+          }
+          stream.innerHTML = html || `<div class="empty-state"><strong>Clear week ahead</strong></div>`;
+          return;
+        }
+
+        if (state.view.type === "smart" && state.view.id === "inbox") {
+          titleEl.textContent = "Inbox";
+          subEl.textContent = "Quick capture & unsorted";
+          const items = sortItems(open.filter(t => t.listId === "inbox"));
+          stream.innerHTML = items.length
+            ? renderSection("inbox-sec", "Inbox", items, { showList: false })
+            : `<div class="empty-state"><strong>Inbox zero</strong><p>Capture thoughts anytime with N.</p></div>`;
+          return;
+        }
+
+        if (state.view.type === "smart" && state.view.id === "completed") {
+          titleEl.textContent = "Completed";
+          subEl.textContent = "Includes recurring completions";
+          const combined = [
+            ...state.tasks.filter(t => t.completed),
+            ...state.completionLog.map(c => ({ ...c, isLogEntry: true }))
+          ].sort((a, b) => (b.completedAt || "").localeCompare(a.completedAt || ""));
+
+          const byDay = new Map();
+          for (const item of combined) {
+            const day = (item.completedAt || TODAY).slice(0, 10);
+            if (!byDay.has(day)) byDay.set(day, []);
+            byDay.get(day).push(item);
+          }
+          let html = "";
+          for (const [day, items] of byDay.entries()) {
+            const label = day === TODAY ? `Today · ${formatEuroDate(day, true)}`
+              : day === addDays(TODAY, -1) ? `Yesterday · ${formatEuroDate(day, true)}`
+              : `${weekdayShort(day)} · ${formatEuroDate(day, true)}`;
+            html += renderSection(`comp-${day}`, label, items, { showList: true });
+          }
+          stream.innerHTML = html || `<div class="empty-state"><strong>No completed tasks yet</strong></div>`;
+          return;
+        }
+
+        if (state.view.type === "list") {
+          const list = getList(state.view.id);
+          titleEl.textContent = list.name;
+          const folder = state.folders.find(f => f.id === list.folderId);
+          subEl.textContent = folder ? folder.name : "List";
+          const items = sortItems(open.filter(t => t.listId === list.id));
+          const done = state.tasks.filter(t => t.completed && t.listId === list.id);
+          let html = items.length
+            ? renderSection(`list-${list.id}`, "Open tasks", items, { showList: false })
+            : `<div class="empty-state"><strong>No open tasks in ${escapeHtml(list.name)}</strong><p>Add one above to get started.</p></div>`;
+          if (done.length) {
+            html += renderSection(`list-done-${list.id}`, "Completed", done, { showList: false });
+          }
+          stream.innerHTML = html;
+          return;
+        }
+
+        if (state.view.type === "tag") {
+          const tag = getTag(state.view.id);
+          titleEl.textContent = `#${tag ? tag.name : state.view.id}`;
+          subEl.textContent = "Tag view";
+          const items = sortItems(open.filter(t => t.tags.includes(state.view.id)));
+          stream.innerHTML = items.length
+            ? renderSection(`tag-${state.view.id}`, "Tagged tasks", items, { showList: true })
+            : `<div class="empty-state"><strong>No open tasks with #${escapeHtml(state.view.id)}</strong></div>`;
+        }
+      }
+
+      /* ======================================================================
+         Rendering: Right Detail Panel
+         ====================================================================== */
+      function renderDetail() {
+        const pane = document.getElementById("detailPane");
+        const task = state.tasks.find(t => t.id === state.selectedTaskId);
+
+        if (!task) {
+          pane.innerHTML = `
+            <div class="detail-topbar">
+              <button type="button" class="mobile-back-btn" id="mobileBackBtn">${ICONS.back} Tasks</button>
+              <span style="font-size:12.5px;color:var(--text-muted)">Task details</span>
+            </div>
+            <div class="empty-state" style="margin:auto">
+              <strong>Select a task</strong>
+              <p>Click any task to inspect schedule, reminders, subtasks, and checklist.</p>
+            </div>`;
+          return;
+        }
+
+        const overdue = !task.completed && isOverdue(task.dueDate, task.dueTime);
+        const dueLabel = task.dueDate ? formatDueLabel(task.dueDate, task.dueTime) : "No due date";
+        const subDone = task.subtasks.filter(s => s.done).length;
+        const clDone = task.checklist.filter(c => c.done).length;
+        const clPct = task.checklist.length ? Math.round((clDone / task.checklist.length) * 100) : 0;
+
+        pane.innerHTML = `
+          <div class="detail-topbar">
+            <div class="detail-topbar-left">
+              <button type="button" class="mobile-back-btn" id="mobileBackBtn" aria-label="Back to task list">${ICONS.back} Back</button>
+              <button
+                type="button"
+                class="task-check"
+                role="checkbox"
+                aria-checked="${task.completed}"
+                aria-label="Toggle task completion"
+                data-prio="${task.priority}"
+                data-toggle-task="${task.id}"
+              >${task.completed ? ICONS.check : ""}</button>
+              <span class="detail-due-pill ${overdue ? "is-overdue" : ""}">
+                ${ICONS.calendar}
+                <span>${escapeHtml(dueLabel)}</span>
+              </span>
+            </div>
+            <div class="detail-topbar-right">
+              <label for="detailPrioSelect" class="sr-only">Priority</label>
+              <select id="detailPrioSelect" class="prio-select" data-prio="${task.priority}" aria-label="Task priority">
+                <option value="none" ${task.priority === "none" ? "selected" : ""}>No priority</option>
+                <option value="low" ${task.priority === "low" ? "selected" : ""}>! Low</option>
+                <option value="medium" ${task.priority === "medium" ? "selected" : ""}>!! Medium</option>
+                <option value="high" ${task.priority === "high" ? "selected" : ""}>!!! High</option>
+              </select>
+              ${task.recurrence ? `
+                <button type="button" class="icon-btn" id="skipOccurrenceBtn" title="Skip this occurrence" aria-label="Skip this occurrence">
+                  ${ICONS.skip}
+                </button>` : ""}
+              <button type="button" class="icon-btn" id="deleteTaskBtn" title="Delete task" aria-label="Delete task">
+                ${ICONS.trash}
+              </button>
+            </div>
+          </div>
+
+          <div class="detail-body">
+            <div>
+              <label for="detailTitleInput" class="sr-only">Task title</label>
+              <input type="text" id="detailTitleInput" class="detail-title-input" value="${escapeHtml(task.title)}">
+            </div>
+
+            <div>
+              <label for="detailDescInput" class="sr-only">Description</label>
+              <textarea id="detailDescInput" class="detail-desc" placeholder="Add notes or markdown description…">${escapeHtml(task.description || "")}</textarea>
+            </div>
+
+            <!-- Schedule, Recurrence & Reminders -->
+            <section class="detail-block" aria-label="Schedule and reminders">
+              <div class="detail-block-title">
+                <span>Schedule &amp; Reminders</span>
+              </div>
+              <div class="meta-grid">
+                <div class="meta-row">
+                  <span class="meta-row-label">${ICONS.calendar} Due date</span>
+                  <div class="meta-row-val">
+                    <button type="button" class="chip-btn ${task.dueDate === TODAY ? "is-active" : ""}" data-set-due="${TODAY}">Today</button>
+                    <button type="button" class="chip-btn ${task.dueDate === TOMORROW ? "is-active" : ""}" data-set-due="${TOMORROW}">Tomorrow</button>
+                    ${task.dueDate ? `<button type="button" class="chip-btn" data-set-due="">Clear</button>` : ""}
+                  </div>
+                </div>
+
+                ${task.dueTime ? `
+                <div class="meta-row">
+                  <span class="meta-row-label">${ICONS.pin} Time zone</span>
+                  <div class="meta-row-val">
+                    <button type="button" class="chip-btn ${task.pinnedTz ? "is-active" : ""}" id="togglePinTzBtn" aria-pressed="${task.pinnedTz}">
+                      ${task.pinnedTz ? "Pinned: Europe/Madrid" : "Floating (local time)"}
+                    </button>
+                  </div>
+                </div>` : ""}
+
+                <div class="meta-row">
+                  <span class="meta-row-label">${ICONS.repeat} Repeat</span>
+                  <div class="meta-row-val">
+                    <label for="detailRepeatSelect" class="sr-only">Recurrence rule</label>
+                    <select id="detailRepeatSelect" class="inline-select">
+                      <option value="" ${!task.recurrence ? "selected" : ""}>No repeat</option>
+                      <option value="daily" ${task.recurrence === "daily" ? "selected" : ""}>Daily</option>
+                      <option value="weekdays" ${task.recurrence === "weekdays" ? "selected" : ""}>Weekdays (Mon–Fri)</option>
+                      <option value="weekly" ${task.recurrence === "weekly" ? "selected" : ""}>Weekly (${weekdayShort(task.dueDate || TODAY)})</option>
+                      <option value="monthly" ${task.recurrence === "monthly" ? "selected" : ""}>Monthly</option>
+                      <option value="yearly" ${task.recurrence === "yearly" ? "selected" : ""}>Yearly</option>
+                    </select>
+                    ${task.recurrence ? `
+                      <label for="detailRepeatFromSelect" class="sr-only">Repeat from</label>
+                      <select id="detailRepeatFromSelect" class="inline-select" title="Repeat mode">
+                        <option value="due" ${task.repeatFrom === "due" ? "selected" : ""}>From due date</option>
+                        <option value="completion" ${task.repeatFrom === "completion" ? "selected" : ""}>From completion</option>
+                      </select>` : ""}
+                  </div>
+                </div>
+
+                <div class="meta-row" style="flex-direction:column;align-items:stretch;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <span class="meta-row-label">${ICONS.bell} Reminders (${task.reminders.length}/5)</span>
+                    ${task.dueDate && task.reminders.length < 5 ? `<button type="button" class="section-action" id="addReminderBtn">+ Add</button>` : ""}
+                  </div>
+                  <div class="reminder-list">
+                    ${task.reminders.length ? task.reminders.map((rem, idx) => `
+                      <div class="reminder-item">
+                        <span class="reminder-item-left">${ICONS.bell} ${escapeHtml(rem)}</span>
+                        <button type="button" class="icon-btn" style="min-width:24px;min-height:24px" data-remove-reminder="${idx}" aria-label="Remove reminder ${escapeHtml(rem)}">${ICONS.x}</button>
+                      </div>`).join("")
+                      : `<span style="font-size:12.5px;color:var(--text-muted)">${task.dueDate ? "No reminders set" : "Add a due date to schedule Web Push reminders"}</span>`}
+                  </div>
+                  ${task.reminders.length ? `
+                    <div class="snooze-row" aria-label="Snooze reminder">
+                      <span style="font-size:11.5px;color:var(--text-muted)">Snooze:</span>
+                      <button type="button" class="snooze-btn" data-snooze="+10 min">+10 min</button>
+                      <button type="button" class="snooze-btn" data-snooze="+1 h">+1 h</button>
+                      <button type="button" class="snooze-btn" data-snooze="Tomorrow">Tomorrow</button>
+                    </div>` : ""}
+                </div>
+              </div>
+            </section>
+
+            <!-- Subtasks -->
+            <section class="detail-block" aria-label="Subtasks">
+              <div class="detail-block-title">
+                <span>Subtasks</span>
+                <span>${subDone}/${task.subtasks.length}</span>
+              </div>
+              <ul class="sub-items-list">
+                ${task.subtasks.map(st => `
+                  <li class="sub-item ${st.done ? "is-done" : ""}">
+                    <button
+                      type="button"
+                      class="task-check"
+                      role="checkbox"
+                      aria-checked="${st.done}"
+                      aria-label="Toggle subtask ${escapeHtml(st.title)}"
+                      data-toggle-subtask="${task.id}:${st.id}"
+                    >${st.done ? ICONS.check : ""}</button>
+                    <div class="sub-item-text">
+                      <div>${escapeHtml(st.title)}</div>
+                      ${st.dueDate ? `<div class="sub-item-meta">${ICONS.calendar} ${escapeHtml(formatDueLabel(st.dueDate, st.dueTime))}${st.reminder ? ` · ${ICONS.bell} ${escapeHtml(st.reminder)}` : ""}</div>` : ""}
+                    </div>
+                  </li>`).join("")}
+              </ul>
+              <form class="inline-add-form" id="addSubtaskForm">
+                <label for="addSubtaskInput" class="sr-only">Add subtask</label>
+                <input type="text" id="addSubtaskInput" class="inline-add-input" placeholder="+ Add subtask…">
+              </form>
+            </section>
+
+            <!-- Checklist -->
+            <section class="detail-block" aria-label="Checklist">
+              <div class="detail-block-title">
+                <span>Checklist</span>
+                <span>${clDone}/${task.checklist.length}</span>
+              </div>
+              ${task.checklist.length ? `<div class="progress-bar-track" aria-hidden="true"><div class="progress-bar-fill" style="width:${clPct}%"></div></div>` : ""}
+              <ul class="sub-items-list">
+                ${task.checklist.map(cl => `
+                  <li class="sub-item ${cl.done ? "is-done" : ""}">
+                    <button
+                      type="button"
+                      class="task-check"
+                      role="checkbox"
+                      aria-checked="${cl.done}"
+                      aria-label="Toggle checklist item ${escapeHtml(cl.text)}"
+                      data-toggle-checkitem="${task.id}:${cl.id}"
+                    >${cl.done ? ICONS.check : ""}</button>
+                    <span class="sub-item-text">${escapeHtml(cl.text)}</span>
+                    <button type="button" class="icon-btn" style="min-width:24px;min-height:24px" data-remove-checkitem="${task.id}:${cl.id}" aria-label="Remove checklist item">${ICONS.x}</button>
+                  </li>`).join("")}
+              </ul>
+              <form class="inline-add-form" id="addChecklistForm">
+                <label for="addChecklistInput" class="sr-only">Add checklist item</label>
+                <input type="text" id="addChecklistInput" class="inline-add-input" placeholder="+ Add checklist item…">
+              </form>
+            </section>
+          </div>
+
+          <div class="detail-footer">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <label for="detailListSelect" class="sr-only">List</label>
+              <select id="detailListSelect" class="inline-select" aria-label="Task list">
+                ${state.lists.map(l => `<option value="${l.id}" ${l.id === task.listId ? "selected" : ""}>${escapeHtml(l.name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="tag-cloud" role="group" aria-label="Task tags">
+              ${state.tags.map(tg => {
+                const active = task.tags.includes(tg.id);
+                return `<button type="button" class="tag-toggle" data-toggle-tag="${tg.id}" aria-pressed="${active}">
+                  <span style="color:${tg.color}">#</span>${escapeHtml(tg.name)}
+                </button>`;
+              }).join("")}
+            </div>
+          </div>
+        `;
+      }
+
+      /* ======================================================================
+         Toast with 10s Undo
+         ====================================================================== */
+      function showToast(message, undoFn = null) {
+        clearTimeout(state.toastTimer);
+        state.undoAction = undoFn;
+        const region = document.getElementById("toastRegion");
+        region.innerHTML = `
+          <div class="toast" role="status">
+            <span>${escapeHtml(message)}</span>
+            ${undoFn ? `<button type="button" class="toast-undo" id="toastUndoBtn">Undo</button>` : ""}
+            <button type="button" class="toast-close" id="toastCloseBtn" aria-label="Dismiss notification">${ICONS.x}</button>
+          </div>`;
+
+        state.toastTimer = setTimeout(clearToast, 10000);
+      }
+
+      function clearToast() {
+        clearTimeout(state.toastTimer);
+        state.undoAction = null;
+        document.getElementById("toastRegion").innerHTML = "";
+      }
+
+      /* ======================================================================
+         Core Mutations (Complete w/ Recurrence & Undo, Delete, Quick Add)
+         ====================================================================== */
+      function toggleTaskComplete(taskId) {
+        const task = state.tasks.find(t => t.id === taskId);
+        if (!task) return;
+
+        // Snapshot for Undo
+        const prevTask = JSON.parse(JSON.stringify(task));
+        const prevLogLen = state.completionLog.length;
+
+        if (!task.completed && task.recurrence) {
+          // TickTick recurrence model (SPEC 5.4): log completion, advance date, reset subtasks & checklist
+          const base = task.repeatFrom === "completion" ? TODAY : (task.dueDate || TODAY);
+          const nextDate = nextRecurrenceDate(task.recurrence, base);
+          const dayDelta = task.dueDate ? diffDays(nextDate, task.dueDate) : 0;
+
+          state.completionLog.unshift({
+            id: `rec-${Date.now()}`,
+            taskId: task.id,
+            title: task.title,
+            listId: task.listId,
+            priority: task.priority,
+            tags: [...task.tags],
+            recurrence: task.recurrence,
+            completedAt: `${TODAY} 14:32`
+          });
+
+          task.dueDate = nextDate;
+          task.subtasks.forEach(st => {
+            st.done = false;
+            if (st.dueDate && dayDelta) st.dueDate = addDays(st.dueDate, dayDelta);
+          });
+          task.checklist.forEach(cl => { cl.done = false; });
+
+          renderAll();
+          showToast(`Completed · Next occurrence ${weekdayShort(nextDate)} ${formatEuroDate(nextDate)}`, () => {
+            const idx = state.tasks.findIndex(t => t.id === taskId);
+            if (idx !== -1) state.tasks[idx] = prevTask;
+            state.completionLog.length = prevLogLen;
+            renderAll();
+          });
+          return;
+        }
+
+        task.completed = !task.completed;
+        task.completedAt = task.completed ? `${TODAY} 14:32` : null;
+
+        renderAll();
+        if (task.completed) {
+          showToast(`Completed "${task.title}"`, () => {
+            const idx = state.tasks.findIndex(t => t.id === taskId);
+            if (idx !== -1) state.tasks[idx] = prevTask;
+            renderAll();
+          });
+        } else {
+          showToast(`Reopened "${task.title}"`);
+        }
+      }
+
+      function skipOccurrence(taskId) {
+        const task = state.tasks.find(t => t.id === taskId);
+        if (!task || !task.recurrence) return;
+        const prevTask = JSON.parse(JSON.stringify(task));
+        const nextDate = nextRecurrenceDate(task.recurrence, task.dueDate || TODAY);
+        task.dueDate = nextDate;
+        renderAll();
+        showToast(`Skipped to ${weekdayShort(nextDate)} ${formatEuroDate(nextDate)}`, () => {
+          const idx = state.tasks.findIndex(t => t.id === taskId);
+          if (idx !== -1) state.tasks[idx] = prevTask;
+          renderAll();
+        });
+      }
+
+      function deleteTask(taskId) {
+        const idx = state.tasks.findIndex(t => t.id === taskId);
+        if (idx === -1) return;
+        const removed = state.tasks.splice(idx, 1)[0];
+        if (state.selectedTaskId === taskId) {
+          state.selectedTaskId = state.tasks.find(t => !t.completed)?.id || null;
+          document.getElementById("appShell").classList.remove("detail-open");
+        }
+        renderAll();
+        showToast(`Deleted "${removed.title}"`, () => {
+          state.tasks.splice(idx, 0, removed);
+          state.selectedTaskId = removed.id;
+          renderAll();
+        });
+      }
+
+      function renderQuickChips() {
+        const input = document.getElementById("quickAddInput");
+        const chipsEl = document.getElementById("quickChips");
+        const submitBtn = document.getElementById("quickAddSubmit");
+        const parsed = parseQuickAdd(input.value);
+        submitBtn.disabled = !input.value.trim();
+
+        chipsEl.innerHTML = parsed.chips.map(ch => {
+          const extraClass = ch.type === "priority"
+            ? (ch.value === "high" ? "chip-prio-high" : ch.value === "medium" ? "chip-prio-medium" : "")
+            : ch.type === "tag" ? "chip-tag" : "";
+          return `
+            <span class="parsed-chip ${extraClass}">
+              ${ch.color ? `<span class="list-color-bar" style="background:${ch.color};margin:0;width:6px;height:6px"></span>` : ""}
+              <span>${escapeHtml(ch.label)}</span>
+              <button type="button" data-dismiss-chip="${escapeHtml(ch.key)}" aria-label="Dismiss ${escapeHtml(ch.label)}">&times;</button>
+            </span>`;
+        }).join("");
+      }
+
+      function applyTheme(choice) {
+        state.theme = choice;
+        document.documentElement.setAttribute("data-theme", choice);
+        document.querySelectorAll("[data-theme-choice]").forEach(btn => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.themeChoice === choice));
+        });
+      }
+
+      function setSidebarOpen(open) {
+        const shell = document.getElementById("appShell");
+        shell.classList.toggle("sidebar-open", open);
+        document.getElementById("openSidebarBtn").setAttribute("aria-expanded", String(open));
+      }
+
+      function renderAll() {
+        renderSidebar();
+        renderMain();
+        renderDetail();
+      }
+
+      /* ======================================================================
+         Event Delegation & Keyboard Navigation
+         ====================================================================== */
+      document.addEventListener("click", (e) => {
+        const target = e.target;
+
+        // Sidebar navigation
+        const navBtn = target.closest("[data-nav]");
+        if (navBtn) {
+          const [type, id] = navBtn.dataset.nav.split(":");
+          state.view = { type, id };
+          state.search = "";
+          document.getElementById("searchInput").value = "";
+          document.getElementById("clearSearchBtn").hidden = true;
+          setSidebarOpen(false);
+          document.getElementById("appShell").classList.remove("detail-open");
+          renderAll();
+          return;
+        }
+
+        // Folder collapse
+        const folderBtn = target.closest("[data-folder-toggle]");
+        if (folderBtn) {
+          const fid = folderBtn.dataset.folderToggle;
+          state.collapsedFolders[fid] = !state.collapsedFolders[fid];
+          renderSidebar();
+          return;
+        }
+
+        // Section collapse
+        const secBtn = target.closest("[data-section-toggle]");
+        if (secBtn) {
+          const key = secBtn.dataset.sectionToggle;
+          state.collapsedSections[key] = !state.collapsedSections[key];
+          renderMain();
+          return;
+        }
+
+        // Reschedule overdue to Today
+        if (target.closest("#rescheduleOverdueBtn")) {
+          const moved = [];
+          state.tasks.forEach(t => {
+            if (!t.completed && isOverdue(t.dueDate, t.dueTime)) {
+              moved.push({ id: t.id, prevDate: t.dueDate, prevTime: t.dueTime });
+              t.dueDate = TODAY;
+              t.dueTime = null;
+            }
+          });
+          renderAll();
+          showToast(`Moved ${moved.length} overdue task(s) to Today`, () => {
+            moved.forEach(m => {
+              const t = state.tasks.find(x => x.id === m.id);
+              if (t) { t.dueDate = m.prevDate; t.dueTime = m.prevTime; }
+            });
+            renderAll();
+          });
+          return;
+        }
+
+        // Theme switcher
+        const themeBtn = target.closest("[data-theme-choice]");
+        if (themeBtn) {
+          applyTheme(themeBtn.dataset.themeChoice);
+          return;
+        }
+
+        // Dismiss parsed quick-add chip
+        const chipDismiss = target.closest("[data-dismiss-chip]");
+        if (chipDismiss) {
+          state.dismissedChips.add(chipDismiss.dataset.dismissChip);
+          renderQuickChips();
+          document.getElementById("quickAddInput").focus();
+          return;
+        }
+
+        // Toggle task checkbox
+        const taskCheck = target.closest("[data-toggle-task]");
+        if (taskCheck) {
+          e.stopPropagation();
+          toggleTaskComplete(taskCheck.dataset.toggleTask);
+          return;
+        }
+
+        // Toggle subtask checkbox
+        const subCheck = target.closest("[data-toggle-subtask]");
+        if (subCheck) {
+          e.stopPropagation();
+          const [tid, sid] = subCheck.dataset.toggleSubtask.split(":");
+          const task = state.tasks.find(t => t.id === tid);
+          const sub = task && task.subtasks.find(s => s.id === sid);
+          if (sub) {
+            sub.done = !sub.done;
+            renderAll();
+          }
+          return;
+        }
+
+        // Toggle checklist item
+        const clCheck = target.closest("[data-toggle-checkitem]");
+        if (clCheck) {
+          const [tid, cid] = clCheck.dataset.toggleCheckitem.split(":");
+          const task = state.tasks.find(t => t.id === tid);
+          const cl = task && task.checklist.find(c => c.id === cid);
+          if (cl) {
+            cl.done = !cl.done;
+            renderAll();
+          }
+          return;
+        }
+
+        // Remove checklist item
+        const clRemove = target.closest("[data-remove-checkitem]");
+        if (clRemove) {
+          const [tid, cid] = clRemove.dataset.removeCheckitem.split(":");
+          const task = state.tasks.find(t => t.id === tid);
+          if (task) {
+            task.checklist = task.checklist.filter(c => c.id !== cid);
+            renderAll();
+          }
+          return;
+        }
+
+        // Select task row
+        const subRow = target.closest("[data-subtask-open]");
+        if (subRow) {
+          state.selectedTaskId = subRow.dataset.subtaskOpen;
+          document.getElementById("appShell").classList.add("detail-open");
+          renderMain();
+          renderDetail();
+          return;
+        }
+
+        const taskRow = target.closest("[data-task-id]");
+        if (taskRow) {
+          state.selectedTaskId = taskRow.dataset.taskId;
+          document.getElementById("appShell").classList.add("detail-open");
+          renderMain();
+          renderDetail();
+          return;
+        }
+
+        // Detail actions
+        if (target.closest("#mobileBackBtn")) {
+          document.getElementById("appShell").classList.remove("detail-open");
+          return;
+        }
+        if (target.closest("#openSidebarBtn")) {
+          setSidebarOpen(true);
+          return;
+        }
+        if (target.closest("#closeSidebarBtn") || target.id === "drawerBackdrop") {
+          setSidebarOpen(false);
+          return;
+        }
+        if (target.closest("#deleteTaskBtn") && state.selectedTaskId) {
+          deleteTask(state.selectedTaskId);
+          return;
+        }
+        if (target.closest("#skipOccurrenceBtn") && state.selectedTaskId) {
+          skipOccurrence(state.selectedTaskId);
+          return;
+        }
+
+        const setDue = target.closest("[data-set-due]");
+        if (setDue && state.selectedTaskId) {
+          const task = state.tasks.find(t => t.id === state.selectedTaskId);
+          if (task) {
+            task.dueDate = setDue.dataset.setDue || null;
+            if (!task.dueDate) {
+              task.dueTime = null;
+              task.reminders = [];
+            }
+            renderAll();
+          }
+          return;
+        }
+
+        if (target.closest("#togglePinTzBtn") && state.selectedTaskId) {
+          const task = state.tasks.find(t => t.id === state.selectedTaskId);
+          if (task) {
+            task.pinnedTz = !task.pinnedTz;
+            renderDetail();
+          }
+          return;
+        }
+
+        if (target.closest("#addReminderBtn") && state.selectedTaskId) {
+          const task = state.tasks.find(t => t.id === state.selectedTaskId);
+          if (task && task.reminders.length < 5) {
+            const presets = task.dueTime
+              ? ["At due time", "10 min before", "30 min before", "1 hour before", "1 day before"]
+              : ["On day at 06:00", "On day at 09:00", "1 day before at 06:00"];
+            const nextPreset = presets.find(p => !task.reminders.some(r => r.startsWith(p))) || "15 min before";
+            task.reminders.push(nextPreset);
+            renderAll();
+          }
+          return;
+        }
+
+        const remRemove = target.closest("[data-remove-reminder]");
+        if (remRemove && state.selectedTaskId) {
+          const task = state.tasks.find(t => t.id === state.selectedTaskId);
+          if (task) {
+            task.reminders.splice(Number(remRemove.dataset.removeReminder), 1);
+            renderAll();
+          }
+          return;
+        }
+
+        const snoozeBtn = target.closest("[data-snooze]");
+        if (snoozeBtn) {
+          showToast(`Reminder snoozed (${snoozeBtn.dataset.snooze})`);
+          return;
+        }
+
+        const tagToggle = target.closest("[data-toggle-tag]");
+        if (tagToggle && state.selectedTaskId) {
+          const task = state.tasks.find(t => t.id === state.selectedTaskId);
+          const tid = tagToggle.dataset.toggleTag;
+          if (task) {
+            if (task.tags.includes(tid)) task.tags = task.tags.filter(x => x !== tid);
+            else task.tags.push(tid);
+            renderAll();
+          }
+          return;
+        }
+
+        // Toast controls
+        if (target.closest("#toastUndoBtn") && state.undoAction) {
+          const fn = state.undoAction;
+          clearToast();
+          fn();
+          return;
+        }
+        if (target.closest("#toastCloseBtn")) {
+          clearToast();
+          return;
+        }
+      });
+
+      // Form submissions & live inputs
+      document.getElementById("quickAddInput").addEventListener("input", (e) => {
+        if (!e.target.value.trim()) state.dismissedChips.clear();
+        renderQuickChips();
+      });
+
+      document.getElementById("quickAddForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const input = document.getElementById("quickAddInput");
+        if (!input.value.trim()) return;
+        const parsed = parseQuickAdd(input.value);
+
+        let defaultList = "inbox";
+        if (state.view.type === "list") defaultList = state.view.id;
+        let defaultDate = parsed.dueDate;
+        if (!defaultDate && state.view.type === "smart" && state.view.id === "today") defaultDate = TODAY;
+        if (!defaultDate && state.view.type === "smart" && state.view.id === "tomorrow") defaultDate = TOMORROW;
+
+        const tags = [...parsed.tags];
+        if (state.view.type === "tag" && !tags.includes(state.view.id)) tags.push(state.view.id);
+
+        const newTask = {
+          id: `t-${Date.now()}`,
+          title: parsed.title,
+          description: "",
+          listId: parsed.listId || defaultList,
+          priority: parsed.priority || "none",
+          tags,
+          dueDate: defaultDate,
+          dueTime: parsed.dueTime,
+          pinnedTz: false,
+          recurrence: null,
+          repeatFrom: "due",
+          reminders: parsed.dueTime ? [`At due time (${parsed.dueTime})`] : (defaultDate ? ["On day at 06:00"] : []),
+          completed: false,
+          completedAt: null,
+          subtasks: [],
+          checklist: [],
+          order: 0
+        };
+
+        state.tasks.unshift(newTask);
+        state.selectedTaskId = newTask.id;
+        state.dismissedChips.clear();
+        input.value = "";
+        renderQuickChips();
+        renderAll();
+        showToast(`Added "${newTask.title}"`);
+      });
+
+      document.getElementById("sortSelect").addEventListener("change", (e) => {
+        state.sort = e.target.value;
+        renderMain();
+      });
+
+      document.getElementById("searchInput").addEventListener("input", (e) => {
+        state.search = e.target.value;
+        document.getElementById("clearSearchBtn").hidden = !state.search;
+        renderSidebar();
+        renderMain();
+      });
+
+      document.getElementById("clearSearchBtn").addEventListener("click", () => {
+        state.search = "";
+        document.getElementById("searchInput").value = "";
+        document.getElementById("clearSearchBtn").hidden = true;
+        renderSidebar();
+        renderMain();
+      });
+
+      // Detail live edits
+      document.getElementById("detailPane").addEventListener("input", (e) => {
+        const task = state.tasks.find(t => t.id === state.selectedTaskId);
+        if (!task) return;
+        if (e.target.id === "detailTitleInput") {
+          task.title = e.target.value || "Untitled task";
+          renderMain();
+        } else if (e.target.id === "detailDescInput") {
+          task.description = e.target.value;
+        }
+      });
+
+      document.getElementById("detailPane").addEventListener("change", (e) => {
+        const task = state.tasks.find(t => t.id === state.selectedTaskId);
+        if (!task) return;
+        if (e.target.id === "detailPrioSelect") {
+          task.priority = e.target.value;
+          renderAll();
+        } else if (e.target.id === "detailListSelect") {
+          task.listId = e.target.value;
+          renderAll();
+        } else if (e.target.id === "detailRepeatSelect") {
+          task.recurrence = e.target.value || null;
+          if (task.recurrence && !task.dueDate) task.dueDate = TODAY;
+          renderAll();
+        } else if (e.target.id === "detailRepeatFromSelect") {
+          task.repeatFrom = e.target.value;
+        }
+      });
+
+      document.getElementById("detailPane").addEventListener("submit", (e) => {
+        const task = state.tasks.find(t => t.id === state.selectedTaskId);
+        if (!task) return;
+        if (e.target.id === "addSubtaskForm") {
+          e.preventDefault();
+          const inp = document.getElementById("addSubtaskInput");
+          if (inp.value.trim()) {
+            task.subtasks.push({ id: `st-${Date.now()}`, title: inp.value.trim(), done: false, dueDate: null, dueTime: null, reminder: null });
+            renderAll();
+            document.getElementById("addSubtaskInput")?.focus();
+          }
+        } else if (e.target.id === "addChecklistForm") {
+          e.preventDefault();
+          const inp = document.getElementById("addChecklistInput");
+          if (inp.value.trim()) {
+            task.checklist.push({ id: `cl-${Date.now()}`, text: inp.value.trim(), done: false });
+            renderAll();
+            document.getElementById("addChecklistInput")?.focus();
+          }
+        }
+      });
+
+      // Keyboard shortcuts & task list arrow navigation
+      document.addEventListener("keydown", (e) => {
+        const tag = document.activeElement?.tagName;
+        const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
+        if (e.key === "Escape") {
+          setSidebarOpen(false);
+          document.getElementById("appShell").classList.remove("detail-open");
+          if (inField) document.activeElement.blur();
+          return;
+        }
+
+        if (!inField && (e.key === "n" || e.key === "N" || e.key === "q" || e.key === "Q")) {
+          e.preventDefault();
+          document.getElementById("quickAddInput").focus();
+          return;
+        }
+
+        if (!inField && e.key === "/") {
+          e.preventDefault();
+          document.getElementById("searchInput").focus();
+          return;
+        }
+
+        if (!inField && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+          const rows = Array.from(document.querySelectorAll(".task-row[data-task-id]"));
+          if (!rows.length) return;
+          e.preventDefault();
+          const currIdx = rows.findIndex(r => r.dataset.taskId === state.selectedTaskId);
+          const nextIdx = e.key === "ArrowDown"
+            ? (currIdx + 1) % rows.length
+            : (currIdx <= 0 ? rows.length - 1 : currIdx - 1);
+          const nextRow = rows[nextIdx];
+          state.selectedTaskId = nextRow.dataset.taskId;
+          renderMain();
+          renderDetail();
+          const refreshed = document.querySelector(`.task-row[data-task-id="${state.selectedTaskId}"]`);
+          refreshed?.focus();
+          return;
+        }
+
+        if (e.key === "Enter" && document.activeElement?.classList.contains("task-row")) {
+          const tid = document.activeElement.dataset.taskId || document.activeElement.dataset.subtaskOpen;
+          if (tid) {
+            state.selectedTaskId = tid;
+            document.getElementById("appShell").classList.add("detail-open");
+            renderDetail();
+            document.getElementById("detailTitleInput")?.focus();
+          }
+        }
+      });
+
+      // Boot
+      applyTheme("system");
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

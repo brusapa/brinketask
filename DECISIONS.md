@@ -1,0 +1,122 @@
+# BrinkeTask — Decisions made
+
+## 2026-12-10 (Bruno)
+- **Users:** for now only Bruno. The schema and architecture will be multi-user and sharing-ready from day 1 (user_id/owner everywhere, list members table, permissions), but collaboration is not in phase 1.
+- **MVP based on his real TickTick usage:**
+  - project lists
+  - reminders
+  - repeating or periodic tasks
+- **What bothers him about TickTick:**
+  - that it is paid (BrinkeTask is free and self-hosted by him)
+  - that location-based reminders work poorly
+- **Future (not in the MVP):** context-based reminders: on arriving at a zone (geofence) or on detecting a specific wifi, e.g. the one at home. This requires the native mobile app.
+- **Platform:** start with the **web**. Mobile comes later.
+
+- **Hosting:** on another server, not on the agent's dev/test host. Deployment deliverables:
+  - an OCI image that works the same with Docker and Podman, with an example compose file;
+  - a Nix flake with packages and a NixOS module (`services.brinketask`) to deploy it natively.
+- **Network:** it will be reachable from the Internet. Bruno puts a reverse proxy in front that terminates HTTPS. The app listens on plain HTTP: it needs public URL configuration, trusting the X-Forwarded-* headers, Secure cookies, and WebAuthn/Web Push origins derived from the public URL.
+- **No TickTick import:** no import tool is needed.
+- **Visual style:** very similar to TickTick (list sidebar, central list, detail panel on the right, quick add at the top). Take inspiration without copying logos or assets.
+
+- **Theme:** light and dark, following the operating system (`prefers-color-scheme`), with a manual override option.
+- **Primary color:** blue, TickTick-style.
+- **Language:** the interface is in English at first, but prepared for i18n from day 1:
+  - no text hardcoded in the code;
+  - message catalogs, e.g. with ICU MessageFormat;
+  - dates and numbers formatted with Intl according to the locale;
+  - the quick add natural-language parser designed for multiple languages.
+- **Login:** generic OIDC, compatible with Pocket ID:
+  - Authorization Code + PKCE, with discovery via `/.well-known/openid-configuration`;
+  - configured with issuer, client_id, client_secret and redirect URI;
+  - users are created or linked by the issuer's `sub`, not by email;
+  - optional: restrict access by group (Pocket ID `groups` claim).
+  - **No internal authentication at all** (confirmed by Bruno): no passwords, no registration, no mode without an IdP. BrinkeTask only manages the session after the OIDC login.
+  - Development and tests: Pocket ID in a local container, included in the development compose file.
+  - Since only OIDC plus sessions are needed, a lightweight OIDC library (e.g. `openid-client`) is preferable to a full auth framework. Review decision D9 of the architecture document.
+
+- **Access for Hermes (agent):** not in the MVP, but it must be designed in from the start:
+  - clean, versioned HTTP API, with service tokens / personal access tokens issued per user (humans log in via OIDC, this access is for machines);
+  - later, an MCP server on top of that API.
+- **Notification channels:** only two:
+  - Web Push in the browser;
+  - push in the Android app, once it exists.
+  - No email, ntfy, WhatsApp or other channels.
+  - iOS is not ruled out, but is left without priority until needed. It is not implemented, although the shared code must not prevent it.
+  - Bruno uses GrapheneOS with sandboxed Google Play, so FCM works. Android push: FCM first; the sending code is abstracted behind a "push provider" interface so UnifiedPush can be added later without changes.
+
+- **Reminders:** in the MVP, multiple reminders per task and a snooze option. The persistent reminder ("constant reminder") is left for later.
+- **Organization:** like TickTick:
+  - folders that group lists;
+  - tags;
+  - 4 priority levels (none, low, medium, high).
+- **MVP smart lists:** Today, Tomorrow, Next 7 Days, Inbox, Completed.
+- **Subtasks:** one level of subtasks, plus a checklist inside each task, like TickTick.
+- **Format:** by default, week starting on Monday, European date and 24 h time format. Everything is configurable per user.
+
+- **Offline:** the web MVP works online only, but the foundation is prepared for offline:
+  - UUIDs generated on the client;
+  - `updated_at` and soft delete on all tables;
+  - a change log on the server.
+  - Real offline arrives with the mobile app.
+- **Database:** Postgres.
+- **Backend language:** TypeScript. TS monorepo: web in React, server in Node, and mobile with Expo later. Domain logic (recurrence, validations) is shared in a common package.
+- **Repository and license:** pending, to be discussed later.
+- **Backups:** they will be done, but later. Left out of the MVP, without blocking their inclusion (NixOS module and compose).
+- **Target server:** NixOS 26.11 stable. The flake uses `nixpkgs` at `nixos-26.11` as an input and the module must evaluate against that version.
+
+## After the cross-review (GPT-6.2 Astra + Gemini 4 Neon, 2026-12-10) — decided by Hermes
+The full reviews are in `reviews/`. From now on `research/` is **frozen**: it is context only. The source of truth is DECISIONS.md and the future SPEC-MVP.md.
+- **No sync engine or client-side SQLite in the MVP.** The API is REST (Hono + Zod with generated OpenAPI) and search uses Postgres FTS (`tsvector` + `pg_trgm`). PowerSync, Zero and similar are evaluated when Android starts.
+- **Minimal foundation for future offline, multi-user and sync, without premature abstractions:**
+  - UUIDv7;
+  - `owner_id`, `list_id`, `created_at`, `updated_at`, `deleted_at` and `version` (optimistic concurrency);
+  - `list_members` table.
+  - The change_log is not in the MVP.
+- **TickTick-style recurrence:** one active task whose date advances on completion, plus an immutable completion log (`task_completions`). Future occurrences are only projected (read-only) when the Calendar view arrives. An RRULE is stored with an IANA zone and `repeat_from` = due | completion.
+- **Dates:** all-day tasks (DATE, no zone) are distinguished from tasks with date and time (instant + IANA zone).
+- **Subtasks:** they are `tasks` with `parent_id`, single-level and with their own date and reminder. The checklist lives in its own table, not in JSONB.
+- **A single deployable process:** Hono serves the API and the SPA, and the reminder scheduler runs in the same process, separable by flag. The scheduler:
+  - claims work with `SELECT … FOR UPDATE SKIP LOCKED`;
+  - records the pending work in the same transaction as the task;
+  - uses idempotency keys per occurrence, reminder and subscription.
+- **Web Push:**
+  - `push_subscriptions` table per device, with purge on 404/410;
+  - "Send test notification" button in settings;
+  - delivery log;
+  - `/healthz` checks the DB and the scheduler (age of the oldest pending notification).
+- **Sessions:** stateful in Postgres, HttpOnly + Secure + SameSite=Lax cookie, CSRF via Origin check. In OIDC, state, nonce, PKCE, issuer and audience are validated. `TRUST_PROXY` is restricted to a specific IP or hop count. Accounts are identified by (issuer, sub).
+- **Secrets on NixOS:** `client_secret` and the VAPID keys via `EnvironmentFile` (compatible with sops/agenix). The NixOS module runs the native package, not a container.
+- **Web and mobile:** the web UI (React + Vite + shadcn/ui) is not shared with mobile. Only `packages/core` is shared (domain, Zod, recurrence, API client).
+- **Storybook:** out of the MVP.
+- **First delivery = vertical slice:**
+  - login with Pocket ID;
+  - one list;
+  - one weekly task with 2 reminders.
+  - Test: with the tab closed the push arrives, it is snoozed, it is completed, the pending notifications are cancelled and the following week is scheduled.
+- **Phase 0:** validate early the flake (pnpm), the OCI image and a minimal `nixosTest` against 26.11, before writing the domain.
+- **Review:** two reviewers from different families on critical changes (auth, permissions, recurrence, reminders, migrations, NixOS) and one on the rest. The author model never arbitrates its own code.
+
+## Bruno's answers after the review (2026-12-10)
+- ~~Test HTTPS with Caddy and an internal CA~~ → **superseded (2026-12-10):** access to the test environment **only through an SSH tunnel** to `localhost` (no Caddy or CA, no ports opened in nftables). See "Test environment" in SPEC-MVP.md §7.
+- **Test Pocket ID:** a dedicated container on the dev/test host, not Bruno's real Pocket ID.
+- **Access:** only members of the Pocket ID group `brinketask` get in. Configurable group, the `groups` claim is validated.
+- **Repeating task:** on completing it, the checklist and subtasks are unchecked for the next occurrence.
+- **Today** includes overdue tasks. **Next 7 Days** includes today.
+- **Reminder for all-day tasks:** at **06:00** local time by default, configurable per user.
+- **Travel:** "floating" by default: a task at 09:00 notifies at 09:00 in the current time zone. A task can be anchored to a specific zone.
+- **Snooze buttons in the notification** (e.g. +10 min, +1 h, tomorrow) without opening the app. Requires an authenticated endpoint that the Service Worker can call in the background.
+
+## Confirmations (2026-12-10)
+- Bruno approves the details decided while drafting the SPEC: all-day reminder at 06:00, maximum 5 reminders per task, 30-day trash (invisible in the MVP), 10 s Undo, discard notifications more than 1 h late, session with an absolute 30-day expiry and default time zone Europe/Madrid.
+- Quick add in the MVP: `#tag`/`!prio`/`^List` shortcuts and simple dates in English. Natural-language recurrence goes to phase 2.
+- UI: the base is `design/proposals/gemini-a` (see design/ui-decisions.md).
+
+## Technical consequences
+- Reminders on web: they need Web Push sent from the server (Service Worker + VAPID). The server has a reminder scheduler from the MVP.
+- Web Push on iOS only works with the PWA installed on the home screen (verify current status).
+- Location or wifi reminders (future):
+  - Native geofencing is reliable on iOS and Android, though with a region limit (iOS ~20).
+  - Detecting a wifi in the background is heavily restricted, especially on iOS (verify). Alternative: iOS Shortcuts automation / Tasker on Android that calls the BrinkeTask API.
+  - Data model prepared: a reminder has `trigger` = {time | location | wifi}.
+- Since we start with the web, the sync spike can prioritize the web; the mobile client will reuse the shared logic.

@@ -1,0 +1,7 @@
+# Proposal A (`gemini-a`) — Classic Productivity (TickTick style)
+
+- **Main idea:** A faithful reproduction of TickTick's spirit on desktop: three flat columns separated by thin `1px` borders, high information density and immediate access to everything without unnecessary overlays.
+- **Compared with B:** Prioritizes maximum vertical density (compact rows with rounded square checkboxes coloured by priority and right-aligned metadata) and keeps the detail panel always fixed as the third column on desktop, while B opts for raised card surfaces, roomier two-line rows and a collapsible drawer-style detail panel.
+- **Sidebar:** Soft blue-grey background with built-in search (`/`), smart lists (Today, Tomorrow, Next 7 Days, Inbox, Completed), collapsible folders with colour-coded lists, tags and a `System / Light / Dark` theme switch at the bottom.
+- **Quick add and recurrence:** Inline top bar with dismissible chips in real time (European dates, `9am`/`21:00` times, `#tags`, `!priority`, `^List`) and a faithful simulation of TickTick's recurrence model (advances the occurrence, unticks subtasks/checklist and offers a 10 s `Undo` toast).
+- **Detail panel and accessibility:** Shows date/time, floating/anchored mode, recurrence, multiple reminders with snooze, subtasks with their own date, checklist with progress bar, list and tags; meets AA contrast in light/dark, semantic HTML, full keyboard navigation and a clean stack at 390 px.
