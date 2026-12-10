@@ -7,4 +7,9 @@
 ## 2026-12-10 — Iteration 2 (`proposals/gemini-a-v2`, brief: `BRIEF-ITERATION-2.md`)
 Requested by Bruno: clear subtask vs checklist distinction, real date picker (monthly calendar), Settings,
 create lists/folders, drag tasks onto lists, task context menu (right click). Implemented by Gemini 4 Neon;
-checked by Hermes in headless Chromium (context menu, date picker, settings). Pending Bruno's review.
+checked by Hermes in headless Chromium (context menu, date picker, settings). Approved (see below).
+
+## 2026-12-10 — Iteration 2 approved as the MVP wireframe
+- Bruno approves `proposals/gemini-a-v2` as "good enough for now"; it is the reference for implementing the web UI.
+- Refinements continue during implementation: the prototype is a reference, not code to port. The real UI is built
+  with React + shadcn/ui on semantic design tokens, so visual changes stay cheap.
