@@ -35,3 +35,10 @@ Bruno delegates execution. He only steps in for specification doubts, ambiguitie
 - CI (GitHub Actions) must be green before merging.
 - During the initial implementation `main` is **not protected** and Bruno's approval is not required: each task still lives on its own branch with a pull request (the cross-reviews are posted on the PR), and Hermes merges once the exit criteria are met. Protection of `main` will be revisited later.
 
+
+## Usage quota limits
+- If an implementing or reviewing model hits its usage quota, **wait for the reset**; do not switch to a different model (keeps the model split in MODELS.md intact).
+- Hermes notifies Bruno immediately: which model, which task/branch is paused, and the expected reset time.
+- Hermes schedules a resume job at the reset time (taken from the error message; if unknown, retry periodically, e.g. every 30 min) and notifies Bruno again when work resumes.
+- Work that does not depend on the exhausted model may continue meanwhile (e.g. another task assigned to a different model, or Hermes' own verification).
+- If Hermes' own model (the orchestrator) runs out of quota, Hermes cannot notify; work simply stops until the reset. To reduce that risk, heavy work is delegated and mechanical subtasks run on Sonnet.
