@@ -1,6 +1,6 @@
 # P0-T4 — NixOS VM login test against nixpkgs `services.pocket-id` and PR #5 follow-ups: report
 
-Branch `p0/nixos-pocket-id` (not pushed).
+Branch `p0/nixos-pocket-id` (pushed as PR #7).
 
 ## What was built
 
@@ -195,7 +195,7 @@ vm-test-run-brinketask-nixos-login> [22.30s] test script finished in 22.29s
 real    0m23.524s
 ```
 
-Wall-clock time of `checks.x86_64-linux.nixos-login`: **23.5 s – 25.5 s** (test script inside VM: **20.0 s – 22.3 s** with KVM).
+Wall-clock time of `checks.x86_64-linux.nixos-login`: **23.5 s – 25.5 s** locally (test script inside VM: **20.0 s – 22.3 s** with KVM). In GitHub Actions CI, `nix flake check` (including `nixos-login`) passed in **3m26s** on the PR #7 head (run `48776898659`).
 
 ### 4. Hygiene checks
 
@@ -214,4 +214,62 @@ docs: fix PR #5 report commit references and remove obsolete testenv client fiel
 test(nix): add nixos-login VM check against nixpkgs services.pocket-id
 docs(deployment): document the nixos-login VM check against services.pocket-id
 docs(tasks): add the P0-T4 report
+```
+
+## Fix round 1
+
+Addressed all accepted findings from the PR #7 round-1 reviews (`reviews/PR7-r1-gpt-6.2-astra.md`
+and `reviews/PR7-r1-claude-opus.md`):
+
+- **Journal secret scan & traffic evidence (`nix/tests/nixos-login.nix`):** before scanning,
+  require at least one `pocket-id.service` `HTTP request completed` entry for `POST /api/oidc/token`
+  and at least one `brinketask.service` request log entry for `/auth/callback` so the scan cannot
+  pass on lifecycle messages alone. Scan both journals for literal secrets as well as
+  `base64(client_id:client_secret)` (raw and URL-encoded forms),
+  `urllib.parse.quote(client_secret, safe="")`, and the Base64 and URL-encoded forms of the Pocket
+  ID API key.
+- **Bob's 403 group-denial log assertion (`nix/tests/nixos-login.nix`):** assert
+  `brinketask.service` logs `login denied: the user is not in the allowed group` exactly once
+  (matching both parsed JSON `msg` and raw journal count), so bob's 403 cannot pass for another
+  reason.
+- **Redacted cookie assertions (`nix/tests/nixos-login.nix`):** report only cookie names, match
+  counts, and attribute names on assertion failures; never dump cookie values, the cookie jar, full
+  `Set-Cookie` headers, or response header dicts containing `Set-Cookie`.
+- **Mandatory consent interaction (`nix/tests/nixos-login.nix`):** assert
+  `next_location.startswith("/interaction?")` unconditionally instead of conditionally branching,
+  pinning the `skipConsent: false` Pocket ID v2.19.3 interaction flow.
+- **Session race test polling & failure cleanup (`apps/server/src/auth/auth.integration.test.ts`):**
+  poll `waitForBlockedUpdates` on a fixed 10 ms interval instead of `setImmediate`, and wrap
+  `sql.begin` in `try/catch` to `await Promise.allSettled([first, second])` after the transaction
+  rolls back on wait failure before rethrowing.
+- **Report update (`tasks/P0-T4-nixos-pocket-id-test.REPORT.md`):** recorded PR #7 push status,
+  CI `nix flake check` runtime (**3m26s**, GitHub Actions run `48776898659`), and this section.
+
+### Commands run and results (fix round 1)
+
+- `pnpm typecheck`, ESLint and Prettier on `apps/server/src/auth/auth.integration.test.ts`: clean.
+- `nix flake check -L`: `all checks passed!` in `1m51.667s` (`brinketask`, `quality`, `nixos`,
+  `nixos-login`, `format`, `shellcheck`, `module-eval`).
+- `nix build --no-link .#checks.x86_64-linux.nixos-login -L --rebuild` twice in a row:
+  - Run 1/2: passed in **25.659 s** wall-clock (VM test script **20.12 s**);
+    `journals ok: token_entries=2 callback_entries=2 group_denials=1 0 secret occurrences in brinketask.service and pocket-id.service`.
+  - Run 2/2: passed in **20.217 s** wall-clock (VM test script **19.05 s**);
+    `journals ok: token_entries=2 callback_entries=2 group_denials=1 0 secret occurrences in brinketask.service and pocket-id.service`.
+- Throwaway PostgreSQL (`initdb`, bound to `127.0.0.1:55439`, stopped and removed on exit; shared
+  Podman test pod not touched):
+  - `pnpm -r test`: `packages/core` 16/16, `apps/web` 5/5, `apps/server` 199/199 (14 files) — **220
+    passed**.
+  - 5 consecutive runs of `writes activity once when two eligible requests race`: **5/5 passed**
+    (`113ms`, `169ms`, `101ms`, `121ms`, `170ms`).
+- `git diff --check origin/main...HEAD`: clean.
+
+### Commits (fix round 1)
+
+```text
+test(nix): scan encoded secrets and require traffic entries in nixos-login journals
+test(nix): assert group-denial log line for bob in nixos-login
+test(nix): omit cookie values from nixos-login assertion messages
+test(nix): require consent interaction unconditionally in nixos-login
+test(server): poll on a fixed interval and settle promises on race test failure
+docs(tasks): update P0-T4 report with PR status, CI timing and fix round 1
 ```
