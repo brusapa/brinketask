@@ -814,13 +814,16 @@ describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressio
       });
     }
 
-    // Create/update validation still rejects YEARLY INTERVAL > 200
+    // Create/update validation still rejects YEARLY INTERVAL > 200 (string and stored-parsed inputs)
     for (const rrule of [
       'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2',
       'FREQ=YEARLY;INTERVAL=300;COUNT=5',
     ]) {
       expect(() => parseRRule(rrule)).toThrow(RRuleParseError);
       expect(() => assertHasOccurrence(rrule, pd('2026-02-01'))).toThrow(RRuleParseError);
+      expect(() =>
+        assertHasOccurrence(parseRRule(rrule, { mode: 'stored' }), pd('2026-02-01')),
+      ).toThrow(RRuleParseError);
     }
 
     // Truly malformed rules or INTERVAL > 999 still throw RRuleParseError in nextOccurrence
@@ -841,11 +844,13 @@ describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressio
     }
   });
 
-  it('validates horizonYears as a positive safe integer before consuming a position in both modes', () => {
+  it('validates horizonYears in 1..1000 before consuming a position in both modes and accepts 1000', () => {
     const invalidHorizons = [
       -1,
       0,
       1.5,
+      1001,
+      300_000,
       Number.NaN,
       Number.POSITIVE_INFINITY,
       Number.MAX_SAFE_INTEGER + 1,
@@ -869,6 +874,22 @@ describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressio
           ).toThrow(RecurrenceValidationError);
         }
       }
+
+      // Upper bound (horizonYears = 1000) succeeds in both modes
+      const validMax = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule: 'FREQ=DAILY',
+          repeatFrom,
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+        { horizonYears: 1000 },
+      );
+      expect(validMax.status).toBe('next');
+      expect((validMax as NextOccurrenceActive).dueDate.toString()).toBe('2026-02-02');
     }
   });
 

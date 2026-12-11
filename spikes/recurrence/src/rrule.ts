@@ -44,6 +44,7 @@ export const MAX_RRULE_INTERVAL = 999;
 export const MAX_RRULE_COUNT = 10_000;
 export const MAX_RRULE_UNTIL_YEAR = 2200;
 export const DEFAULT_HORIZON_YEARS = 200;
+export const MAX_HORIZON_YEARS = 1000;
 
 /**
  * Maximum INTERVAL per FREQ so that `INTERVAL × FREQ unit` never exceeds the
@@ -290,13 +291,14 @@ function parseUntilCivilDate(raw: string): Temporal.PlainDate {
 }
 
 /**
- * Validates `horizonYears` as a positive safe integer (>= 1).
- * Rejects 0, negatives, non-integers, NaN, Infinity, and unsafe integers.
+ * Validates `horizonYears` as an integer in `1..MAX_HORIZON_YEARS` (`1..1000`).
+ * Rejects 0, negatives, values above 1000, non-integers, NaN, Infinity, and unsafe integers
+ * with `RecurrenceValidationError` before any Temporal arithmetic.
  */
 export function validateHorizonYears(horizonYears: number): number {
-  if (!Number.isSafeInteger(horizonYears) || horizonYears < 1) {
+  if (!Number.isSafeInteger(horizonYears) || horizonYears < 1 || horizonYears > MAX_HORIZON_YEARS) {
     throw new RecurrenceValidationError(
-      `horizonYears must be a positive safe integer, got ${horizonYears}`,
+      `horizonYears must be an integer in 1..${MAX_HORIZON_YEARS}, got ${horizonYears}`,
     );
   }
   return horizonYears;
@@ -827,8 +829,9 @@ export interface IterateCivilDatesOptions {
    */
   readonly until?: Temporal.PlainDate;
   /**
-   * Calendar horizon cap in years from `anchor` (default `DEFAULT_HORIZON_YEARS` = 200).
-   * Exceeding this cap without reaching `until` throws `RecurrenceExhaustedError`.
+   * Calendar horizon cap in years from `anchor` (`1..MAX_HORIZON_YEARS`, default
+   * `DEFAULT_HORIZON_YEARS` = 200). Exceeding this cap without reaching `until`
+   * throws `RecurrenceExhaustedError`.
    */
   readonly horizonYears?: number;
   /** Safety limit on evaluated periods to prevent runaway loops (default 100_000). */
@@ -1061,17 +1064,21 @@ function* iterateCivilDatesImpl(
 }
 
 export interface AssertHasOccurrenceOptions {
+  /** Calendar horizon cap in years (`1..MAX_HORIZON_YEARS`, default `DEFAULT_HORIZON_YEARS` = 200). */
   readonly horizonYears?: number;
   readonly maxPeriods?: number;
 }
 
 /**
- * Create/update-time validation helper: verifies that `rule` produces at least one
- * civil occurrence on or after `anchor` within the calendar horizon (and on or before
- * `UNTIL`, if set).
+ * Create/update-time validation helper: enforces the strict per-frequency interval cap
+ * (`rule.interval <= MAX_RRULE_INTERVAL_BY_FREQ[rule.freq]`, for both string and
+ * `ParsedRRule` inputs) and verifies that `rule` produces at least one civil occurrence
+ * on or after `anchor` within the calendar horizon (and on or before `UNTIL`, if set).
  *
- * Throws `RecurrenceExhaustedError` if no occurrence exists within the horizon, or
- * `RRuleParseError` if a string rule fails parsing.
+ * Throws `RecurrenceValidationError` if `horizonYears` is out of `1..1000`,
+ * `RRuleParseError` if a string rule fails parsing or a `ParsedRRule` violates the
+ * strict create/update interval cap, or `RecurrenceExhaustedError` if no occurrence
+ * exists within the horizon.
  */
 export function assertHasOccurrence(
   rule: ParsedRRule | string,
@@ -1080,6 +1087,16 @@ export function assertHasOccurrence(
 ): void {
   const horizonYears = validateHorizonYears(options.horizonYears ?? DEFAULT_HORIZON_YEARS);
   const parsed = typeof rule === 'string' ? parseRRule(rule) : rule;
+  const maxInterval = MAX_RRULE_INTERVAL_BY_FREQ[parsed.freq];
+  if (
+    !Number.isSafeInteger(parsed.interval) ||
+    parsed.interval < 1 ||
+    parsed.interval > maxInterval
+  ) {
+    throw new RRuleParseError(
+      `INTERVAL must be in 1..${maxInterval} for FREQ=${parsed.freq}, got "${parsed.interval}"`,
+    );
+  }
   const gen = iterateCivilDates(parsed, anchor, {
     ...(parsed.until !== undefined ? { until: parsed.until } : {}),
     horizonYears,

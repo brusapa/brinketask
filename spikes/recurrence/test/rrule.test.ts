@@ -301,6 +301,34 @@ describe('iterateCivilDates horizon cap, exhaustion & assertHasOccurrence', () =
     );
   });
 
+  it('assertHasOccurrence enforces strict create/update interval cap for both string and ParsedRRule inputs', () => {
+    expect(() =>
+      assertHasOccurrence('FREQ=YEARLY;INTERVAL=300;COUNT=5', pd('2026-02-01')),
+    ).toThrow(RRuleParseError);
+
+    expect(() =>
+      assertHasOccurrence(
+        parseRRule('FREQ=YEARLY;INTERVAL=300;COUNT=5', { mode: 'stored' }),
+        pd('2026-02-01'),
+      ),
+    ).toThrow(RRuleParseError);
+
+    expect(() =>
+      assertHasOccurrence(
+        parseRRule('FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2', { mode: 'stored' }),
+        pd('2026-02-01'),
+      ),
+    ).toThrow(RRuleParseError);
+
+    // At the strict cap (YEARLY INTERVAL=200), stored-parsed input is accepted
+    expect(() =>
+      assertHasOccurrence(
+        parseRRule('FREQ=YEARLY;INTERVAL=200;COUNT=5', { mode: 'stored' }),
+        pd('2026-02-01'),
+      ),
+    ).not.toThrow();
+  });
+
   it('assertHasOccurrence accepts satisfiable rules (including leap-year 5th Sunday from 2028)', () => {
     // 2032-02-29 is a Sunday (5th Sunday of Feb), reachable in 1 step from 2028
     expect(() =>
@@ -314,13 +342,15 @@ describe('iterateCivilDates horizon cap, exhaustion & assertHasOccurrence', () =
     ).not.toThrow();
   });
 
-  it('rejects invalid horizonYears (0, negatives, non-integers) in iterateCivilDates and assertHasOccurrence', () => {
+  it('rejects invalid horizonYears (outside 1..1000, non-integers) in iterateCivilDates and assertHasOccurrence and accepts 1..1000', () => {
     const rule = parseRRule('FREQ=DAILY');
     const invalidHorizons = [
       -1,
       -100,
       0,
       1.5,
+      1001,
+      300_000,
       Number.NaN,
       Number.POSITIVE_INFINITY,
       Number.NEGATIVE_INFINITY,
@@ -338,11 +368,16 @@ describe('iterateCivilDates horizon cap, exhaustion & assertHasOccurrence', () =
       );
     }
 
-    // Positive safe integer (minimum = 1) succeeds
-    expect(() => assertHasOccurrence(rule, pd('2026-01-01'), { horizonYears: 1 })).not.toThrow();
-    expect(
-      iterateCivilDates(rule, pd('2026-01-01'), { horizonYears: 1 }).next().value?.toString(),
-    ).toBe('2026-01-01');
+    // Boundary values (minimum = 1, maximum = 1000) succeed
+    for (const horizonYears of [1, 1000]) {
+      expect(() => assertHasOccurrence(rule, pd('2026-01-01'), { horizonYears })).not.toThrow();
+      expect(() =>
+        assertHasOccurrence('FREQ=DAILY', pd('2026-01-01'), { horizonYears }),
+      ).not.toThrow();
+      expect(
+        iterateCivilDates(rule, pd('2026-01-01'), { horizonYears }).next().value?.toString(),
+      ).toBe('2026-01-01');
+    }
   });
 
   it('defensively omits nonexistent negative days if passed programmatically (never clamps to day 1)', () => {

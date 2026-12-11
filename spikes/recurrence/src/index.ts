@@ -5,6 +5,7 @@ export {
   formatRRule,
   ISO_TO_WEEKDAY,
   iterateCivilDates,
+  MAX_HORIZON_YEARS,
   MAX_RRULE_COUNT,
   MAX_RRULE_INTERVAL,
   MAX_RRULE_INTERVAL_BY_FREQ,

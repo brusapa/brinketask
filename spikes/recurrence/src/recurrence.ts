@@ -71,7 +71,7 @@ export interface NextOccurrenceEnded {
 }
 
 export interface NextOccurrenceOptions {
-  /** Override calendar horizon cap in years (defaults to `DEFAULT_HORIZON_YEARS` = 200). */
+  /** Override calendar horizon cap in years (`1..MAX_HORIZON_YEARS`, defaults to `DEFAULT_HORIZON_YEARS` = 200). */
   readonly horizonYears?: number;
 }
 
