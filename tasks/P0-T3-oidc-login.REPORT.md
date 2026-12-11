@@ -73,7 +73,7 @@ starts, logs a warning and `/auth/login` answers 503: nobody can log in (no bypa
 | --- | --- |
 | Library | `openid-client` 6.9.1 (with its `oauth4webapi`/`jose` dependencies), bundled by rolldown. `jose` is a dev dependency for the fake IdP only |
 | ID token signature | Verified explicitly (`enableNonRepudiationChecks`): openid-client skips it by default for back-channel ID tokens; the integration test "ID token signed with an unknown key" caught this (commit `1ddbf5c`) |
-| Client authentication | `client_secret_basic` (verified against Pocket ID v3.0.0 in e2e) |
+| Client authentication | `client_secret_basic` (verified against Pocket ID v3.0.0 in e2e, and v2.19.3 since fix round 1) |
 | Where `groups` is read | From the **ID token** (signed, no extra request). Only if the ID token has **no** `groups` claim at all, from **userinfo** (subject checked against the ID token's). A present-but-empty claim is not looked up again. Pocket ID puts it in both |
 | Display name / email | `name` (fallback `preferred_username`) and `email`, from the ID token (merged with userinfo when it was fetched) |
 | Cookie names | Session `__Host-brinketask-session`; login binding `__Host-brinketask-login` |
@@ -231,4 +231,148 @@ ae956b0 build(nix): update the pnpm hash, add Playwright browsers to the devShel
 b5eedf4 test(testenv): add the Playwright OIDC login e2e test (dev/testenv/e2e.sh)
 ede96af docs: document the OIDC login, sessions and the e2e test
 4dbbeed test(server): use documentation address ranges in the proxy examples
+```
+
+## Fix round 1
+
+Reviews: `reviews/PR5-r1-gpt-6.2-astra.md`, `reviews/PR5-r1-gemini-4-neon.md` (both
+CHANGES_REQUESTED). Every accepted finding is fixed with a regression test. The Pocket ID v3.0.0
+notes earlier in this report describe the original run; the test environment now runs v2.19.3
+(item 11).
+
+| # | Finding | Change | Evidence |
+| --- | --- | --- | --- |
+| 1 | Open redirect through dot segments (`/a/..//evil.example`, `/.//evil.example`, `/%2e%2e//evil.example`) | `redirect.ts` checks the **normalized** pathname (no leading `//`, no backslash) and requires the result to re-parse to itself on the same origin (6b8b06f) | `redirect.test.ts`: the inputs above plus encoded and nested variants (`%2E%2E`, `%2e`, `.%2e`, `/a/b/../..//`, with query and fragment, dot segments into `/auth`) → `/`, and an origin + idempotence property over safe and unsafe inputs; integration: the callback's real `Location`, resolved against `BRINKETASK_PUBLIC_URL`, keeps the origin |
+| 2 | `allowInsecureRequests` disabled TLS for the whole OIDC configuration | One `isSecureOrLoopback` helper (`http/secure-url.ts`) shared by `config.ts` and `oidc.ts`; enforced for the issuer in `discover()` and, after discovery, for `authorization_endpoint`, `token_endpoint`, `userinfo_endpoint`, `jwks_uri`; a refused configuration is logged with the reason and `/auth/login` stays 503 (73a708d) | `secure-url.test.ts`; integration: a loopback discovery document advertising a remote `http://` token, authorization, userinfo or JWKS endpoint → 503, no login state or cookie, a log line whose reason names the endpoint, still 503 on the next attempt |
+| 3 | Secrets (PKCE verifier, state, nonce) could reach the logs through Drizzle error messages | Every DB call goes through `dbOperation()`, which rethrows only an allowlisted operation name + SQLSTATE; the app error handler and the purge log `summarizeError()` (7164cc3) | `db/errors.test.ts`; integration with a captured logger: forced failures when saving a login state, in the callback and in the session bump; the verifier, nonce, state, session token and its hash are absent from every log record |
+| 4 | Session resolution ran on `/auth/*` | Only `/api/*` resolves sessions; the auth routes read their cookies directly (33a7bf6) | Integration: a non-member callback in a browser whose session is due for a bump leaves the session row untouched (timestamps equal) and consumes the login state |
+| 5 | Callback cleared the binding cookie / showed IdP errors before validating the state | State consumed and validated first; unknown/expired/foreign state → invalid-state page with **no** `Set-Cookie`; only then the binding cookie is cleared and `error=` handled (82d41ce) | Integration: (a) a stale/foreign callback, then the real callback still signs in; (b) `?error=access_denied` without a bound state → invalid-state page, not the IdP-denied page |
+| 6 | `BRINKETASK_OIDC_CLIENT_SECRET` accepted in `services.brinketask.settings` | The secret variable list lives in `apps/server/src/secret-variables.json`, read by `config.ts` and `nix/module.nix`; the module rejects all of them (`_FILE` variants allowed); `docs/deployment.md` updated (227764a) | `nix/tests/module-eval.nix`: client secret rejected, every listed variable rejected, `_FILE` accepted (in `nix flake check`) |
+| 7 | A present but malformed `groups` claim fell back to userinfo | `readGroups` tells absent from malformed; malformed (null, object, non-string items) → 403; userinfo only when the claim is absent (f556bae) | `pages.test.ts` table; integration: no userinfo call when the ID token has the claim; malformed claim in userinfo → 403 |
+| 8 | Session bump race | The UPDATE predicate holds the whole interval cutoff (`last_seen_at <= now - interval`, the exact complement of `bumpSessionTimes`), so of concurrent requests that read the same old row only the first writes (57d4b25) | Integration "writes activity once when two eligible requests race": triggers hold the first UPDATE 300 ms and count writes; two eligible requests (login + 6 min, + 7 min) → exactly 1 write, with the first request's time. The same test **fails** on the previous predicate (2 writes), checked before committing |
+| 9 | IPv6 zone ids (`fe80::1%eth0`) pass `net.isIP` but break the `inet` column | Client addresses (socket and `X-Forwarded-For` hops) have the zone id stripped; zone ids are rejected in `BRINKETASK_TRUST_PROXY` (d6b86e1) | `client-ip.test.ts`: `fe80::1%eth0`, `%25eth0`, a zoned trusted peer and zoned hops → unzoned address; `nonsense%eth0`, `192.0.2.1%eth0` → null; `fe80::1%eth0` and `fe80::%eth0/64` rejected as trusted proxies |
+| 10 | Secret in the journal not asserted; unused `safeEqual` | nixosTest subtest "the OIDC client secret never reaches the journal" (debug logging, two starts, a login redirect, a DB outage in the journal by then) (a93272f); `safeEqual` and its test removed, it had no caller (04f3483) | `nix flake check` → `subtest: the OIDC client secret never reaches the journal` finished, `all checks passed!` |
+| 11 | Pocket ID version = nixpkgs nixos-26.11 (v2.19.3) | `lib.sh` pins `ghcr.io/pocket-id/pocket-id:v2.19.3@sha256:189e03bb…` (index digest from `skopeo inspect --raw`, image label `org.opencontainers.image.version=2.19.3`, revision `c0abd93`); seed/smoke/e2e adapted to the v2 API (checked in the v2.19.3 source, see below); `up.sh` records the volume's Pocket ID version in `.state/pocket-id-version` and refuses another version (or an unrecorded volume) pointing to `reset.sh --yes`; README updated; DECISIONS.md entry (25d573b, 34d1bec) | `up.sh` on the existing v3.0.0 volume failed with the message below; `reset.sh --yes` run; smoke.sh ×2 and e2e.sh ×2 green (tails below) |
+| 12 | Report + evidence | This section | — |
+
+### Pocket ID v2.19.3 differences found (source of the `v2.19.3` tag + running instance)
+- No `/api/admin` prefix: users at `/api/users`, groups at `/api/user-groups`, clients at
+  `/api/oidc/clients` (incl. `/secrets` and `/preview/{userId}`); request bodies unchanged.
+- Clients are updated with `PUT` (full replacement; secrets are not part of it and are kept);
+  there is no `deviceCodeEnabled` field.
+- `GET /api/users` also lists the admin user behind the static API key (fixed id
+  `00000000-0000-0000-0000-000000000000`); smoke.sh leaves it out of its user checks.
+- The image's entrypoint starts as root to chown `/app/data` and `su-exec` to 1000:1000, which
+  fails under `--cap-drop ALL`. The container now runs as `--user 1000:1000` (the entrypoint then
+  execs directly) with the volume mounted `:U` (chowned by Podman); `--cap-drop ALL` and
+  `no-new-privileges` stay.
+- `/lc/<code>` redirects to `/login/alternative/code?code=…`, which redeems the code by itself
+  (`POST /api/one-time-access-token/<code>`). Codes for a TTL ≤ 15 min have 6 characters, and
+  that page only submits 12-character codes when email login codes are disabled, so the e2e test
+  asks for 16 minutes. The consent step is a "Sign in to BrinkeTask (test)" page whose
+  **Sign in** button grants the scopes.
+- Plain-HTTP callback URLs on `localhost` are accepted without `ALLOW_INSECURE_CALLBACK_URLS`
+  (fosite `IsRedirectURISecure`), as in v3.
+
+### Version change detection and reset
+```
+$ dev/testenv/up.sh --skip-build        # existing volume created by v3.0.0
+ERROR: Pocket ID version changed: volume brinketask-test-pocket-id-data holds data of Pocket ID (unknown, not recorded), lib.sh pins v2.19.3
+ERROR: run dev/testenv/reset.sh --yes to start over with v2.19.3 (deletes all test data; up.sh and seed.sh recreate it)
+$ dev/testenv/reset.sh --yes
+==> removing volume brinketask-test-db-data
+==> removing volume brinketask-test-pocket-id-data
+==> removing dev/testenv/.state/
+==> test environment reset
+```
+
+### Commands run and results (fix round 1)
+- `pnpm typecheck && pnpm -r test` with `BRINKETASK_TEST_DATABASE_URL` pointing to a throwaway
+  PostgreSQL (`initdb`, Unix socket only, from the devShell) → green, nothing skipped:
+  ```
+  packages/core test:       Tests  16 passed (16)
+  apps/web test:       Tests  5 passed (5)
+  apps/server test:  Test Files  14 passed (14)
+  apps/server test:       Tests  199 passed (199)
+  ```
+- `nix flake check -L` → `all checks passed!` (nixosTest incl. the new journal subtest,
+  module-eval, shellcheck, quality checks).
+- `shellcheck dev/testenv/*.sh` → clean.
+- `pnpm exec eslint .` and `prettier --check .`: findings only in the pre-existing `spikes/`
+  files (as before; this branch changes only one line of `spikes/webpush/VERDICT.md`).
+- `git diff --check origin/main...HEAD` → clean.
+- Greps on the repository: no bypass (`skip[_-]?oidc|auth[_-]?bypass|dev[_-]?login|DISABLE_AUTH|NO_AUTH|skip[_-]?auth|bypass[_-]?auth|fake[_-]?login`:
+  nothing outside the test fake IdP); no absolute home paths; the IPv4 literals added by the
+  branch are `127.0.0.1`, `0.0.0.0`, RFC 5737 documentation addresses and `300.0.0.1` (an invalid
+  address in a test); no host or user names in the changed files; the only secret-looking
+  literals are test placeholders.
+
+#### smoke.sh, twice in a row (each: reset, `nix build .#image`, up, seed, checks); second run
+```
+### Assertions
+PASS  Pocket ID runs the pinned image digest
+PASS  the Pocket ID image is version 2.19.3
+PASS  .state/pocket-id-version records v2.19.3
+PASS  BrinkeTask /livez answers 200
+...
+PASS  alice's ID token carries groups=[brinketask]
+PASS  bob's ID token does not carry brinketask
+...
+PASS  no non-loopback listener on 8080/1411
+...
+### Pocket ID version guard
+      | ERROR: Pocket ID version changed: volume brinketask-test-pocket-id-data holds data of Pocket ID v0.0.0-smoke, lib.sh pins v2.19.3
+      | ERROR: run dev/testenv/reset.sh --yes to start over with v2.19.3 (deletes all test data; up.sh and seed.sh recreate it)
+PASS  up.sh fails on a Pocket ID volume with v0.0.0-smoke
+PASS  up.sh names the version change and reset.sh (v0.0.0-smoke)
+PASS  up.sh with v0.0.0-smoke changed nothing
+      | ERROR: Pocket ID version changed: volume brinketask-test-pocket-id-data holds data of Pocket ID (unknown, not recorded), lib.sh pins v2.19.3
+      | ERROR: run dev/testenv/reset.sh --yes to start over with v2.19.3 (deletes all test data; up.sh and seed.sh recreate it)
+PASS  up.sh fails on a Pocket ID volume with no recorded version
+PASS  up.sh names the version change and reset.sh (no recorded version)
+PASS  up.sh with no recorded version changed nothing
+PASS  up.sh succeeds again with the recorded version restored
+PASS  BrinkeTask /healthz answers 200 after the version guard checks
+
+SMOKE TEST PASSED
+```
+Both runs: 56 PASS, 0 FAIL, exit 0.
+
+#### e2e.sh, twice in a row (after the smoke runs); second run
+```
+Running 2 tests using 1 worker
+  ✓  1 dev/testenv/e2e/login.spec.ts:99:1 › alice (in group brinketask) signs in, sees her name and signs out (1.1s)
+  ✓  2 dev/testenv/e2e/login.spec.ts:147:1 › bob (in no group) gets 403 and no session (917ms)
+  2 passed (2.8s)
+PASS  exactly 1 user in the database
+PASS  the user is alice
+PASS  no user for bob
+PASS  exactly 1 Inbox
+PASS  alice owns the Inbox
+
+All end-to-end checks passed.
+```
+The first run printed the same results (exit 0). A third run (`--skip-build`) was made only to
+check the container logs, because the first check used a wrong pattern file: the OIDC client
+secret and the Pocket ID API key appear 0 times in the app log (26 lines) and the Pocket ID log
+(61 lines); the app log shows 1 × "login succeeded" and 1 × "login denied: the user is not in
+the allowed group". The pod was then stopped with `down.sh` (volumes kept).
+
+The host's faulty RAM caused no crash or checksum error during this round.
+
+### Commits (fix round 1)
+```
+6b8b06f fix(server): reject redirect_to values whose dot segments normalize to //host
+73a708d fix(server): refuse OIDC discovery documents with plain-HTTP remote endpoints
+7164cc3 fix(server): log database failures as an operation name and error code only
+33a7bf6 fix(server): stop resolving sessions on the /auth routes
+82d41ce fix(server): validate the login state before clearing the cookie or showing IdP errors
+227764a fix(nix): reject every secret variable in services.brinketask.settings
+f556bae fix(server): deny a present but malformed groups claim instead of asking userinfo
+57d4b25 fix(server): bump session activity at most once per interval under concurrent requests
+d6b86e1 fix(server): strip IPv6 zone ids from client addresses and reject them in trusted proxies
+04f3483 refactor(server): remove the unused safeEqual helper
+a93272f test(nix): assert the OIDC client secret never appears in the service journal
+25d573b test(testenv): pin Pocket ID v2.19.3 (nixos-26.11) and refuse version changes on its volume
+34d1bec docs(decisions): support and test the Pocket ID version of the targeted nixpkgs release
 ```
