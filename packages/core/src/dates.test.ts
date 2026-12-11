@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computePinnedDueAt,
+  computeReminderFireAt,
   computeSnoozeFireAt,
   computeSnoozeTomorrow,
   isOverdue,
@@ -251,7 +252,7 @@ describe('computeSnoozeTomorrow & computeSnoozeFireAt', () => {
   const tomorrowCases: ReadonlyArray<{
     readonly name: string;
     readonly task: TaskDateSpec;
-    readonly now: string;
+    readonly reminderFireAt: string;
     readonly userTimeZone: string;
     readonly defaultTime?: string;
     readonly expected: string;
@@ -259,80 +260,163 @@ describe('computeSnoozeTomorrow & computeSnoozeFireAt', () => {
     {
       name: 'all-day task snoozes to tomorrow at default 06:00 in profile zone',
       task: { dateKind: 'allday', dueDate: pd('2026-01-15') },
-      now: '2026-01-15T05:05:00Z', // 06:05 Madrid
+      reminderFireAt: '2026-01-15T05:00:00Z', // 06:00 Madrid
       userTimeZone: 'Europe/Madrid',
       expected: '2026-01-16T05:00:00Z',
     },
     {
       name: 'all-day task uses custom defaultAllDayReminderTime when provided',
       task: { dateKind: 'allday', dueDate: pd('2026-01-15') },
-      now: '2026-01-15T08:00:00Z',
+      reminderFireAt: '2026-01-15T07:30:00Z', // 08:30 Madrid
       userTimeZone: 'Europe/Madrid',
       defaultTime: '08:30',
       expected: '2026-01-16T07:30:00Z',
     },
     {
-      name: 'floating datetime task snoozes to tomorrow at task dueTime in profile zone',
+      name: 'floating datetime task at-time reminder snoozes to tomorrow at the same wall-clock time',
       task: {
         dateKind: 'datetime',
         dueDate: pd('2026-01-15'),
         dueTime: pt('09:30'),
         timeZone: null,
       },
-      now: '2026-01-15T08:35:00Z',
+      reminderFireAt: '2026-01-15T08:30:00Z', // 09:30+01:00 Madrid
       userTimeZone: 'Europe/Madrid',
       expected: '2026-01-16T08:30:00Z',
     },
     {
-      name: 'floating datetime snooze across Europe/Madrid spring-forward gap shifts 02:30 -> 03:30+02:00',
+      name: '30 min before 09:00 reminder snoozed to Tomorrow fires at 08:30 the next day',
+      task: {
+        dateKind: 'datetime',
+        dueDate: pd('2026-01-15'),
+        dueTime: pt('09:00'),
+        timeZone: null,
+      },
+      reminderFireAt: '2026-01-15T07:30:00Z', // 08:30+01:00 Madrid
+      userTimeZone: 'Europe/Madrid',
+      expected: '2026-01-16T07:30:00Z', // 08:30+01:00 Madrid (NOT 09:00)
+    },
+    {
+      name: 'non-zero offset (30 min before 09:00) across Europe/Madrid spring-forward keeps 08:30 local',
       task: {
         dateKind: 'datetime',
         dueDate: pd('2026-03-28'),
-        dueTime: pt('02:30'),
+        dueTime: pt('09:00'),
         timeZone: null,
       },
-      now: '2026-03-28T01:35:00Z',
+      reminderFireAt: '2026-03-28T07:30:00Z', // 08:30+01:00 Madrid
       userTimeZone: 'Europe/Madrid',
-      expected: '2026-03-29T01:30:00Z',
+      expected: '2026-03-29T06:30:00Z', // 08:30+02:00 Madrid (23h day)
     },
     {
-      name: 'floating datetime snooze into Europe/Madrid fall-back overlap picks first instant (00:30Z)',
+      name: 'non-zero offset (30 min before 03:00) landing in Europe/Madrid spring-forward gap shifts 02:30 -> 03:30+02:00',
+      task: {
+        dateKind: 'datetime',
+        dueDate: pd('2026-03-28'),
+        dueTime: pt('03:00'),
+        timeZone: null,
+      },
+      reminderFireAt: '2026-03-28T01:30:00Z', // 02:30+01:00 Madrid
+      userTimeZone: 'Europe/Madrid',
+      expected: '2026-03-29T01:30:00Z', // 03:30+02:00 Madrid (gap shifted forward)
+    },
+    {
+      name: 'non-zero offset (30 min before 09:00) across Europe/Madrid fall-back keeps 08:30 local',
       task: {
         dateKind: 'datetime',
         dueDate: pd('2026-10-24'),
-        dueTime: pt('02:30'),
+        dueTime: pt('09:00'),
         timeZone: null,
       },
-      now: '2026-10-24T00:35:00Z',
+      reminderFireAt: '2026-10-24T06:30:00Z', // 08:30+02:00 Madrid
       userTimeZone: 'Europe/Madrid',
-      expected: '2026-10-25T00:30:00Z',
+      expected: '2026-10-25T07:30:00Z', // 08:30+01:00 Madrid (25h day)
     },
     {
-      name: 'pinned NY 21:00 task snoozed at 03:05 Madrid (21:05 NY) snoozes 24h later, not 48h later',
+      name: 'non-zero offset (30 min before 03:00) landing in Europe/Madrid fall-back overlap picks first instant (00:30Z)',
+      task: {
+        dateKind: 'datetime',
+        dueDate: pd('2026-10-24'),
+        dueTime: pt('03:00'),
+        timeZone: null,
+      },
+      reminderFireAt: '2026-10-24T00:30:00Z', // 02:30+02:00 Madrid
+      userTimeZone: 'Europe/Madrid',
+      expected: '2026-10-25T00:30:00Z', // 02:30+02:00 Madrid (first instant)
+    },
+    {
+      name: 'pinned NY 21:00 task with 30-min reminder (20:30 NY = 02:30 Madrid) snoozes to next day 20:30 NY',
       task: {
         dateKind: 'datetime',
         dueDate: pd('2026-01-15'),
         dueTime: pt('21:00'),
         timeZone: 'America/New_York',
       },
-      now: '2026-01-16T02:05:00Z', // 03:05 Jan 16 Madrid = 21:05 Jan 15 NY
+      reminderFireAt: '2026-01-16T01:30:00Z', // 20:30 Jan 15 NY = 02:30 Jan 16 Madrid
       userTimeZone: 'Europe/Madrid',
-      expected: '2026-01-17T02:00:00Z', // 2026-01-16 21:00 NY = 03:00 Jan 17 Madrid
+      expected: '2026-01-17T01:30:00Z', // 20:30 Jan 16 NY = 02:30 Jan 17 Madrid
     },
   ];
 
-  it.each(tomorrowCases)('$name', ({ task, now, userTimeZone, defaultTime, expected }) => {
-    const result = computeSnoozeTomorrow(task, inst(now), {
+  it.each(tomorrowCases)('$name', ({ task, reminderFireAt, userTimeZone, defaultTime, expected }) => {
+    const fired = inst(reminderFireAt);
+    const now = fired.add({ minutes: 5 });
+    const ctx = {
       userTimeZone,
       ...(defaultTime ? { defaultAllDayReminderTime: pt(defaultTime) } : {}),
-    });
+    };
+    const result = computeSnoozeTomorrow(task, fired, ctx);
     expect(result.toString()).toBe(expected);
     expect(
-      computeSnoozeFireAt(task, { kind: 'tomorrow' }, inst(now), {
-        userTimeZone,
-        ...(defaultTime ? { defaultAllDayReminderTime: pt(defaultTime) } : {}),
-      }).toString(),
+      computeSnoozeFireAt(task, { kind: 'tomorrow', reminderFireAt: fired }, now, ctx).toString(),
     ).toBe(expected);
+  });
+
+  it('end-to-end: computeReminderFireAt (30 min before 09:00) -> computeSnoozeTomorrow across both Madrid DST transitions', () => {
+    const ctx = { userTimeZone: 'Europe/Madrid' };
+    const reminder = { kind: 'offset' as const, offsetMinutes: 30 };
+
+    // Normal day: 09:00 - 30 min -> 08:30 -> tomorrow 08:30
+    const winterTask: TaskDateSpec = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-01-15'),
+      dueTime: pt('09:00'),
+      timeZone: null,
+    };
+    const winterFireAt = computeReminderFireAt(winterTask, reminder, ctx);
+    expect(winterFireAt.toZonedDateTimeISO('Europe/Madrid').toPlainTime().toString()).toBe(
+      '08:30:00',
+    );
+    const winterSnoozed = computeSnoozeTomorrow(winterTask, winterFireAt, ctx);
+    expect(winterSnoozed.toZonedDateTimeISO('Europe/Madrid').toString()).toBe(
+      '2026-01-16T08:30:00+01:00[Europe/Madrid]',
+    );
+
+    // Spring-forward: 2026-03-28 09:00 - 30 min -> 08:30+01:00 -> 2026-03-29 08:30+02:00
+    const springTask: TaskDateSpec = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-03-28'),
+      dueTime: pt('09:00'),
+      timeZone: null,
+    };
+    const springFireAt = computeReminderFireAt(springTask, reminder, ctx);
+    const springSnoozed = computeSnoozeTomorrow(springTask, springFireAt, ctx);
+    expect(springSnoozed.toZonedDateTimeISO('Europe/Madrid').toString()).toBe(
+      '2026-03-29T08:30:00+02:00[Europe/Madrid]',
+    );
+
+    // Fall-back: 2026-10-24 09:00 - 30 min -> 08:30+02:00 -> 2026-10-25 08:30+01:00
+    const fallTask: TaskDateSpec = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-10-24'),
+      dueTime: pt('09:00'),
+      timeZone: null,
+    };
+    const fallFireAt = computeReminderFireAt(fallTask, reminder, ctx);
+    const fallSnoozed = computeSnoozeTomorrow(fallTask, fallFireAt, ctx);
+    expect(fallSnoozed.toZonedDateTimeISO('Europe/Madrid').toString()).toBe(
+      '2026-10-25T08:30:00+01:00[Europe/Madrid]',
+    );
   });
 
   it('supports +10 min and +1 h snooze targets and rejects invalid snooze inputs', () => {
