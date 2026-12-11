@@ -962,16 +962,30 @@ export async function updateTask(
         if (!recParsed.success) {
           throw badRequest(recParsed.error.issues[0]?.message ?? 'invalid_recurrence');
         }
+        nextRRule = recParsed.data.rrule;
+        nextRepeatFrom = recParsed.data.repeatFrom;
+
+        const recurrenceChanged =
+          nextRRule !== task.rrule || nextRepeatFrom !== (task.repeatFrom as RepeatFrom | null);
+        if (recurrenceChanged) {
+          // SPEC §5.4: editing the canonical RRULE or changing repeatFrom restarts the series.
+          nextSeriesStart = nextDueDate;
+          nextOccurrenceCount = 0;
+        } else if (
+          nextSeriesStart === null ||
+          Temporal.PlainDate.compare(
+            parseIsoPlainDate(nextDueDate!),
+            parseIsoPlainDate(nextSeriesStart),
+          ) < 0
+        ) {
+          nextSeriesStart = nextDueDate;
+          nextOccurrenceCount = 0;
+        }
         try {
-          assertHasOccurrence(recParsed.data.rrule, parseIsoPlainDate(nextDueDate!));
+          assertHasOccurrence(nextRRule, parseIsoPlainDate(nextSeriesStart!));
         } catch (err) {
           mapDomainError(err);
         }
-        nextRRule = recParsed.data.rrule;
-        nextRepeatFrom = recParsed.data.repeatFrom;
-        // SPEC §5.4: editing the recurrence rule restarts the series.
-        nextSeriesStart = nextDueDate;
-        nextOccurrenceCount = 0;
       }
     } else if (nextRRule !== null && nextDueDate !== null) {
       if (

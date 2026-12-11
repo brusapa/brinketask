@@ -1618,4 +1618,87 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
       { kind: 'completed', occurrence_date: '2026-06-03' },
     ]);
   });
+
+  it('PATCH with unchanged canonical rrule and repeatFrom preserves seriesStart/occurrenceCount, while changing repeatFrom restarts the series', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const createRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: '3-day series',
+      dateKind: 'allday',
+      dueDate: '2026-06-01',
+      rrule: 'FREQ=DAILY;COUNT=3',
+      repeatFrom: 'due',
+    });
+    expect(createRes.status).toBe(201);
+    let task = (await createRes.json()) as TaskDto;
+
+    // Complete occurrence 1 -> occurrenceCount = 1, seriesStart = 2026-06-01, dueDate = 2026-06-02.
+    const c1Res = await apiRequest(alice, 'POST', `/tasks/${task.id}/complete`, {
+      version: task.version,
+    });
+    expect(c1Res.status).toBe(200);
+    task = ((await c1Res.json()) as CompleteTaskResponse).task;
+    expect(task.occurrenceCount).toBe(1);
+    expect(task.seriesStart).toBe('2026-06-01');
+    expect(task.dueDate).toBe('2026-06-02');
+
+    // PATCH title + same canonical rrule (even lowercase) + same repeatFrom -> series untouched!
+    const patchSame = await apiRequest(alice, 'PATCH', `/tasks/${task.id}`, {
+      version: task.version,
+      title: '3-day series renamed',
+      rrule: 'freq=daily;count=3',
+      repeatFrom: 'due',
+    });
+    expect(patchSame.status).toBe(200);
+    task = (await patchSame.json()) as TaskDto;
+    expect(task.title).toBe('3-day series renamed');
+    expect(task.occurrenceCount).toBe(1);
+    expect(task.seriesStart).toBe('2026-06-01');
+    expect(task.dueDate).toBe('2026-06-02');
+
+    // Complete occurrence 2 and occurrence 3 -> series ends after total 3 occurrences.
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:00Z');
+    const c2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${task.id}/complete`, { version: task.version })
+    ).json()) as CompleteTaskResponse;
+    expect(c2.seriesEnded).toBe(false);
+    expect(c2.task.occurrenceCount).toBe(2);
+
+    currentInstant = Temporal.Instant.from('2026-06-03T08:00:00Z');
+    const c3 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${c2.task.id}/complete`, { version: c2.task.version })
+    ).json()) as CompleteTaskResponse;
+    expect(c3.seriesEnded).toBe(true);
+    expect(c3.endReason).toBe('count');
+    expect(c3.task.occurrenceCount).toBe(3);
+
+    // Changing repeatFrom counts as an edit and restarts the series.
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const t2Res = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Switch repeatFrom',
+      dateKind: 'allday',
+      dueDate: '2026-06-01',
+      rrule: 'FREQ=DAILY;COUNT=3',
+      repeatFrom: 'due',
+    });
+    const t2 = (await t2Res.json()) as TaskDto;
+    const t2Comp = (await (
+      await apiRequest(alice, 'POST', `/tasks/${t2.id}/complete`, { version: t2.version })
+    ).json()) as CompleteTaskResponse;
+    expect(t2Comp.task.occurrenceCount).toBe(1);
+    expect(t2Comp.task.seriesStart).toBe('2026-06-01');
+    expect(t2Comp.task.dueDate).toBe('2026-06-02');
+
+    const patchRepeatFrom = await apiRequest(alice, 'PATCH', `/tasks/${t2.id}`, {
+      version: t2Comp.task.version,
+      rrule: 'FREQ=DAILY;COUNT=3',
+      repeatFrom: 'completion',
+    });
+    expect(patchRepeatFrom.status).toBe(200);
+    const restarted = (await patchRepeatFrom.json()) as TaskDto;
+    expect(restarted.repeatFrom).toBe('completion');
+    expect(restarted.seriesStart).toBe('2026-06-02');
+    expect(restarted.occurrenceCount).toBe(0);
+  });
 });
