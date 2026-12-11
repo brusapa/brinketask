@@ -143,7 +143,7 @@ identical        = true
 
 ## Fix round 2 (2026-12-11)
 
-Addressed all seven items from the round-2 review arbitration (`reviews/PR2-r2-claude-opus-5.5.md` and `reviews/PR2-r2-gpt-6.2-astra.md`).
+Addressed the round-2 review arbitration (`reviews/PR2-r2-claude-opus-5.5.md` and `reviews/PR2-r2-gpt-6.2-astra.md`). Note: item 1's literal 300- and 400-year stored-rule completion regressions were completed in Fix round 3 below.
 
 ### Changes & Test Traceability
 
@@ -203,4 +203,52 @@ identical        = true
 === Environment: Node v24.22.3, TZ=Europe/Madrid, Temporal=polyfill ===
 === Runtime Temporal (polyfill) vs temporal-polyfill/implementation check ===
 identical        = true
+```
+
+---
+
+## Fix round 3 (2026-12-11)
+
+Addressed all five items from the round-3 review arbitration (`reviews/PR2-r3-claude-opus-5.5.md` and `reviews/PR2-r3-gpt-6.2-astra.md`).
+
+### Changes & Test Traceability
+
+| Item | Change (files) | Test / verification |
+| --- | --- | --- |
+| **1. (GPT IMPORTANT) Lenient stored-rule parse path for `nextOccurrence` + literal 300/400-year regressions** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/src/index.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — kept the strict cap (`YEARLY <= 200`, others `<= 999`) for create/update validation (`parseRRule` default `mode: 'strict'`, `assertHasOccurrence`, `buildEditorRRule`); added `{ mode: 'stored' }` lenient parse path accepting `INTERVAL` `1..999` for every `FREQ`, used ONLY by `nextOccurrence` so stored rules end cleanly via existing count/cutoff/horizon logic instead of throwing (malformed rules and `INTERVAL > 999` still throw `RRuleParseError`). Documented the stored-task principle in `DECISIONS.md` and `VERDICT.md`. | `test/rrule.test.ts`: `mode: "stored" accepts INTERVAL in 1..999 for every FREQ while still rejecting >999 and malformed syntax`; `test/recurrence.test.ts`: replaced rejection test with literal `nextOccurrence` regressions for `FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2` from `2026-02-01` → `ended`/`count` (`occurrenceCount: 1`, due mode), `FREQ=YEARLY;INTERVAL=300;COUNT=5` → `ended`/`count` (`occurrenceCount: 1`, both modes), unbounded `FREQ=YEARLY;INTERVAL=300` → `ended`/`exhausted` (both modes), and `FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;UNTIL=20260228` → `ended`/`until`, while asserting default `parseRRule`/`assertHasOccurrence` still reject `INTERVAL=300/400` and `nextOccurrence` still rejects malformed syntax / `INTERVAL=1000`. |
+| **2. (GPT MINOR) Validate `horizonYears` as positive safe integer before consuming a position** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/src/index.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — added `validateHorizonYears` rejecting `0`, negatives, non-integers, `NaN`, `Infinity`, and unsafe integers with `RecurrenceValidationError`; called eagerly in `iterateCivilDates`, `assertHasOccurrence`, and at the top of `nextOccurrence` before consuming a position. | `test/rrule.test.ts`: `rejects invalid horizonYears (0, negatives, non-integers) in iterateCivilDates and assertHasOccurrence`; `test/recurrence.test.ts`: `validates horizonYears as a positive safe integer before consuming a position in both modes` (covering `-1`, `0`, `1.5`, `NaN`, `Infinity`, `MAX_SAFE_INTEGER + 1` in both `due` and `completion` modes, including `COUNT=1`). |
+| **3. (Claude M1) Document zone id case-normalization & defer link/UTC-alias resolution to `packages/core`** | `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — documented precisely that `validateIanaTimeZone` returns the case-normalized Temporal `timeZoneId` and does NOT resolve links (`US/Eastern` stays `US/Eastern`), and recorded link → primary-id resolution plus mapping UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`) to `UTC` as a follow-up for the `packages/core` port. | `test/recurrence.test.ts`: `accepts regional IANA time zones and UTC, returns case-normalized timeZoneId, and preserves links` (verifying `US/Eastern` and `us/eastern` → `US/Eastern`); doc review of `DECISIONS.md` and `VERDICT.md`. |
+| **4. (Claude M2) Soften VERDICT native/polyfill classification wording** | `spikes/recurrence/VERDICT.md` — softened the "native only when…" sentence in §1 to note that `ensure-temporal.ts` classifies `globalThis.Temporal` heuristically (e.g. `.bind()` wrappers around a polyfill would be misreported as `native`). No code change. | Doc review of `spikes/recurrence/VERDICT.md` §1. |
+| **5. (Claude nit) Make `ParsedRRule.presentParts` required** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/test/rrule.test.ts`, `spikes/recurrence/VERDICT.md` — changed `ParsedRRule.presentParts` from optional to required, derived `presentParts` in `buildEditorRRule`, removed the optional guard in `validateRepeatFromRule`, and added `presentParts` to `syntheticRule` in `test/rrule.test.ts`. | `pnpm typecheck` (`tsc --noEmit`, 0 errors) and full `pnpm test` suite (205/205). |
+
+### Fix Round 3 Verification Commands & Results
+
+```text
+# Node v26.12.1 (native Temporal)
+$ cd spikes/recurrence && pnpm typecheck
+$ tsc --noEmit
+(exit 0, 0 errors)
+
+$ cd spikes/recurrence && pnpm test
+ Test Files  2 passed (2)
+      Tests  205 passed (205)
+   (test/rrule.test.ts: 87 passed; test/recurrence.test.ts: 118 passed)
+
+$ cd spikes/recurrence && TZ=UTC pnpm eval
+=== Environment: Node v26.12.1, TZ=UTC, Temporal=native ===
+=== Native Temporal vs temporal-polyfill parity check ===
+native   fire_at = 2026-03-28T08:00:00Z
+polyfill fire_at = 2026-03-28T08:00:00Z
+identical        = true
+(all 5 scored cases PASS for hand-written engine; rrule-temporal FAIL on Day 31 & both DST spring-forward cases; rrule NOT COMPARABLE on DST and FAIL on Day 31 & UNTIL)
+
+$ cd spikes/recurrence && TZ=Europe/Madrid pnpm eval
+=== Environment: Node v26.12.1, TZ=Europe/Madrid, Temporal=native ===
+(identical PASS/FAIL/NOT COMPARABLE verdicts; identical=true)
+
+# Node v24.22.3 (stock Node 24 via nix shell nixpkgs#nodejs_24, guarded polyfill)
+$ cd spikes/recurrence && nix shell nixpkgs#nodejs_24 -c bash -c 'pnpm test'
+ Test Files  2 passed (2)
+      Tests  205 passed (205)
+   (test/rrule.test.ts: 87 passed; test/recurrence.test.ts: 118 passed)
 ```

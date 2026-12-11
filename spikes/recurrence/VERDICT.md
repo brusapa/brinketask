@@ -1,12 +1,12 @@
 # P0-S1 Verdict — Recurrence Library & Temporal Strategy
 
-Date: 2026-12-10 (updated 2026-12-11 after round-2 review)
+Date: 2026-12-10 (updated 2026-12-11 after round-3 review)
 Spike package: `spikes/recurrence/`
 Spec reference: `SPEC-MVP.md` §5.3–5.5, `DATA-MODEL.md` (`tasks`, `task_completions`, `reminders`, `reminder_jobs`), `DECISIONS.md`
 
 ## Recommendation (TL;DR)
 
-**Use a small, hand-written RFC 5545 / RFC 7529 RRULE subset engine built directly on the Temporal API** in `packages/core` (zero external recurrence dependencies, `18.4 kB` minified / `5.5 kB` gzipped), targeting **Node >= 26 with native `globalThis.Temporal`** on the server and pairing it with a **conditional, lazy `temporal-polyfill` (`1.0.9`, MIT)** bootstrap as the sole fallback for environments without native `Temporal` (e.g. Node 24 LTS, Safari < 27.3).
+**Use a small, hand-written RFC 5545 / RFC 7529 RRULE subset engine built directly on the Temporal API** in `packages/core` (zero external recurrence dependencies, `18.6 kB` minified / `5.5 kB` gzipped), targeting **Node >= 26 with native `globalThis.Temporal`** on the server and pairing it with a **conditional, lazy `temporal-polyfill` (`1.0.9`, MIT)** bootstrap as the sole fallback for environments without native `Temporal` (e.g. Node 24 LTS, Safari < 27.3).
 
 Why not `rrule-temporal` (the spec's initial hypothesis)? Empirical testing against `rrule-temporal@2.3.1` exposed **two direct mismatches** with `SPEC-MVP.md` §5.3–5.4 plus a heavy bundle penalty:
 
@@ -50,7 +50,7 @@ Measured with `rolldown` (`format: 'esm', minify: true`) + gzip:
   ```
   Chrome 144+, Firefox 139+, and Safari 27.3+ pay **0 kB** over the wire; older Safari dynamically fetches `19.0 kB` gzipped.
 - **Server (`apps/server`)**: Target **Node >= 26** (native `Temporal`, nothing loaded). If an environment (such as a CI runner or NixOS host) runs Node 24 LTS, the **only** supported fallback is the same guarded `await import('temporal-polyfill/global')` bootstrap at process/test startup (as wired into `spikes/recurrence/src/ensure-temporal.ts` and `vitest.config.ts`). Do not rely on `--harmony-temporal` (experimental and disallowed in `NODE_OPTIONS`).
-- **Parity verified**: `test/recurrence.test.ts` passes all 202 tests across both test files on Node `v26.12.1` (native `Temporal`) and stock Node `v24.22.3` (via the guarded `temporal-polyfill/global` bootstrap), and explicitly verifies byte-identical outputs between native `Temporal` and `temporal-polyfill/implementation`. `ensure-temporal.ts` classifies `globalThis.Temporal` honestly as `native` (only when core constructors report native engine code), `polyfill` (when installed by the bootstrap or preloaded via `--import=temporal-polyfill/global`), or `pre-existing`.
+- **Parity verified**: `test/recurrence.test.ts` and `test/rrule.test.ts` pass all 205 tests on Node `v26.12.1` (native `Temporal`) and stock Node `v24.22.3` (via the guarded `temporal-polyfill/global` bootstrap), and explicitly verify byte-identical outputs between native `Temporal` and `temporal-polyfill/implementation`. `ensure-temporal.ts` classifies `globalThis.Temporal` heuristically as `native` (when core constructors report `[native code]`; note this is a heuristic—e.g. `.bind()` wrappers around a polyfill would be misreported as `native`), `polyfill` (when installed by the bootstrap or preloaded via `--import=temporal-polyfill/global`), or `pre-existing`.
 
 ---
 
@@ -62,13 +62,13 @@ Bundle sizes measured identically via `rolldown` (`format: 'esm', minify: true`)
 | --- | --- | --- | --- | ---: | ---: | --- | --- |
 | `rrule-temporal` | `2.3.1` | MIT | Active (2026-12-04, used by `pg-boss`, `node-ical`) | `178.9 kB` (`193.6 kB` w/ `totext`) | `50.3 kB` (`55.4 kB` w/ `totext`) | Yes (`temporal-spec` + inlined `temporal-polyfill`) | Inlines a duplicate `temporal-polyfill` even when native `Temporal` is present; omits DST gap times; `RSCALE+BYMONTHDAY=31` bug. |
 | `rrule` (jkbrzt) | `2.8.1` | BSD-3-Clause | Stale (last published 2023-11-10) | `44.1 kB` | `13.1 kB` | No (legacy `Date` floating pseudo-UTC) | Violates SPEC §3 (`Date`), host-TZ-dependent floating-UTC output, no RFC 7529 Day 31 clamping, non-inclusive `UNTIL=YYYYMMDD`. |
-| **Hand-written Temporal engine** | workspace | project | Owned by `packages/core` | **`18.4 kB`** | **`5.5 kB`** | **Yes (100% native `Temporal`, zero `Date`)** | Exact SPEC §5.3–5.5 & RFC 7529 semantics, strict validation + bounds + horizon cap, O(1) fast-forward, zero runtime deps. |
+| **Hand-written Temporal engine** | workspace | project | Owned by `packages/core` | **`18.6 kB`** | **`5.5 kB`** | **Yes (100% native `Temporal`, zero `Date`)** | Exact SPEC §5.3–5.5 & RFC 7529 semantics, strict validation + bounds + horizon cap, O(1) fast-forward, zero runtime deps. |
 
 ---
 
 ## 3. Empirical Pass / Fail Matrix
 
-Reproducible via `cd spikes/recurrence && TZ=UTC pnpm eval` and `TZ=Europe/Madrid pnpm eval` (and full 202-test suite via `pnpm test`, verified on Node `v26.12.1` native, stock Node `v24.22.3` with guarded polyfill, and Node `v24.22.3` with `--import=temporal-polyfill/global`):
+Reproducible via `cd spikes/recurrence && TZ=UTC pnpm eval` and `TZ=Europe/Madrid pnpm eval` (and full 205-test suite via `pnpm test`, verified on Node `v26.12.1` native and stock Node `v24.22.3` with guarded polyfill):
 
 ### Environment-Independent Matrix (`TZ=UTC` and `TZ=Europe/Madrid`)
 
@@ -82,7 +82,7 @@ Reproducible via `cd spikes/recurrence && TZ=UTC pnpm eval` and `TZ=Europe/Madri
 | **`UNTIL=YYYYMMDD` inclusive civil date (no `Z`) on timed task** | PASS | **FAIL** | **PASS** | Identical under both `TZ` settings: `rrule-temporal` includes `2026-03-03 09:00` (count=3). `rrule` treats `20260303` as `00:00:00Z` and drops `2026-03-03 09:00` (count=2). Hand-written compares `PlainDate <= until` inclusively, stops cleanly on empty trailing periods, and strictly rejects `Z`/timestamps. |
 | **`COUNT` + `repeat_from=due` overdue jump** | Custom layer needed | Custom layer needed | **PASS** | Hand-written models single-row `occurrence_count`, overdue skips consuming `COUNT`, and ensures omitted nonexistent dates never consume `COUNT`. |
 | **`repeat_from=completion` (plain interval, profile-zone civil day)** | Custom layer needed | Custom layer needed | **PASS** | Explicit part allowlist (`FREQ`, `INTERVAL`, `COUNT`, `UNTIL`; rejects `WKST`, `RSCALE`/`SKIP`, `BY*`); civil day of completion taken in `userTimeZone`, advanced with Temporal `constrain` month arithmetic (Jan 31 + 1 month → Feb 28, independent of `SKIP`), preserving original wall-clock time in effective zone. |
-| **Floating vs pinned IANA zones (canonical IDs, rejecting fixed offsets & `Etc/GMT±N`)** | Custom layer needed | **FAIL** | **PASS** | Rejects fixed offsets (`+01:00`, `Z`) and `Etc/GMT±N` aliases, accepts regional IANA identifiers and `UTC`, returns canonical `timeZoneId` (case-folding), resolves `effectiveZone = task.timeZone ?? userTimeZone`, populates `dueAt` only when pinned. |
+| **Floating vs pinned IANA zones (case-normalized IDs, rejecting fixed offsets & `Etc/GMT±N`)** | Custom layer needed | **FAIL** | **PASS** | Rejects fixed offsets (`+01:00`, `Z`) and `Etc/GMT±N` aliases, accepts regional IANA identifiers and `UTC`, returns case-normalized Temporal `timeZoneId` without resolving IANA links (link → primary-id & UTC-alias resolution deferred to `packages/core`), resolves `effectiveZone = task.timeZone ?? userTimeZone`, populates `dueAt` only when pinned. |
 | **Reminder `fire_at` (civil-day N days before + exact minutes, all-day)** | Custom layer needed | Custom layer needed | **PASS** | Timed reminders split `offsetMinutes` into `days = floor(m / 1440)` and `rest = m % 1440`, resolve `resolveWallClock(dueDate.subtract({ days }), dueTime, zone)` directly from civil parts (`compatible` DST disambiguation, so a DST-gap shift on `dueDate` does not leak into the earlier day), then subtract `rest` as exact elapsed minutes; all-day uses `daysBefore` + `atTime ?? defaultTime`. |
 | **Zero `Date` usage (SPEC §3)** | PASS | **FAIL** | **PASS** | `rrule` is built on legacy `Date` (independently disqualifying it regardless of DST scoring). |
 
@@ -138,14 +138,17 @@ export interface ParsedRRule {
   readonly wkst: WeekdayCode;
   readonly count?: number;
   readonly until?: Temporal.PlainDate;
-  readonly presentParts?: readonly RRulePartKey[];
+  readonly presentParts: readonly RRulePartKey[];
 }
 
 export class RecurrenceValidationError extends Error {}
 export class RRuleParseError extends RecurrenceValidationError {}
 export class RecurrenceExhaustedError extends Error {}
 
-export function parseRRule(input: string): ParsedRRule;
+export type ParseRRuleMode = 'strict' | 'stored';
+export interface ParseRRuleOptions { readonly mode?: ParseRRuleMode; }
+
+export function parseRRule(input: string, options?: ParseRRuleOptions): ParsedRRule; // default 'strict' (YEARLY <= 200); 'stored' (1..999) ONLY for completion/skip
 export function formatRRule(rule: ParsedRRule): string;
 export function buildEditorRRule(preset: EditorRRulePreset): string;
 export function assertHasOccurrence(
@@ -159,13 +162,13 @@ export function iterateCivilDates(
   options?: {
     readonly after?: Temporal.PlainDate;
     readonly until?: Temporal.PlainDate;
-    readonly horizonYears?: number; // default 200
+    readonly horizonYears?: number; // positive safe integer, default 200
     readonly maxPeriods?: number;
   },
 ): Generator<Temporal.PlainDate, void, undefined>;
 
 // 2. Timezone & DST resolution (SPEC §5.3)
-export function validateIanaTimeZone(timeZone: string): string; // canonicalizes ID; rejects fixed offsets & Etc/GMT±N
+export function validateIanaTimeZone(timeZone: string): string; // case-normalizes Temporal timeZoneId (no link resolution); rejects fixed offsets & Etc/GMT±N
 export function validateRepeatFromRule(rule: ParsedRRule, repeatFrom: RepeatFrom): void;
 
 export function resolveEffectiveZone(
@@ -231,8 +234,8 @@ export function computeReminderFireAt(
 
 ### Integration Notes for `packages/core` & `apps/server`
 
-- **Bounds, create/update validation & completion exhaustion:** `parseRRule` caps `INTERVAL × FREQ unit` within the 200-year calendar horizon (`DAILY`/`WEEKLY`/`MONTHLY`: `1..999`, `YEARLY`: `1..200`), enforces `COUNT` `1..10000` and `UNTIL` year `<= 2200`, and restricts negative `BYMONTHDAY` to `-1`. On task create/update, call `assertHasOccurrence(rule, anchor)` to reject rules that yield no occurrence within the 200-year horizon (e.g. `FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU` from 2027) with `RecurrenceExhaustedError`; `apps/server` maps `RecurrenceValidationError` and create/update-time `RecurrenceExhaustedError` to HTTP `400`. On **complete or skip (`nextOccurrence`)**, horizon exhaustion NEVER throws (so an existing task can never become permanently uncompletable): it ends the series cleanly with `{ status: 'ended', reason: 'count' | 'exhausted', ... }` (`'count'` when `COUNT` is set, `'exhausted'` otherwise). `RecurrenceExhaustedError` is reserved strictly for non-completion searches (`assertHasOccurrence`, `iterateCivilDates`, read-only preview/projection).
-- **IANA time zone validation:** Use `validateIanaTimeZone` in Zod schemas and API boundaries. It returns the canonical IANA `timeZoneId` (e.g. `"europe/madrid"` → `"Europe/Madrid"`, `"utc"` → `"UTC"`), rejecting fixed numeric offsets (`+01:00`, `-05:00`, `Z`), fixed-offset aliases (`Etc/GMT±N`, `GMT±N`), and unknown zone strings so users pick real regional IANA identifiers (or `UTC`).
+- **Bounds, create/update validation, stored-rule leniency & completion exhaustion:** On create/update, `parseRRule` (default `mode: 'strict'`) caps `INTERVAL × FREQ unit` within the 200-year calendar horizon (`DAILY`/`WEEKLY`/`MONTHLY`: `1..999`, `YEARLY`: `1..200`), enforces `COUNT` `1..10000` and `UNTIL` year `<= 2200`, and restricts negative `BYMONTHDAY` to `-1`; call `assertHasOccurrence(rule, anchor)` to reject rules that yield no occurrence within the 200-year horizon (e.g. `FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU` from 2027) with `RecurrenceExhaustedError`. `apps/server` maps `RecurrenceValidationError` and create/update-time `RecurrenceExhaustedError` to HTTP `400`. On **complete or skip (`nextOccurrence`)**, a lenient stored-rule parse path (`mode: 'stored'`) accepts any `INTERVAL` in `1..999` for every `FREQ`, then applies count/cutoff/horizon logic so completing or skipping a stored task never throws because of a validation limit stricter than what may already be stored (malformed/unparseable syntax still throws `RRuleParseError`). Horizon exhaustion in `nextOccurrence` never throws: it ends the series cleanly with `{ status: 'ended', reason: 'count' | 'exhausted', ... }` (`'count'` when `COUNT` is set, `'exhausted'` otherwise). `RecurrenceExhaustedError` is reserved strictly for non-completion searches (`assertHasOccurrence`, `iterateCivilDates`, read-only preview/projection). `horizonYears` is validated as a positive safe integer (`>= 1`, rejecting `0`, negatives, and non-integers) with `RecurrenceValidationError` before consuming a position in `nextOccurrence` and in the exported search helpers (`iterateCivilDates`, `assertHasOccurrence`).
+- **IANA time zone validation (follow-up for `packages/core`):** Use `validateIanaTimeZone` in Zod schemas and API boundaries. It rejects fixed numeric offsets (`+01:00`, `-05:00`, `Z`), fixed-offset aliases (`Etc/GMT±N`, `GMT±N`), and unknown zone strings, and returns the **case-normalized** Temporal `timeZoneId` (e.g. `"europe/madrid"` → `"Europe/Madrid"`, `"utc"` → `"UTC"`). It does **not** resolve IANA links (`"US/Eastern"` stays `"US/Eastern"`, `"Europe/Kiev"` stays `"Europe/Kiev"`). **Follow-up for the `packages/core` port:** add IANA link → primary-id resolution (e.g. `US/Eastern` → `America/New_York`) and map UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`) to `UTC`.
 - **Editor presets (`buildEditorRRule`):** Use `buildEditorRRule` to produce canonical stored strings for `repeat_from=due` editor selections. Monthly and yearly presets unconditionally emit `RSCALE=GREGORIAN;SKIP=BACKWARD` (including implicit-day `monthly` and `yearly` presets) so clamping cannot silently drop for Jan 31 or Feb 29 anchors.
 - **Subtask date shifting (`SPEC §5.4`):** `nextOccurrence` returns `civilDayDelta` directly so the completion transaction shifts each dated subtask by `subtask.dueDate.add({ days: result.civilDayDelta })` and recomputes subtask `due_at` and `reminder_jobs`.
 - **`repeat_from = 'completion'` semantics:** Validated via an explicit allowlist of RRULE parts present in the source string: ONLY `FREQ`, `INTERVAL`, `COUNT`, and `UNTIL` are allowed (`WKST`, `RSCALE`, `SKIP`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, and `BYSETPOS` are rejected with a typed error, even when default-valued like `WKST=MO` or `RSCALE=GREGORIAN;SKIP=OMIT`). The civil day of completion is always taken in the user's profile zone (`users.time_zone`, per `SPEC §5.3`), including for pinned tasks, then advanced by `INTERVAL × FREQ unit` using Temporal `constrain` month/year arithmetic (Jan 31 + 1 month → Feb 28, Feb 29 + 1 year → Feb 28), independent of RFC 7529 `SKIP`, while keeping the task's original wall-clock time in its effective zone. Early completion may intentionally move the due date backwards (`civilDayDelta < 0`).
