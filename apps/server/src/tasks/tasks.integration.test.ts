@@ -11,6 +11,7 @@ import type {
   UndoTaskResponse,
 } from '@brinketask/core';
 import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { SESSION_COOKIE } from '../auth/cookies.js';
@@ -19,11 +20,13 @@ import { upsertUserOnLogin } from '../auth/users.js';
 import { migrationsFolder } from '../config.js';
 import { createDb, createSql } from '../db/client.js';
 import { runMigrations } from '../db/migrate.js';
+import * as schema from '../db/schema.js';
 import { listMembers, lists, tasks } from '../db/schema.js';
 import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
 import { instantToDbTimestamp } from './clock.js';
-import { hydrateTasks } from './service.js';
+import { ApiError } from './errors.js';
+import { completeTask, hydrateTasks } from './service.js';
 
 /**
  * End-to-end integration tests for the task, checklist, reminder, and profile REST API against a
@@ -2152,5 +2155,73 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     );
     expect(subJobsAfterUndo).toHaveLength(1);
     expect(subJobsAfterUndo[0]?.id).toBe(subJobsBefore[0]?.id);
+  });
+
+  it('completion scopes the initial parentId metadata lookup by active list membership while keeping parent-before-child lock order', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const parent = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Alice recurring parent',
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+      })
+    ).json()) as TaskDto;
+
+    const child = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        parentId: parent.id,
+        title: 'Alice subtask',
+      })
+    ).json()) as TaskDto;
+
+    const loggedQueries: string[] = [];
+    const loggedDb = drizzle(sql, {
+      schema,
+      logger: {
+        logQuery(query: string) {
+          loggedQueries.push(query);
+        },
+      },
+    });
+
+    // Bob trying to complete Alice's subtask must get 404 and every SELECT on tasks must be membership-scoped.
+    await expect(
+      completeTask(
+        loggedDb,
+        bob.id,
+        child.id,
+        { version: child.version, completeSubtasks: undefined },
+        currentInstant,
+      ),
+    ).rejects.toMatchObject({ status: 404, code: 'not_found' } satisfies Partial<ApiError>);
+
+    const bobTaskQueries = loggedQueries.filter((q) => /from\s+"tasks"/i.test(q));
+    expect(bobTaskQueries).toHaveLength(1);
+    for (const q of bobTaskQueries) {
+      expect(q).toMatch(/list_members/i);
+      expect(q).toMatch(/l\.deleted_at\s+is\s+null/i);
+    }
+
+    // Alice completing her own subtask runs scoped metadata lookup, then locks parent FOR SHARE before child FOR UPDATE.
+    loggedQueries.length = 0;
+    const completed = await completeTask(
+      loggedDb,
+      alice.id,
+      child.id,
+      { version: child.version, completeSubtasks: undefined },
+      currentInstant,
+    );
+    expect(completed.task.status).toBe('completed');
+
+    const aliceTaskSelects = loggedQueries.filter((q) => /select\b.*from\s+"tasks"/i.test(q));
+    expect(aliceTaskSelects.length).toBeGreaterThanOrEqual(3);
+    expect(aliceTaskSelects[0]).toMatch(/parent_id/i);
+    expect(aliceTaskSelects[0]).toMatch(/list_members/i);
+    expect(aliceTaskSelects[0]).toMatch(/l\.deleted_at\s+is\s+null/i);
+    expect(aliceTaskSelects[1]).toMatch(/for\s+share/i);
+    expect(aliceTaskSelects[2]).toMatch(/for\s+update/i);
   });
 });

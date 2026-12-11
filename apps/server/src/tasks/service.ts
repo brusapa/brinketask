@@ -1374,15 +1374,24 @@ async function advanceOrCompleteTask(
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
   return db.transaction(async (tx) => {
-    // Lock parent FOR SHARE before locking a subtask FOR UPDATE so lock order matches
-    // parent->child operations (preventing deadlocks).
+    // Scope the parentId metadata lookup by active list membership so foreign task metadata is
+    // never read, then lock parent FOR SHARE before locking the subtask FOR UPDATE to match
+    // parent->child lock order (preventing deadlocks).
+    const membershipCondition = sql`EXISTS (
+      SELECT 1 FROM list_members lm
+      JOIN lists l ON l.id = lm.list_id
+      WHERE lm.list_id = ${tasks.listId}
+        AND lm.user_id = ${userId}
+        AND l.deleted_at IS NULL
+    )`;
     const [taskMeta] = await tx
       .select({ parentId: tasks.parentId })
       .from(tasks)
-      .where(eq(tasks.id, taskId))
+      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
       .limit(1);
+    if (!taskMeta) throw notFound();
     const parentTask =
-      taskMeta?.parentId != null
+      taskMeta.parentId !== null
         ? await lockMemberTask(tx, userId, taskMeta.parentId, { lockMode: 'share' })
         : null;
 
