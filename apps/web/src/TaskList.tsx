@@ -5,7 +5,7 @@ import type { ListDto, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
 import { Detail } from './Detail';
 
-type Notice = { text: string; undo?: () => void; duration?: number };
+import { Notices, type Notice } from './Notices';
 export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => void }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
@@ -45,11 +45,6 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
       live = false;
     };
   }, [list.id, onExpired, t, attempt]);
-  useEffect(() => {
-    if (!notice?.duration) return;
-    const timer = setTimeout(() => notify(undefined), notice.duration);
-    return () => clearTimeout(timer);
-  }, [notice]);
   function replace(task: TaskDto) {
     setRows((prev) => {
       const next = prev.filter((r) => r.id !== task.id);
@@ -95,6 +90,9 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
   }
   function complete(task: TaskDto) {
     void run(async () => {
+      const index = visibleRows.findIndex((row) => row.id === task.id);
+      const neighbor = visibleRows[index + 1] ?? visibleRows[index - 1];
+      document.getElementById(neighbor ? 'complete-' + neighbor.id : 'quick-add')?.focus();
       setCompleting(task.id);
       try {
         const result = await api.complete(task.id, task.version);
@@ -103,7 +101,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
           select((current) => (current === task.id ? undefined : current));
         notify({
           text: t('shell.completed'),
-          duration: 6000,
+          duration: 10000,
           undo: () =>
             void run(async () => {
               notify(undefined);
@@ -150,6 +148,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
         >
           <Plus aria-hidden="true" />
           <input
+            id="quick-add"
             aria-label={t('shell.add')}
             placeholder={t('shell.add')}
             value={title}
@@ -166,10 +165,11 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
               {visibleRows.map((row) => (
                 <li className={selected === row.id ? 'selected' : ''} key={row.id}>
                   <input
+                    id={'complete-' + row.id}
                     type="checkbox"
                     checked={false}
                     aria-label={t('shell.complete', { title: row.title })}
-                    disabled={busy}
+                    aria-disabled={busy}
                     onChange={() => complete(row)}
                   />
                   <button id={'task-' + row.id} aria-current={selected === row.id ? true : undefined} onClick={() => select(row.id)}>
@@ -187,6 +187,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
           <p>{t('session.loading')}</p>
         )}
       </main>
+      <Notices notice={notice} dismiss={notify} busy={busy} />
       {active && (
         <Detail
           task={active}
@@ -204,16 +205,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
           }
         />
       )}
-      {notice && (
-        <div className="notice" role="status">
-          {notice.text}
-          {notice.undo && (
-            <button disabled={busy} onClick={notice.undo}>
-              {t('shell.undo')}
-            </button>
-          )}
-        </div>
-      )}
+
     </>
   );
 }

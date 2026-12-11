@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
@@ -165,6 +165,42 @@ it('completes and undoes once using the returned completion id', async () => {
   ]);
 });
 const other = { ...task, id: '0193b5a0-0000-7000-8000-000000000004', title: 'Second draft' };
+
+it.each([
+  [[task, other], 'Complete Second draft'],
+  [[other, task], 'Complete Second draft'],
+  [[task], 'Add a task…'],
+] as const)('moves focus to the next checkbox, previous checkbox or quick-add', async (rows, label) => {
+  await workspace([...rows]);
+  mutations.mockReturnValueOnce(Response.json({ task: { ...task, status: 'completed', version: 2 }, completion: event, seriesEnded: false }));
+  const checkbox = screen.getByLabelText('Complete Review draft');
+  checkbox.focus();
+  fireEvent.click(checkbox);
+  await screen.findByText('Task completed');
+  expect(screen.getByLabelText(label)).toHaveFocus();
+});
+
+it('pauses the ten-second Undo countdown while hovered or focused', async () => {
+  await workspace();
+  vi.useFakeTimers();
+  try {
+    mutations.mockReturnValueOnce(Response.json({ task: { ...task, status: 'completed', version: 2 }, completion: event, seriesEnded: false }));
+    await act(async () => { fireEvent.click(screen.getByRole('checkbox')); });
+    const undo = screen.getByText('Undo');
+    const notice = screen.getByRole('status');
+    act(() => vi.advanceTimersByTime(9000));
+    fireEvent.mouseEnter(notice.querySelector('.notice') ?? notice);
+    undo.focus();
+    fireEvent.mouseLeave(notice.querySelector('.notice') ?? notice);
+    act(() => vi.advanceTimersByTime(15000));
+    expect(undo).toHaveFocus();
+    undo.blur();
+    act(() => vi.advanceTimersByTime(999));
+    expect(undo).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(undo).not.toBeInTheDocument();
+  } finally { vi.useRealTimers(); }
+});
 
 it('preserves an unrelated draft when another task completes', async () => {
   await workspace([task, other]);
