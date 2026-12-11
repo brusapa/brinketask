@@ -1,7 +1,5 @@
 export type ReminderValidationErrorCode =
-  | 'incompatible_reminder_kind'
-  | 'invalid_offset_minutes'
-  | 'invalid_days_before';
+  'incompatible_reminder_kind' | 'invalid_offset_minutes' | 'invalid_days_before';
 
 export class RecurrenceValidationError extends Error {
   readonly code: string;
