@@ -1099,6 +1099,7 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
 
     // 4. Fresh authenticated subscribe by Bob on the same endpoint revokes Alice's row (preserving FK history)
     // and creates a fresh active row for Bob.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:05:00Z');
     const keys2 = generateFakeDeviceKeys();
     const bobReassign = await apiRequest(bob, 'POST', '/push/subscriptions', {
       endpoint: sharedEndpoint,
@@ -1110,10 +1111,14 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
       .subscription.id;
     expect(bobSubId).not.toBe(sub1Id);
 
-    const [aliceOldRow] = await sql<{ revoked_at: Date | null }[]>`
-      SELECT revoked_at FROM push_subscriptions WHERE id = ${sub1Id}
+    const aliceHistoricalRows = await sql<{ id: string; revoked_at: Date | null }[]>`
+      SELECT id, revoked_at
+      FROM push_subscriptions
+      WHERE user_id = ${alice.id} AND endpoint = ${sharedEndpoint}
     `;
-    expect(aliceOldRow?.revoked_at).not.toBeNull();
+    expect(aliceHistoricalRows).toHaveLength(1);
+    expect(aliceHistoricalRows[0]!.id).toBe(sub1Id);
+    expect(aliceHistoricalRows[0]!.revoked_at?.toISOString()).toBe('2026-06-01T07:05:00.000Z');
 
     // Bob revokes his own subscription -> 200; second delete -> 404.
     expect((await apiRequest(bob, 'DELETE', `/push/subscriptions/${bobSubId}`)).status).toBe(200);
