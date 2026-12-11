@@ -5,7 +5,7 @@ import type { ReminderScheduler } from './scheduler.js';
 
 /** Maximum allowed overdue age (seconds) for an unclaimed pending job before `/healthz` fails. */
 export const HEALTH_OVERDUE_THRESHOLD_SECONDS = 120;
-/** Maximum allowed gap (seconds) since the last completed scheduler tick before `/healthz` fails. */
+/** Maximum allowed gap (seconds) since the last scheduler progress heartbeat before `/healthz` fails. */
 export const HEALTH_STALLED_THRESHOLD_SECONDS = 60;
 
 export type SchedulerHealthCheck =
@@ -50,7 +50,8 @@ export function createSchedulerHealthProbe(params: {
 
     const nowInstant = now();
     const lastTickAt = scheduler.getLastTickAt();
-    const reference = lastTickAt ?? scheduler.getStartedAt();
+    const lastProgressAt = scheduler.getLastProgressAt();
+    const reference = lastProgressAt ?? lastTickAt ?? scheduler.getStartedAt();
     const secondsSinceLastTick = Math.floor(
       (nowInstant.epochMilliseconds - reference.epochMilliseconds) / 1000,
     );

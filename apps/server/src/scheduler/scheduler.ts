@@ -102,6 +102,7 @@ export class ReminderScheduler {
 
   private readonly startedAt: Temporal.Instant;
   private lastTickAt: Temporal.Instant | null = null;
+  private lastProgressAt: Temporal.Instant | null = null;
   private lastPurgeAt: Temporal.Instant | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlightTick: Promise<SchedulerTickSummary> | null = null;
@@ -125,6 +126,14 @@ export class ReminderScheduler {
 
   getLastTickAt(): Temporal.Instant | null {
     return this.lastTickAt;
+  }
+
+  getLastProgressAt(): Temporal.Instant | null {
+    return this.lastProgressAt;
+  }
+
+  private recordProgress(): void {
+    this.lastProgressAt = this.now();
   }
 
   /** Starts polling immediately and then every `pollIntervalMs`. No-op if disabled or unconfigured. */
@@ -193,6 +202,7 @@ export class ReminderScheduler {
       const { claimed, expired, count } = await this.claimDueJobsBatch();
       totalClaimedJobs += claimed;
       totalExpiredJobs += expired;
+      this.recordProgress();
       if (count < this.batchSize) break;
     }
 
@@ -204,12 +214,14 @@ export class ReminderScheduler {
         if (this.stopped) break;
         const sent = await this.processOneDelivery(deliveryId);
         if (sent) totalSentDeliveries += 1;
+        this.recordProgress();
       }
       if (candidateIds.length < this.batchSize) break;
     }
 
     // 3. Finalize any dispatching jobs whose deliveries are all terminal.
     await this.finalizeCompletedJobs();
+    this.recordProgress();
 
     // 4. Periodic, batched, idempotent action-token purge.
     let purgedTokens = 0;
@@ -228,7 +240,9 @@ export class ReminderScheduler {
       }
     }
 
-    this.lastTickAt = this.now();
+    const finishedAt = this.now();
+    this.lastTickAt = finishedAt;
+    this.lastProgressAt = finishedAt;
     return {
       claimedJobs: totalClaimedJobs,
       expiredJobs: totalExpiredJobs,

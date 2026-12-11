@@ -1942,4 +1942,94 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     expect(bodyAtFire.status).toBe('snoozed');
     expect(bodyAtFire.fireAt).toBe('2026-06-01T16:10:00Z');
   });
+
+  it('healthz heartbeat stays ok during a long legitimate tick making per-delivery progress, and reports scheduler_stalled on a real hang', async () => {
+    await subscribeDevice(alice, 'hb-1');
+    await subscribeDevice(alice, 'hb-2');
+    await subscribeDevice(alice, 'hb-3');
+    await subscribeDevice(alice, 'hb-4');
+
+    await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Heartbeat test task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+
+    let callIndex = 0;
+    let enteredFourth!: () => void;
+    const fourthStarted = new Promise<void>((resolve) => {
+      enteredFourth = resolve;
+    });
+    let releaseFourth!: () => void;
+    const fourthGate = new Promise<void>((resolve) => {
+      releaseFourth = resolve;
+    });
+
+    const slowHealthyProvider: PushProvider = {
+      platform: 'webpush',
+      send: async () => {
+        callIndex += 1;
+        if (callIndex < 4) {
+          // Each delivery legitimately takes 25 s (3 * 25 s = 75 s > 60 s total tick duration).
+          currentInstant = currentInstant.add({ seconds: 25 });
+          return { outcome: 'accepted', statusCode: 201 };
+        }
+        enteredFourth();
+        await fourthGate;
+        return { outcome: 'accepted', statusCode: 201 };
+      },
+    };
+
+    const hbScheduler = new ReminderScheduler({
+      db,
+      logger: silentLogger,
+      providers: new Map<PushPlatform, PushProvider>([['webpush', slowHealthyProvider]]),
+      enabled: true,
+      now: nowInstant,
+    });
+    const hbApp = createApp({
+      logger: silentLogger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: createSchedulerHealthProbe({ db, scheduler: hbScheduler, now: nowInstant }),
+    });
+
+    // Establish initial healthy tick at 06:00Z, then jump to 07:00Z when the 4 deliveries are due.
+    await hbScheduler.tick();
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    // Refresh heartbeat right before the long tick starts (simulate normal 15s polling).
+    const longTickPromise = hbScheduler.tick();
+    await fourthStarted;
+
+    try {
+      // 75 seconds have elapsed since the tick began (> 60 s), but delivery #3 just completed
+      // making steady progress -> /healthz MUST remain 200 ok (not scheduler_stalled).
+      const midTickHealth = await hbApp.request('/healthz');
+      expect(midTickHealth.status).toBe(200);
+      expect(await midTickHealth.json()).toMatchObject({
+        status: 'ok',
+        checks: { scheduler: { status: 'ok' } },
+      });
+
+      // Now simulate a genuine hang inside delivery #4: 61 seconds pass with no progress.
+      currentInstant = currentInstant.add({ seconds: 61 });
+      const hungHealth = await hbApp.request('/healthz');
+      expect(hungHealth.status).toBe(503);
+      expect(await hungHealth.json()).toMatchObject({
+        status: 'error',
+        checks: { scheduler: { status: 'error', error: 'scheduler_stalled' } },
+      });
+    } finally {
+      releaseFourth();
+    }
+
+    // Delivery #4 unblocked -> tick finishes cleanly and /healthz returns to 200 ok.
+    const summary = await longTickPromise;
+    expect(summary.sentDeliveries).toBe(4);
+    const recoveredHealth = await hbApp.request('/healthz');
+    expect(recoveredHealth.status).toBe(200);
+  });
 });
