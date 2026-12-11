@@ -88,13 +88,38 @@ run_seed "$work/seed1.log"
 # pocket_id_api_init replaces the EXIT trap; keep removing our own directory too.
 pocket_id_api_init
 api_dir=$API_WORK_DIR
-# The state-loss guard check below moves secrets into $work/hidden/; put them back on any exit.
+# The state-loss guard checks below move secrets into $work/hidden/; put them back on any exit.
+# Fails if any of them could not be restored.
 restore_hidden() {
-  if [[ -d $work/hidden ]]; then
-    cp -p -- "$work"/hidden/* "$STATE_DIR"/ 2>/dev/null || true
-  fi
+  local file ok=true
+  [[ -d $work/hidden ]] || return 0
+  for file in "$work"/hidden/*; do
+    [[ -e $file ]] || continue
+    if cp -p -- "$file" "$STATE_DIR/" && cmp -s -- "$file" "$STATE_DIR/${file##*/}"; then
+      rm -f -- "$file"
+    else
+      printf 'ERROR: could not restore dev/testenv/.state/%s\n' "${file##*/}" >&2
+      ok=false
+    fi
+  done
+  $ok
 }
-trap 'restore_hidden; rm -rf -- "$work" "$api_dir"' EXIT
+# Removes the temporary directories, except the backup of a secret that could not be restored:
+# then it keeps that backup (and nothing else), says where it is and exits non-zero.
+on_exit() {
+  local status=$?
+  rm -rf -- "$api_dir"
+  if restore_hidden; then
+    rm -rf -- "$work"
+  else
+    find "$work" -mindepth 1 -maxdepth 1 ! -name hidden -exec rm -rf -- {} +
+    printf 'ERROR: the backup of the secret(s) above is kept in %s; copy it to dev/testenv/.state/\n' \
+      "$work/hidden" >&2
+    ((status != 0)) || status=1
+  fi
+  exit "$status"
+}
+trap on_exit EXIT
 
 printf '\n### Assertions\n'
 
