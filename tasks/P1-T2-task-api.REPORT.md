@@ -165,3 +165,25 @@ Addressed all 4 arbitrated items from the PR #11 round-2 review (`reviews/PR11-r
 | `apps/server` (with real Postgres) | 17 passed (17) | **233 passed (233)** |
 | `apps/web` | 2 passed (2) | **6 passed (6)** |
 | **Total** | **28 passed (28)** | **658 passed (658)** |
+
+## Fix round 3
+
+Addressed both arbitrated items from the PR #11 round-3 review (`reviews/PR11-r3-gpt.md` and `reviews/PR11-r3-claude.md`). Migration `0002_tasks_and_reminders` required no changes (`drizzle-kit check` clean, `0001 -> 0002` upgrade test passing).
+
+| # | Item | Commit | Regression Test(s) |
+| ---: | --- | --- | --- |
+| 1 | Check membership-visible existing task IDs (including soft-deleted rows) first in `createTask` before parent/list validation, compute `create_fingerprint` strictly from normalized request fields (omitted `listId` stays `null`; never fold in parent's current list), apply the same comparison on the `tasks_pkey` race path, and clarify move/cascade-delete retry wording in `docs/api.md` | `7a76167` | `apps/server/src/tasks/tasks.integration.test.ts` — `POST /tasks retry stays idempotent after moving a task or its parent to another list and returns 409 after parent cascade delete` (plus existing foreign-ID `404` and payload-mismatch `409` tests) |
+| 2 | Refactor the completion-lookup test to keep the non-member membership-predicate security assertion across all logged `tasks` queries while asserting parent-before-child lock order by index (first `for share` before first `for update`) instead of fixed query positions or exact lengths | `7cf0986` | `apps/server/src/tasks/tasks.integration.test.ts` — `completion scopes the initial parentId metadata lookup by active list membership while keeping parent-before-child lock order` |
+
+### Fix round 3 Verification & Test Counts
+
+- `pnpm -r typecheck`, `pnpm lint`, `pnpm -r build`, `pnpm -r test` (throwaway Postgres via `BRINKETASK_TEST_DATABASE_URL`), and `drizzle-kit check`: all passed (`Everything's fine`).
+- `nix build --no-link .#checks.x86_64-linux.quality -L`: exit 0 (`core` 419/419, `server` 234/234 incl. 30 task integration + 4 DB migration tests, `web` 6/6).
+- `git diff --check origin/main...HEAD` and diff hygiene scan (no absolute paths, hostnames, private IPs, secrets, or file URLs): clean.
+
+| Package | Test Files | Tests |
+| --- | ---: | ---: |
+| `packages/core` | 9 passed (9) | **419 passed (419)** |
+| `apps/server` (with real Postgres) | 17 passed (17) | **234 passed (234)** |
+| `apps/web` | 2 passed (2) | **6 passed (6)** |
+| **Total** | **28 passed (28)** | **659 passed (659)** |
