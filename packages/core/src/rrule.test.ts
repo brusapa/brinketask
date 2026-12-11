@@ -341,7 +341,16 @@ describe('buildEditorRRule (canonical stored presets)', () => {
       expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;UNTIL=20301231',
     },
     {
-      name: 'Custom weekly every 2 weeks on Tue/Thu with WKST=SU',
+      name: 'Custom daily never emits RSCALE/SKIP',
+      preset: {
+        preset: 'custom',
+        freq: 'DAILY',
+        interval: 4,
+      },
+      expected: 'FREQ=DAILY;INTERVAL=4',
+    },
+    {
+      name: 'Custom weekly every 2 weeks on Tue/Thu with WKST=SU never emits RSCALE/SKIP',
       preset: {
         preset: 'custom',
         freq: 'WEEKLY',
@@ -352,7 +361,7 @@ describe('buildEditorRRule (canonical stored presets)', () => {
       expected: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH;WKST=SU',
     },
     {
-      name: 'Custom monthly defaults to RSCALE=GREGORIAN;SKIP=BACKWARD',
+      name: 'Custom monthly always emits RSCALE=GREGORIAN;SKIP=BACKWARD',
       preset: {
         preset: 'custom',
         freq: 'MONTHLY',
@@ -362,7 +371,7 @@ describe('buildEditorRRule (canonical stored presets)', () => {
       expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=31',
     },
     {
-      name: 'Custom yearly defaults to RSCALE=GREGORIAN;SKIP=BACKWARD',
+      name: 'Custom yearly always emits RSCALE=GREGORIAN;SKIP=BACKWARD',
       preset: {
         preset: 'custom',
         freq: 'YEARLY',
@@ -376,6 +385,42 @@ describe('buildEditorRRule (canonical stored presets)', () => {
 
   it.each(presetCases)('$name', ({ preset, expected }) => {
     expect(buildEditorRRule(preset)).toBe(expected);
+  });
+
+  it('custom preset ignores runtime skip overrides (always BACKWARD for MONTHLY/YEARLY, never emitted for DAILY/WEEKLY)', () => {
+    expect(
+      buildEditorRRule({
+        preset: 'custom',
+        freq: 'MONTHLY',
+        byMonthDay: [31],
+        skip: 'OMIT',
+      } as unknown as EditorRRulePreset),
+    ).toBe('RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=31');
+    expect(
+      buildEditorRRule({
+        preset: 'custom',
+        freq: 'YEARLY',
+        byMonth: [2],
+        byMonthDay: [29],
+        skip: 'OMIT',
+      } as unknown as EditorRRulePreset),
+    ).toBe('RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29');
+    expect(
+      buildEditorRRule({
+        preset: 'custom',
+        freq: 'DAILY',
+        interval: 2,
+        skip: 'BACKWARD',
+      } as unknown as EditorRRulePreset),
+    ).toBe('FREQ=DAILY;INTERVAL=2');
+    expect(
+      buildEditorRRule({
+        preset: 'custom',
+        freq: 'WEEKLY',
+        byDay: [{ weekday: 'MO' }],
+        skip: 'BACKWARD',
+      } as unknown as EditorRRulePreset),
+    ).toBe('FREQ=WEEKLY;BYDAY=MO');
   });
 
   it('rejects impossible preset dates and out-of-bounds values', () => {

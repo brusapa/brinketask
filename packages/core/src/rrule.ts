@@ -527,7 +527,6 @@ export type EditorRRulePreset =
       readonly byMonthDay?: readonly number[];
       readonly byMonth?: readonly number[];
       readonly wkst?: WeekdayCode;
-      readonly skip?: RRuleSkip;
     } & EditorRRuleBounds);
 
 function derivePresentParts(rule: Omit<ParsedRRule, 'presentParts'>): RRulePartKey[] {
@@ -549,10 +548,10 @@ function derivePresentParts(rule: Omit<ParsedRRule, 'presentParts'>): RRulePartK
  * Builds the canonical, interoperable RFC 5545 / RFC 7529 stored RRULE string
  * for BrinkeTask editor presets (`repeat_from=due`).
  *
- * Monthly and yearly presets unconditionally emit `RSCALE=GREGORIAN;SKIP=BACKWARD`
- * (including implicit-day `monthly` / `yearly` presets and `custom` monthly/yearly
- * presets by default) so clamping never silently drops when an anchor falls on day
- * 29–31 or Feb 29.
+ * Monthly and yearly presets (including implicit-day `monthly` / `yearly` presets and
+ * `custom` monthly/yearly presets) unconditionally emit `RSCALE=GREGORIAN;SKIP=BACKWARD`
+ * so clamping never silently drops when an anchor falls on day 29–31 or Feb 29.
+ * Daily and weekly presets never emit `RSCALE` / `SKIP`.
  */
 export function buildEditorRRule(preset: EditorRRulePreset): string {
   const interval = 'interval' in preset && preset.interval !== undefined ? preset.interval : 1;
@@ -731,12 +730,10 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
       break;
 
     case 'custom': {
-      const defaultSkip: RRuleSkip =
-        preset.freq === 'MONTHLY' || preset.freq === 'YEARLY' ? 'BACKWARD' : 'OMIT';
-      const skip = preset.skip ?? defaultSkip;
+      const isMonthlyOrYearly = preset.freq === 'MONTHLY' || preset.freq === 'YEARLY';
       candidate = {
-        ...(skip === 'BACKWARD' ? { rscale: 'GREGORIAN' as const } : {}),
-        skip,
+        ...(isMonthlyOrYearly ? { rscale: 'GREGORIAN' as const } : {}),
+        skip: isMonthlyOrYearly ? 'BACKWARD' : 'OMIT',
         freq: preset.freq,
         interval,
         ...(preset.byMonth && preset.byMonth.length > 0 ? { byMonth: preset.byMonth } : {}),
