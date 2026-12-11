@@ -1022,8 +1022,9 @@ export async function updateTask(
             parseIsoPlainDate(nextSeriesStart),
           ) < 0
         ) {
+          // Moving the due date before series_start without a recurrence change re-anchors
+          // series_start (the rule is enumerated from the anchor) while preserving occurrence_count.
           nextSeriesStart = nextDueDate;
-          nextOccurrenceCount = 0;
         }
         try {
           assertHasOccurrence(nextRRule, parseIsoPlainDate(nextSeriesStart!));
@@ -1039,8 +1040,9 @@ export async function updateTask(
           parseIsoPlainDate(nextSeriesStart),
         ) < 0
       ) {
+        // Moving the due date before series_start without a recurrence change re-anchors
+        // series_start while preserving occurrence_count.
         nextSeriesStart = nextDueDate;
-        nextOccurrenceCount = 0;
       }
       try {
         assertHasOccurrence(nextRRule, parseIsoPlainDate(nextSeriesStart));

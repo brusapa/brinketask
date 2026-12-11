@@ -1821,6 +1821,70 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(restarted.occurrenceCount).toBe(0);
   });
 
+  it('PATCH moving due date before seriesStart without recurrence change re-anchors seriesStart while preserving occurrenceCount', async () => {
+    for (const resendRecurrence of [false, true]) {
+      currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+      const createRes = await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: resendRecurrence ? 'Backdate with unchanged rule' : 'Backdate omitting rule',
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        rrule: 'FREQ=DAILY;COUNT=3',
+        repeatFrom: 'due',
+      });
+      expect(createRes.status).toBe(201);
+      let task = (await createRes.json()) as TaskDto;
+
+      // Complete occurrence 1 -> occurrenceCount = 1, seriesStart = 2026-06-01, dueDate = 2026-06-02.
+      const c1Res = await apiRequest(alice, 'POST', `/tasks/${task.id}/complete`, {
+        version: task.version,
+      });
+      expect(c1Res.status).toBe(200);
+      task = ((await c1Res.json()) as CompleteTaskResponse).task;
+      expect(task.occurrenceCount).toBe(1);
+      expect(task.seriesStart).toBe('2026-06-01');
+      expect(task.dueDate).toBe('2026-06-02');
+
+      // PATCH dueDate before seriesStart (2026-05-30), either omitting or re-sending unchanged recurrence.
+      const patchBody: Record<string, unknown> = {
+        version: task.version,
+        dueDate: '2026-05-30',
+      };
+      if (resendRecurrence) {
+        patchBody.rrule = 'freq=daily;count=3';
+        patchBody.repeatFrom = 'due';
+      }
+      const patchRes = await apiRequest(alice, 'PATCH', `/tasks/${task.id}`, patchBody);
+      expect(patchRes.status).toBe(200);
+      task = (await patchRes.json()) as TaskDto;
+      expect(task.dueDate).toBe('2026-05-30');
+      expect(task.seriesStart).toBe('2026-05-30');
+      expect(task.occurrenceCount).toBe(1);
+
+      // Exactly 2 more completions end the series (total 3 consumed occurrences).
+      currentInstant = Temporal.Instant.from('2026-05-30T08:00:00Z');
+      const c2Res = await apiRequest(alice, 'POST', `/tasks/${task.id}/complete`, {
+        version: task.version,
+      });
+      expect(c2Res.status).toBe(200);
+      const c2 = (await c2Res.json()) as CompleteTaskResponse;
+      expect(c2.seriesEnded).toBe(false);
+      expect(c2.task.occurrenceCount).toBe(2);
+      expect(c2.task.dueDate).toBe('2026-05-31');
+
+      currentInstant = Temporal.Instant.from('2026-05-31T08:00:00Z');
+      const c3Res = await apiRequest(alice, 'POST', `/tasks/${c2.task.id}/complete`, {
+        version: c2.task.version,
+      });
+      expect(c3Res.status).toBe(200);
+      const c3 = (await c3Res.json()) as CompleteTaskResponse;
+      expect(c3.seriesEnded).toBe(true);
+      expect(c3.endReason).toBe('count');
+      expect(c3.task.occurrenceCount).toBe(3);
+      expect(c3.task.status).toBe('completed');
+    }
+  });
+
   it('hydrateTasks enforces list_members on every child query (returns no children for non-members even with a pre-move task row)', async () => {
     // Create a shared list (Alice owner, Bob viewer) with a task, then move the task to Alice's private Inbox.
     const sharedListId = await createExtraList(alice.id, 'Shared', 'a1');
