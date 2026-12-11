@@ -1,11 +1,15 @@
 # Example deployment with Docker Compose or Podman Compose.
 #
 #   nix build .#image && docker load < result     # or: podman load < result
-#   export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+#   export POSTGRES_PASSWORD="$(openssl rand -hex 24)"   # must be URL-safe (hex), see below
 #   docker compose up -d                          # or: podman compose up -d
 #
 # BrinkeTask is published on 127.0.0.1:8080 only; put a TLS-terminating reverse proxy in front
 # of it. See docs/deployment.md.
+#
+# POSTGRES_PASSWORD is inserted verbatim into the DATABASE_URL connection URI, so it must only
+# contain URL-safe characters (letters, digits, "-", "_", "." or "~"); a hex string is ideal.
+# Characters such as "@", ":", "/", "?", "#" or "%" break the URI and the app cannot start.
 name: brinketask
 
 services:
@@ -36,6 +40,14 @@ services:
       BRINKETASK_PUBLIC_URL: ${PUBLIC_URL:-}
     ports:
       - '127.0.0.1:8080:8080'
+    # The app writes nothing to disk: read-only root, no capabilities, no privilege escalation.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   db-data:
