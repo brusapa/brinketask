@@ -51,12 +51,20 @@ const CLDR_LEGACY_TO_IANA_PRIMARY: Readonly<Record<string, string>> = {
   'Pacific/Truk': 'Pacific/Chuuk',
 };
 
+let supportedTimeZonesCache: ReadonlySet<string> | undefined;
+
+function supportedPrimaryTimeZones(): ReadonlySet<string> {
+  supportedTimeZonesCache ??= new Set(Intl.supportedValuesOf('timeZone'));
+  return supportedTimeZonesCache;
+}
+
 /**
  * Validates and normalizes an IANA time zone that follows a region's civil time (for example
  * `Europe/Madrid`) or `UTC`.
  *
  * - Rejects empty strings, unknown identifiers, fixed numeric offsets (`+01:00`, `-0530`, `Z`),
- *   and `Etc/GMT±N` / `GMT±N` fixed-offset aliases by returning `null`.
+ *   `Etc/GMT±N` / `GMT±N` fixed-offset aliases, and identifiers outside the supported primary
+ *   zone set or rejected by `Temporal` (such as `SystemV/EST5`) by returning `null`.
  * - Maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, etc.) to `UTC`.
  * - Resolves IANA links and CLDR legacy aliases to their IANA primary identifier (`US/Eastern` →
  *   `America/New_York`, `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`) and
@@ -87,7 +95,20 @@ export function normalizeRegionTimeZone(value: string): string | null {
   if (UTC_ALIASES.has(resolved.toLowerCase())) {
     return 'UTC';
   }
-  return CLDR_LEGACY_TO_IANA_PRIMARY[resolved] ?? resolved;
+  if (!supportedPrimaryTimeZones().has(resolved)) {
+    return null;
+  }
+  const canonical = CLDR_LEGACY_TO_IANA_PRIMARY[resolved] ?? resolved;
+  // Lazy Temporal resolution check (never at module top level) so no accepted zone
+  // can throw RangeError later when scheduling instants.
+  if (typeof globalThis.Temporal !== 'undefined') {
+    try {
+      globalThis.Temporal.Instant.fromEpochNanoseconds(0n).toZonedDateTimeISO(canonical);
+    } catch {
+      return null;
+    }
+  }
+  return canonical;
 }
 
 /**

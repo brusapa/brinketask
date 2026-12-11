@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computePinnedDueAt,
   dateKindSchema,
+  isOverdue,
   isoPlainDateSchema,
   isoPlainTimeSchema,
   meSchema,
+  parseIsoPlainDate,
+  parseIsoPlainTime,
   regionTimeZoneSchema,
   reminderInputSchema,
   remindersListInputSchema,
   repeatFromSchema,
+  resolveTaskInstant,
   rruleStringSchema,
+  taskCivilDateInProfileZone,
   taskDateInputSchema,
   taskRecurrenceInputSchema,
 } from './index.js';
@@ -147,6 +153,54 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
       }),
       ['invalid_time_zone'],
     );
+    expectErrorCodes(regionTimeZoneSchema.safeParse('SystemV/EST5'), ['invalid_time_zone']);
+    expectErrorCodes(
+      taskDateInputSchema.safeParse({
+        dateKind: 'datetime',
+        dueDate: '2026-03-15',
+        dueTime: '09:00',
+        timeZone: 'SystemV/EST5',
+      }),
+      ['invalid_time_zone'],
+    );
+  });
+
+  it('carries parsed zones from taskDateInputSchema through computePinnedDueAt and profile-zone helpers', () => {
+    const parsedZones = [
+      ['Asia/Calcutta', 'Asia/Kolkata'],
+      ['Europe/Kiev', 'Europe/Kyiv'],
+      ['America/Buenos_Aires', 'America/Argentina/Buenos_Aires'],
+      ['US/Eastern', 'America/New_York'],
+      ['Etc/UTC', 'UTC'],
+    ] as const;
+
+    const now = Temporal.Instant.from('2026-03-15T12:00:00Z');
+    for (const [rawZone, expectedZone] of parsedZones) {
+      const parsed = taskDateInputSchema.parse({
+        dateKind: 'datetime',
+        dueDate: '2026-03-15',
+        dueTime: '09:00',
+        timeZone: rawZone,
+      });
+      expect(parsed.dateKind).toBe('datetime');
+      if (parsed.dateKind !== 'datetime') continue;
+      expect(parsed.timeZone).toBe(expectedZone);
+
+      const dueDate = parseIsoPlainDate(parsed.dueDate);
+      const dueTime = parseIsoPlainTime(parsed.dueTime);
+      const pinnedDueAt = computePinnedDueAt(dueDate, dueTime, parsed.timeZone);
+      expect(pinnedDueAt).not.toBeNull();
+
+      const taskSpec = {
+        dateKind: 'datetime' as const,
+        dueDate,
+        dueTime,
+        timeZone: parsed.timeZone,
+      };
+      expect(resolveTaskInstant(taskSpec, 'Europe/Madrid')?.equals(pinnedDueAt!)).toBe(true);
+      expect(taskCivilDateInProfileZone(taskSpec, parsed.timeZone!)?.toString()).toBe('2026-03-15');
+      expect(typeof isOverdue(taskSpec, now, parsed.timeZone!)).toBe('boolean');
+    }
   });
 
   it('rruleStringSchema and taskRecurrenceInputSchema canonicalize valid rules and reject disallowed completion parts', () => {

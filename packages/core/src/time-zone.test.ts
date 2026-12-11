@@ -108,10 +108,24 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
     'GMT+0',
     'GMT-0',
     'GMT+1',
+    'SystemV/EST5',
+    'SystemV/EST5EDT',
+    'SystemV/CST6',
     '2026-01-01T00:00:00[Europe/Madrid]',
   ])('rejects %j', (input) => {
     expect(normalizeRegionTimeZone(input)).toBeNull();
     expect(() => validateIanaTimeZone(input)).toThrow(RecurrenceValidationError);
+  });
+
+  it('rejects SystemV/EST5 with stable invalid_time_zone code', () => {
+    expect(normalizeRegionTimeZone('SystemV/EST5')).toBeNull();
+    try {
+      validateIanaTimeZone('SystemV/EST5');
+      expect.unreachable('expected validateIanaTimeZone to throw');
+    } catch (err) {
+      expect(err).toBeInstanceOf(RecurrenceValidationError);
+      expect((err as RecurrenceValidationError).code).toBe('invalid_time_zone');
+    }
   });
 
   it('resolves effective zone (floating -> profile zone, pinned -> task zone)', () => {
