@@ -236,9 +236,7 @@ describe('task API schemas', () => {
       dueDate: '2026-06-01',
       dueTime: '09:00',
       checklist: [{ id: '01950000-0000-7ABC-8DEF-0000000000B2', text: 'item' }],
-      reminders: [
-        { id: '01950000-0000-7ABC-8DEF-0000000000C3', kind: 'offset', offsetMinutes: 5 },
-      ],
+      reminders: [{ id: '01950000-0000-7ABC-8DEF-0000000000C3', kind: 'offset', offsetMinutes: 5 }],
     });
     expect(parsedTask.id).toBe(lowerV7);
     expect(parsedTask.listId).toBe(lowerV4);
