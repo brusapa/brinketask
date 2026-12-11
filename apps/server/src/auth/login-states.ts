@@ -1,5 +1,6 @@
 import { and, eq, gt, lte } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
+import { dbOperation } from '../db/errors.js';
 import { oidcLoginStates } from '../db/schema.js';
 import { LOGIN_STATE_TTL_SECONDS } from './cookies.js';
 
@@ -14,10 +15,12 @@ export interface LoginState {
 }
 
 export async function saveLoginState(db: Executor, input: LoginState, now: Date): Promise<void> {
-  await db.insert(oidcLoginStates).values({
-    ...input,
-    expiresAt: new Date(now.getTime() + LOGIN_STATE_TTL_SECONDS * 1000),
-  });
+  await dbOperation('login_state.save', () =>
+    db.insert(oidcLoginStates).values({
+      ...input,
+      expiresAt: new Date(now.getTime() + LOGIN_STATE_TTL_SECONDS * 1000),
+    }),
+  );
 }
 
 /**
@@ -32,29 +35,33 @@ export async function consumeLoginState(
   browserBindingHash: string,
   now: Date,
 ): Promise<LoginState | null> {
-  const [row] = await db
-    .delete(oidcLoginStates)
-    .where(
-      and(
-        eq(oidcLoginStates.state, state),
-        eq(oidcLoginStates.browserBindingHash, browserBindingHash),
-        gt(oidcLoginStates.expiresAt, now),
-      ),
-    )
-    .returning({
-      state: oidcLoginStates.state,
-      browserBindingHash: oidcLoginStates.browserBindingHash,
-      nonce: oidcLoginStates.nonce,
-      pkceVerifier: oidcLoginStates.pkceVerifier,
-      redirectTo: oidcLoginStates.redirectTo,
-    });
+  const [row] = await dbOperation('login_state.consume', () =>
+    db
+      .delete(oidcLoginStates)
+      .where(
+        and(
+          eq(oidcLoginStates.state, state),
+          eq(oidcLoginStates.browserBindingHash, browserBindingHash),
+          gt(oidcLoginStates.expiresAt, now),
+        ),
+      )
+      .returning({
+        state: oidcLoginStates.state,
+        browserBindingHash: oidcLoginStates.browserBindingHash,
+        nonce: oidcLoginStates.nonce,
+        pkceVerifier: oidcLoginStates.pkceVerifier,
+        redirectTo: oidcLoginStates.redirectTo,
+      }),
+  );
   return row ?? null;
 }
 
 export async function purgeExpiredLoginStates(db: Executor, now: Date): Promise<number> {
-  const deleted = await db
-    .delete(oidcLoginStates)
-    .where(lte(oidcLoginStates.expiresAt, now))
-    .returning({ state: oidcLoginStates.state });
+  const deleted = await dbOperation('login_state.purge', () =>
+    db
+      .delete(oidcLoginStates)
+      .where(lte(oidcLoginStates.expiresAt, now))
+      .returning({ state: oidcLoginStates.state }),
+  );
   return deleted.length;
 }

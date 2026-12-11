@@ -1,4 +1,5 @@
 import type { Db } from '../db/client.js';
+import { summarizeError } from '../db/errors.js';
 import type { Logger } from '../logger.js';
 import { purgeExpiredLoginStates } from './login-states.js';
 import { purgeExpiredSessions } from './sessions.js';
@@ -34,7 +35,10 @@ export function startPurge(
         logger.info(purged, 'purged expired sessions and login states');
       }
     } catch (error) {
-      logger.warn({ err: error }, 'purge of expired sessions and login states failed');
+      logger.warn(
+        { error: summarizeError(error) },
+        'purge of expired sessions and login states failed',
+      );
     } finally {
       running = false;
     }

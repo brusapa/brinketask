@@ -488,6 +488,93 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
     });
   });
 
+  describe('database failures', () => {
+    // A trigger makes a real statement fail, so the error comes from Postgres through Drizzle,
+    // whose message includes the bound parameters of the query.
+    async function failOn(table: string, event: 'INSERT' | 'UPDATE' | 'DELETE') {
+      await sql.unsafe(`
+        CREATE OR REPLACE FUNCTION brinketask_test_fail() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'forced failure'; END $$ LANGUAGE plpgsql;
+        CREATE TRIGGER brinketask_test_fail BEFORE ${event} ON ${table}
+          FOR EACH ROW EXECUTE FUNCTION brinketask_test_fail();
+      `);
+    }
+
+    afterEach(async () => {
+      for (const table of ['oidc_login_states', 'sessions']) {
+        await sql.unsafe(`DROP TRIGGER IF EXISTS brinketask_test_fail ON ${table}`);
+      }
+    });
+
+    const tokenShaped = /[A-Za-z0-9_-]{43}/;
+
+    it('logs only the operation and SQLSTATE when saving a login state fails', async () => {
+      await failOn('oidc_login_states', 'INSERT');
+      const captured = captureLogger();
+      app = buildApp(captured.logger);
+      const response = await app.request('/auth/login?redirect_to=/secret-path');
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'internal_error' });
+      const errors = captured.lines
+        .map((line) => JSON.parse(line) as { msg: string; error?: unknown })
+        .filter((line) => line.msg === 'unhandled error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.error).toEqual({
+        type: 'database',
+        operation: 'login_state.save',
+        code: 'P0001',
+      });
+      const text = captured.text();
+      expect(text).not.toMatch(tokenShaped); // state, nonce, PKCE verifier, binding hash
+      expect(text).not.toContain('Failed query');
+      expect(text).not.toContain('params');
+      expect(text).not.toContain('/secret-path');
+    });
+
+    it('keeps the state, nonce, PKCE verifier and session token out of the log when the callback fails', async () => {
+      const existing = await login(alice);
+      const { authorizationUrl, binding } = await startLogin();
+      const callbackUrl = idp.authorize(authorizationUrl, alice);
+      const [row] = await sql`SELECT state, nonce, pkce_verifier FROM oidc_login_states`;
+      const secrets = [
+        row?.state as string,
+        row?.nonce as string,
+        row?.pkce_verifier as string,
+        binding,
+        hashToken(binding),
+        existing.sessionToken ?? '',
+        hashToken(existing.sessionToken ?? ''),
+        callbackUrl.searchParams.get('code') ?? '',
+      ];
+      expect(secrets.every((secret) => secret.length >= 16)).toBe(true);
+      await failOn('oidc_login_states', 'DELETE');
+      const captured = captureLogger();
+      app = buildApp(captured.logger);
+      const response = await callback(callbackUrl, {
+        [LOGIN_BINDING_COOKIE]: binding,
+        [SESSION_COOKIE]: existing.sessionToken,
+      });
+      expect(response.status).toBe(500);
+      const text = captured.text();
+      expect(text).toContain('login_state.consume');
+      expect(text).toContain('P0001');
+      for (const secret of secrets) expect(text).not.toContain(secret);
+    });
+
+    it('keeps the session token and its hash out of the log when recording activity fails', async () => {
+      const { sessionToken } = await login(alice);
+      await failOn('sessions', 'UPDATE');
+      const captured = captureLogger();
+      app = buildApp(captured.logger);
+      clockOffset = 10 * MINUTE;
+      expect((await me(sessionToken)).status).toBe(500);
+      const text = captured.text();
+      expect(text).toContain('session.bump');
+      expect(text).not.toContain(sessionToken ?? '');
+      expect(text).not.toContain(hashToken(sessionToken ?? ''));
+    });
+  });
+
   describe('schema', () => {
     it('allows exactly one Inbox per user, outside any folder', async () => {
       await login(alice);

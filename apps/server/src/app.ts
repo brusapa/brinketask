@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { sessionMiddleware } from './auth/middleware.js';
 import { createAuthRoutes, type AuthDeps } from './auth/routes.js';
 import { DatabaseTimeoutError } from './db/client.js';
+import { summarizeError } from './db/errors.js';
 import type { AppEnv } from './http/env.js';
 import { requireSameOrigin } from './http/origin.js';
 import type { Logger } from './logger.js';
@@ -43,7 +44,12 @@ export function createApp({ logger, staticDir, checkDatabase, publicUrl, auth }:
   });
 
   app.onError((error, c) => {
-    logger.error({ err: error, path: c.req.path }, 'unhandled error');
+    // Never the raw error: a database error message carries the query parameters (login state,
+    // PKCE verifier, token hashes...). Database failures are reduced to operation + code.
+    logger.error(
+      { error: summarizeError(error), method: c.req.method, path: c.req.path },
+      'unhandled error',
+    );
     return c.json({ error: 'internal_error' }, 500);
   });
 

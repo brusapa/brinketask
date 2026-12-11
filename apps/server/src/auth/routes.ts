@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import { Hono } from 'hono';
 import * as client from 'openid-client';
 import type { Db } from '../db/client.js';
+import { dbOperation } from '../db/errors.js';
 import type { AppEnv } from '../http/env.js';
 import type { Logger } from '../logger.js';
 import {
@@ -195,26 +196,28 @@ export function createAuthRoutes(deps: AuthDeps) {
     const previousToken = getSessionCookie(c);
     const userAgent = c.req.header('user-agent')?.slice(0, MAX_USER_AGENT_LENGTH) ?? null;
     const ip = deps.clientIp(c);
-    const { userId, created, session } = await db.transaction(async (tx) => {
-      const user = await upsertUserOnLogin(
-        tx,
-        {
-          issuer: claims.iss,
-          subject: claims.sub,
-          email: optionalString(profile.email),
-          displayName: optionalString(profile.name) ?? optionalString(profile.preferred_username),
-        },
-        { defaultTimeZone: deps.defaultTimeZone, now: loginAt },
-      );
-      // Session rotation: whatever session this browser had is replaced by a new one.
-      await deleteSessionByToken(tx, previousToken);
-      const newSession = await createSession(
-        tx,
-        { userId: user.userId, now: loginAt, userAgent, ip },
-        policy,
-      );
-      return { ...user, session: newSession };
-    });
+    const { userId, created, session } = await dbOperation('login.transaction', () =>
+      db.transaction(async (tx) => {
+        const user = await upsertUserOnLogin(
+          tx,
+          {
+            issuer: claims.iss,
+            subject: claims.sub,
+            email: optionalString(profile.email),
+            displayName: optionalString(profile.name) ?? optionalString(profile.preferred_username),
+          },
+          { defaultTimeZone: deps.defaultTimeZone, now: loginAt },
+        );
+        // Session rotation: whatever session this browser had is replaced by a new one.
+        await deleteSessionByToken(tx, previousToken);
+        const newSession = await createSession(
+          tx,
+          { userId: user.userId, now: loginAt, userAgent, ip },
+          policy,
+        );
+        return { ...user, session: newSession };
+      }),
+    );
 
     logger.info({ userId, newUser: created }, 'login succeeded');
     setSessionCookie(

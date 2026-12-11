@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
+import { dbOperation } from '../db/errors.js';
 import { listMembers, lists, users } from '../db/schema.js';
 
 type Executor = Pick<Db, 'insert'>;
@@ -23,6 +24,14 @@ export interface LoginIdentity {
  * first logins (the Inbox is guarded by its partial unique index).
  */
 export async function upsertUserOnLogin(
+  tx: Executor,
+  identity: LoginIdentity,
+  options: { defaultTimeZone: string; now: Date },
+): Promise<{ userId: string; created: boolean }> {
+  return dbOperation('user.upsert_on_login', () => upsert(tx, identity, options));
+}
+
+async function upsert(
   tx: Executor,
   identity: LoginIdentity,
   options: { defaultTimeZone: string; now: Date },

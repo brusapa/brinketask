@@ -1,5 +1,6 @@
 import { and, eq, lt, lte } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
+import { dbOperation } from '../db/errors.js';
 import { sessions, users } from '../db/schema.js';
 import {
   bumpSessionTimes,
@@ -34,20 +35,24 @@ export async function createSession(
 ): Promise<{ token: string; absoluteExpiresAt: Date }> {
   const token = randomToken();
   const times = newSessionTimes(input.now, policy);
-  await db.insert(sessions).values({
-    id: hashToken(token),
-    userId: input.userId,
-    ...times,
-    userAgent: input.userAgent,
-    ip: input.ip,
-  });
+  await dbOperation('session.create', () =>
+    db.insert(sessions).values({
+      id: hashToken(token),
+      userId: input.userId,
+      ...times,
+      userAgent: input.userAgent,
+      ip: input.ip,
+    }),
+  );
   return { token, absoluteExpiresAt: times.absoluteExpiresAt };
 }
 
 /** Deletes the session a cookie token refers to, if any. */
 export async function deleteSessionByToken(db: Executor, token: string | undefined): Promise<void> {
   if (!isTokenShaped(token)) return;
-  await db.delete(sessions).where(eq(sessions.id, hashToken(token)));
+  await dbOperation('session.delete', () =>
+    db.delete(sessions).where(eq(sessions.id, hashToken(token))),
+  );
 }
 
 /**
@@ -62,41 +67,44 @@ export async function resolveSession(
 ): Promise<ResolvedSession | null> {
   if (!isTokenShaped(token)) return null;
   const id = hashToken(token);
-  const [row] = await db
-    .select({
-      lastSeenAt: sessions.lastSeenAt,
-      expiresAt: sessions.expiresAt,
-      absoluteExpiresAt: sessions.absoluteExpiresAt,
-      user: {
-        id: users.id,
-        displayName: users.displayName,
-        email: users.email,
-        timeZone: users.timeZone,
-        locale: users.locale,
-      },
-    })
-    .from(sessions)
-    .innerJoin(users, eq(users.id, sessions.userId))
-    .where(eq(sessions.id, id))
-    .limit(1);
+  const [row] = await dbOperation('session.resolve', () =>
+    db
+      .select({
+        lastSeenAt: sessions.lastSeenAt,
+        expiresAt: sessions.expiresAt,
+        absoluteExpiresAt: sessions.absoluteExpiresAt,
+        user: {
+          id: users.id,
+          displayName: users.displayName,
+          email: users.email,
+          timeZone: users.timeZone,
+          locale: users.locale,
+        },
+      })
+      .from(sessions)
+      .innerJoin(users, eq(users.id, sessions.userId))
+      .where(eq(sessions.id, id))
+      .limit(1),
+  );
   if (!row || !isSessionActive(row, now)) return null;
 
   const bump = bumpSessionTimes(row, now, policy);
   if (bump) {
     // Never move a session backwards if a concurrent request already bumped it further.
-    await db
-      .update(sessions)
-      .set(bump)
-      .where(and(eq(sessions.id, id), lt(sessions.lastSeenAt, bump.lastSeenAt)));
+    await dbOperation('session.bump', () =>
+      db
+        .update(sessions)
+        .set(bump)
+        .where(and(eq(sessions.id, id), lt(sessions.lastSeenAt, bump.lastSeenAt))),
+    );
   }
   return { id, user: row.user };
 }
 
 /** Deletes expired sessions (`expires_at` is never later than `absolute_expires_at`). */
 export async function purgeExpiredSessions(db: Executor, now: Date): Promise<number> {
-  const deleted = await db
-    .delete(sessions)
-    .where(lte(sessions.expiresAt, now))
-    .returning({ id: sessions.id });
+  const deleted = await dbOperation('session.purge', () =>
+    db.delete(sessions).where(lte(sessions.expiresAt, now)).returning({ id: sessions.id }),
+  );
   return deleted.length;
 }
