@@ -85,3 +85,27 @@ Both mutations were immediately reverted via `git checkout -- apps/server/src/sc
 - **Narrow crash window (at-least-once delivery)**: If the server crashes strictly after the push provider accepts the HTTP request (`2xx`) and before the post-send transaction commits `notification_deliveries.status = 'accepted'`, the delivery remains `sending` until `claim_expires_at` (2 min), after which a restarted worker may send one duplicate notification carrying the same stable `tag` (`reminder:<jobId>`) so the browser replaces it. Delivery is therefore at-least-once, not exactly-once.
 - **No Service Worker or browser UI**: Out of scope for P1-T3 (planned for P1-T4).
 - **FCM / UnifiedPush**: Only the `PushProvider` abstraction and `platform` schema column are in place; concrete Android/UnifiedPush implementations come in a later phase.
+
+## Fix round 1
+
+Addressed all 12 items from the PR #13 review round 1 (GPT-6 Codex and Claude Opus 5.5), each with a regression test verified to fail before the fix:
+
+1. **Delivery outcome fencing (`apps/server/src/scheduler/scheduler.ts`)**: All outcome updates (`accepted`, `gone`, `retryable`, `failed`) are conditional on `status = 'sending' AND attempts = claimedAttempts` (`RETURNING id`). Subscription updates, job lease extension, and job finalization execute only when the conditional update matches a row. Verified with a two-worker lease-reclaim race test.
+2. **1 h overdue cutoff during recovery (`apps/server/src/scheduler/scheduler.ts`)**: Overdue `dispatching` jobs and deliveries past `fire_at + 1 h` at claim or send time mark unfinished (`pending` / expired-`sending`) deliveries `failed` (`error = 'expired'`), preserve terminal delivery history, mark the job `expired`, and log the discard with zero provider requests.
+3. **Durable handled state on snooze (`apps/server/src/db/schema.ts`, migration `0003`, `tasks/service.ts`, `push/action-tokens.ts`, `scheduler.ts`)**: Added `reminder_jobs.handled_at` in migration `0003`. Snooze (notification or app) and notification completion set `handled_at` under the job lock, close remaining non-terminal deliveries (`failed` / `job_handled`), prevent subsequent retries from minting tokens or sending, and re-check `handled_at` during token consumption (`already_handled` with zero task effects).
+4. **Idempotent app snooze without `jobId` (`apps/server/src/tasks/service.ts`)**: Omitted `jobId` resolves the canonical non-snooze source firing (`snoozed_from_job_id IS NULL`) of the current occurrence and recognizes an existing non-cancelled child before rejecting a source cancelled by its own first snooze.
+5. **Fired-only app snooze (`apps/server/src/tasks/service.ts`, `docs/api.md`)**: Rejects not-yet-fired `pending` jobs (`fire_at > now`) with `409 not_fired` (with or without `jobId`), accepting only `dispatching`, `done`, or `pending` with `fire_at <= now`.
+6. **DNS lookup inside send deadline (`apps/server/src/push/web-push-provider.ts`)**: Starts the 10 s total deadline before `resolveAndValidate`, returns a retryable `timeout` on expiry, and passes only the remaining deadline budget to `sendPinnedRequest`.
+7. **RFC 9637 IPv6 documentation range (`apps/server/src/push/outbound-policy.ts`)**: Rejected `3fff::/20` with first/last/adjacent boundary tests.
+8. **NixOS `vapidPrivateKeyFile` via `LoadCredential` (`nix/module.nix`, `nix/tests/module-eval.nix`, `nix/tests/nixos.nix`, `docs/deployment.md`)**: Loads `push.vapidPrivateKeyFile` via `serviceConfig.LoadCredential` and sets `BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/credentials/brinketask.service/vapid-private-key`. Extended `checks.nixos` with a runtime-generated P-256 key pair stored `root:root 0400` in `/run/secrets`, asserting `scheduler.status == "ok"` on `/healthz` and confirming the private key never reaches the journal.
+9. **`DATA-MODEL.md` & FK indexes (`DATA-MODEL.md`, `apps/server/src/db/schema.ts`, migration `0003`)**: Synced `DATA-MODEL.md` with migration `0003` (partial unique active `endpoint` with retained revoked rows, `notification_action_tokens.delivery_id`, partial unique `snoozed_from_job_id`, `reminder_jobs.handled_at`) and added `notification_action_tokens_delivery_id_idx` and `notification_deliveries_subscription_id_idx`.
+10. **Cancelled jobs close deliveries (`apps/server/src/tasks/reminder-jobs.ts`)**: `cancelPendingReminderJobs` marks non-terminal (`pending`, `sending`) deliveries of cancelled jobs `failed` / `job_cancelled` in the same transaction while preserving terminal history.
+11. **`/healthz` progress heartbeat (`apps/server/src/scheduler/scheduler.ts`, `health.ts`)**: Records `lastProgressAt` per processed job batch and delivery so long legitimate ticks remain `200 ok`, while genuine hangs still trigger `503 scheduler_stalled`.
+12. **Tightened reassignment assertion (`apps/server/src/scheduler/scheduler-push.integration.test.ts`)**: Asserts exactly one historical row for the prior user with the original subscription ID and exact `revoked_at` timestamp.
+
+### Fix round 1 verification
+
+- `nix build .#checks.x86_64-linux.quality --no-link -L`: pass (`pnpm typecheck`, `pnpm lint`, `pnpm test` with Postgres: **767 passed / 0 failed / 0 skipped** — `@brinketask/core` 422, `@brinketask/server` 339, `@brinketask/web` 6; `pnpm build`).
+- `nix flake check -L`: pass (including `brinketask`, `quality`, `nixos` VM with `LoadCredential` VAPID key, `nixos-login` VM, `format`, `shellcheck`, and `module-eval`).
+- `drizzle-kit check` (in `apps/server`): clean.
+- `git diff --check origin/main...HEAD`: clean.
