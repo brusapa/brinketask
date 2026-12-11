@@ -24,7 +24,8 @@ function parseEntry(entry: string): Entry | null {
   const [address = '', prefixText, ...rest] = entry.split('/');
   if (rest.length > 0) return null;
   const version = isIP(address);
-  if (version === 0) return null;
+  // A zone id (`fe80::1%eth0`) is local to one host's interfaces: meaningless in configuration.
+  if (version === 0 || address.includes('%')) return null;
   const family = version === 4 ? 'ipv4' : 'ipv6';
   if (prefixText === undefined) return { address, prefix: undefined, family };
   if (!/^\d{1,3}$/.test(prefixText)) return null;
@@ -33,10 +34,15 @@ function parseEntry(entry: string): Entry | null {
   return { address, prefix, family };
 }
 
-/** `::ffff:192.0.2.1` (an IPv4 client on a dual-stack socket) → `192.0.2.1`. */
+/**
+ * `::ffff:192.0.2.1` (an IPv4 client on a dual-stack socket) → `192.0.2.1`, and
+ * `fe80::1%eth0` → `fe80::1`: `net.isIP` accepts IPv6 zone ids, but the Postgres `inet` column
+ * does not, and the zone only names an interface of this host.
+ */
 function normalizeAddress(address: string): string {
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);
-  return mapped?.[1] ?? address;
+  const unzoned = address.includes(':') ? address.replace(/%.*$/s, '') : address;
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(unzoned);
+  return mapped?.[1] ?? unzoned;
 }
 
 /**

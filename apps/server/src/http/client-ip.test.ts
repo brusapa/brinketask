@@ -16,6 +16,8 @@ describe('parseTrustedProxies', () => {
     '198.51.100.1/24/1',
     '198.51.100.0/x',
     '300.0.0.1',
+    'fe80::1%eth0',
+    'fe80::%eth0/64',
   ])('rejects %j', (value) => {
     expect(parseTrustedProxies(value)).toHaveProperty('error');
   });
@@ -52,6 +54,17 @@ describe('createClientIpResolver', () => {
   it('supports IPv6', () => {
     const resolve = createClientIpResolver(['::1']);
     expect(resolve('::1', '2001:db8::5')).toBe('2001:db8::5');
+  });
+
+  it('strips IPv6 zone ids, which the Postgres inet column rejects', () => {
+    const resolve = createClientIpResolver(['::1']);
+    expect(resolve('fe80::1%eth0', undefined)).toBe('fe80::1');
+    expect(resolve('fe80::1%25eth0', undefined)).toBe('fe80::1');
+    expect(resolve('::1%lo', 'fe80::2%eth1')).toBe('fe80::2');
+    expect(resolve('::1', '2001:db8::5, fe80::3%2')).toBe('fe80::3');
+    // A zone id never makes an invalid address valid.
+    expect(resolve('nonsense%eth0', undefined)).toBeNull();
+    expect(resolve('192.0.2.1%eth0', undefined)).toBeNull();
   });
 
   it('returns null without a valid remote address', () => {
