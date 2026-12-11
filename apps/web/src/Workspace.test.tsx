@@ -53,7 +53,10 @@ const mutations =
   vi.fn<
     (path: string, method: string, body: Record<string, unknown>) => Response | Promise<Response>
   >();
-async function workspace(rows: TaskDto[] = [task], refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 })) {
+async function workspace(
+  rows: TaskDto[] = [task],
+  refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 }),
+) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
     if (options.method && options.method !== 'GET')
@@ -101,6 +104,11 @@ async function workspace(rows: TaskDto[] = [task], refresh = () => Response.json
   return reads;
 }
 beforeEach(() => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
   vi.spyOn(Date, 'now').mockReturnValue(1767225600000);
   mutations.mockReset();
 });
@@ -148,22 +156,28 @@ it.each([
   [400, 'invalid_title', 'Enter a task title.'],
   [400, 'unknown_field', 'Check the task fields'],
   [404, 'not_found', 'This item is no longer available.'],
-] as const)('uses a fresh UUIDv7 after a definitive %s %s rejection', async (status, error, message) => {
-  await workspace([]);
-  mutations.mockReturnValueOnce(Response.json({ error }, { status }))
-    .mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
-  const input = screen.getByLabelText('Add a task…');
-  fireEvent.change(input, { target: { value: 'New draft' } });
-  fireEvent.submit(input.closest('form')!);
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(message));
-  fireEvent.submit(input.closest('form')!);
-  await screen.findByText('New draft');
-  const ids = mutations.mock.calls.map(([, , body]) => body.id);
-  expect(ids).toHaveLength(2);
-  expect(ids[1]).toMatch(/^019b76da-a800-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect(ids[1]).not.toBe(ids[0]);
-  expect(mutations.mock.calls).toEqual(ids.map((id) => ['/api/v1/tasks', 'POST', { id, title: 'New draft', listId }]));
-});
+] as const)(
+  'uses a fresh UUIDv7 after a definitive %s %s rejection',
+  async (status, error, message) => {
+    await workspace([]);
+    mutations
+      .mockReturnValueOnce(Response.json({ error }, { status }))
+      .mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+    const input = screen.getByLabelText('Add a task…');
+    fireEvent.change(input, { target: { value: 'New draft' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(message));
+    fireEvent.submit(input.closest('form')!);
+    await screen.findByText('New draft');
+    const ids = mutations.mock.calls.map(([, , body]) => body.id);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toMatch(/^019b76da-a800-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(mutations.mock.calls).toEqual(
+      ids.map((id) => ['/api/v1/tasks', 'POST', { id, title: 'New draft', listId }]),
+    );
+  },
+);
 
 it('completes and undoes once using the returned completion id', async () => {
   await workspace();
@@ -192,45 +206,71 @@ it.each([
   [[task, other], 'Complete Second draft'],
   [[other, task], 'Complete Second draft'],
   [[task], 'Add a task…'],
-] as const)('moves focus to the next checkbox, previous checkbox or quick-add', async (rows, label) => {
-  await workspace([...rows]);
-  mutations.mockReturnValueOnce(Response.json({ task: { ...task, status: 'completed', version: 2 }, completion: event, seriesEnded: false }));
-  const checkbox = screen.getByLabelText('Complete Review draft');
-  checkbox.focus();
-  fireEvent.click(checkbox);
-  await screen.findByText('Task completed');
-  expect(screen.getByLabelText(label)).toHaveFocus();
-});
+] as const)(
+  'moves focus to the next checkbox, previous checkbox or quick-add',
+  async (rows, label) => {
+    await workspace([...rows]);
+    mutations.mockReturnValueOnce(
+      Response.json({
+        task: { ...task, status: 'completed', version: 2 },
+        completion: event,
+        seriesEnded: false,
+      }),
+    );
+    const checkbox = screen.getByLabelText('Complete Review draft');
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    await screen.findByText('Task completed');
+    expect(screen.getByLabelText(label)).toHaveFocus();
+  },
+);
 
 it('pauses the ten-second Undo countdown while hovered or focused', async () => {
   await workspace();
   vi.useFakeTimers();
   try {
-    mutations.mockReturnValueOnce(Response.json({ task: { ...task, status: 'completed', version: 2 }, completion: event, seriesEnded: false }));
-    await act(async () => { fireEvent.click(screen.getByRole('checkbox')); });
+    mutations.mockReturnValueOnce(
+      Response.json({
+        task: { ...task, status: 'completed', version: 2 },
+        completion: event,
+        seriesEnded: false,
+      }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('checkbox'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
     const undo = screen.getByText('Undo');
-    const notice = screen.getByRole('status');
-    act(() => vi.advanceTimersByTime(9000));
-    fireEvent.mouseEnter(notice.querySelector('.notice') ?? notice);
+    const notice = undo.closest('.notice')!;
+    await act(() => vi.advanceTimersByTimeAsync(9000));
+    fireEvent.mouseEnter(notice);
+    await act(() => vi.advanceTimersByTimeAsync(11000));
+    expect(undo).toBeInTheDocument();
     undo.focus();
-    fireEvent.mouseLeave(notice.querySelector('.notice') ?? notice);
-    act(() => vi.advanceTimersByTime(15000));
+    fireEvent.mouseLeave(notice);
+    await act(() => vi.advanceTimersByTimeAsync(15000));
     expect(undo).toHaveFocus();
     undo.blur();
-    act(() => vi.advanceTimersByTime(999));
+    await act(() => vi.advanceTimersByTimeAsync(999));
     expect(undo).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(1));
+    await act(() => vi.advanceTimersByTimeAsync(1));
     expect(undo).not.toBeInTheDocument();
-  } finally { vi.useRealTimers(); }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('preserves an unrelated draft when another task completes', async () => {
   await workspace([task, other]);
   fireEvent.click(screen.getByText(task.title));
   fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Unsaved title' } });
-  mutations.mockReturnValueOnce(Response.json({
-    task: { ...other, status: 'completed', version: 2 }, completion: { ...event, taskId: other.id }, seriesEnded: false,
-  }));
+  mutations.mockReturnValueOnce(
+    Response.json({
+      task: { ...other, status: 'completed', version: 2 },
+      completion: { ...event, taskId: other.id },
+      seriesEnded: false,
+    }),
+  );
   fireEvent.click(screen.getByLabelText('Complete Second draft'));
   await screen.findByText('Task completed');
   expect(screen.getByLabelText('Title')).toHaveValue('Unsaved title');
@@ -274,7 +314,9 @@ it('keeps details open while a recurring task advances', async () => {
   mutations.mockReturnValueOnce(pending.promise);
   fireEvent.click(screen.getByLabelText('Complete Review draft'));
   expect(panel).toBeInTheDocument();
-  pending.resolve(Response.json({ task: { ...recurring, version: 2 }, completion: event, seriesEnded: false }));
+  pending.resolve(
+    Response.json({ task: { ...recurring, version: 2 }, completion: event, seriesEnded: false }),
+  );
   await screen.findByText('Task completed');
   expect(screen.getByLabelText('Title')).toHaveValue(task.title);
 });
@@ -306,7 +348,9 @@ it('refreshes a conflicted edit and displays the authoritative version', async (
   ]);
 });
 it('removes the selected task when its conflict refresh returns not found', async () => {
-  const reads = await workspace([task], () => Response.json({ error: 'not_found' }, { status: 404 }));
+  const reads = await workspace([task], () =>
+    Response.json({ error: 'not_found' }, { status: 404 }),
+  );
   mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
   fireEvent.click(screen.getByText(task.title));
   fireEvent.click(screen.getByText('Save changes'));
@@ -336,15 +380,21 @@ it('announces errors in a persistent alert and supports dismissal or timeout', a
   vi.useFakeTimers();
   try {
     mutations.mockRejectedValue(new Error('offline'));
-    const fail = async () => act(async () => { fireEvent.click(screen.getByRole('checkbox')); });
+    const fail = async () =>
+      act(async () => {
+        fireEvent.click(screen.getByRole('checkbox'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
     await fail();
     expect(alert).toHaveTextContent('The request failed.');
     fireEvent.click(screen.getByText('Dismiss'));
     expect(alert).toBeEmptyDOMElement();
     await fail();
-    act(() => vi.advanceTimersByTime(10000));
+    await act(() => vi.advanceTimersByTimeAsync(10000));
     expect(alert).toBeEmptyDOMElement();
-  } finally { vi.useRealTimers(); }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('returns to sign-in after session expiry', async () => {

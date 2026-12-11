@@ -25,7 +25,9 @@ const alice = {
   locale: 'en',
 };
 
-function mockSignedIn(profile: Omit<typeof alice, 'displayName'> & { displayName: string | null } = alice) {
+function mockSignedIn(
+  profile: Omit<typeof alice, 'displayName'> & { displayName: string | null } = alice,
+) {
   const fetchMock = vi.fn((path: string) => {
     if (path === '/api/v1/me') return Promise.resolve(Response.json(profile));
     if (path === '/api/v1/lists') return Promise.resolve(Response.json({ lists: [] }));

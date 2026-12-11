@@ -1,11 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Checkbox } from '@/components/ui/checkbox';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import type { ListDto, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
 import { Detail } from './Detail';
-
 import { Notices, type Notice } from './Notices';
+
+const mobileQuery = '(max-width: 760px)';
+function subscribeToWidth(update: () => void) {
+  const media = window.matchMedia(mobileQuery);
+  media.addEventListener('change', update);
+  return () => media.removeEventListener('change', update);
+}
+const isMobile = () => window.matchMedia(mobileQuery).matches;
+
 export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => void }) {
   const { t, i18n } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
@@ -21,6 +32,26 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
   const [busy, setBusy] = useState(false);
   const [notice, notify] = useState<Notice>();
   const active = rows.find((row) => row.id === selected);
+  const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
+  const modal = mobile && !!active;
+  const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const previousTask = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    const background = main.current?.closest<HTMLElement>('.workspace');
+    if (!background || !modal) return;
+    background.inert = true;
+    return () => {
+      background.inert = false;
+    };
+  }, [modal]);
+  useLayoutEffect(() => {
+    if (!active && previousTask.current && document.activeElement === document.body) {
+      const row = document.getElementById('task-' + previousTask.current);
+      (row ?? document.getElementById('quick-add'))?.focus();
+    }
+    previousTask.current = active?.id;
+  }, [active]);
   function report(e: unknown) {
     const kind = e instanceof api.ApiError ? e.kind : 'failed';
     if (kind === 'unauthenticated') onExpired();
@@ -50,9 +81,11 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
     };
   }, [list.id, onExpired, t, attempt]);
   function replace(task: TaskDto) {
+    const visible = task.listId === list.id && task.status === 'open';
+    if (!visible) select((current) => (current === task.id ? undefined : current));
     setRows((prev) => {
       const next = prev.filter((r) => r.id !== task.id);
-      if (task.listId === list.id && task.status === 'open') next.push(task);
+      if (visible) next.push(task);
       return next.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
     });
   }
@@ -63,18 +96,19 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
     try {
       await action();
     } catch (e) {
+      let error = e;
       if (e instanceof api.ApiError && e.kind === 'version_conflict' && id) {
         try {
           replace(await api.get(id));
         } catch (refreshError) {
-          e = refreshError;
+          error = refreshError;
         }
       }
-      if (e instanceof api.ApiError && e.kind === 'not_found' && id) {
+      if (error instanceof api.ApiError && error.kind === 'not_found' && id) {
         setRows((prev) => prev.filter((r) => r.id !== id));
         select((current) => (current === id ? undefined : current));
       }
-      report(e);
+      report(error);
     } finally {
       lock.current = false;
       setBusy(false);
@@ -107,8 +141,6 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
       try {
         const result = await api.complete(task.id, task.version);
         replace(result.task);
-        if (result.task.status !== 'open' || result.task.listId !== list.id)
-          select((current) => (current === task.id ? undefined : current));
         notify({
           text: t('shell.completed'),
           duration: 10000,
@@ -147,17 +179,21 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
   }
   return (
     <>
-      <main className="task-list">
+      <main ref={main} className="task-list">
         <h1>{list.name}</h1>
         <form
-          className="quick"
+          className="relative mt-5 mb-8"
           onSubmit={(e) => {
             e.preventDefault();
             add();
           }}
         >
-          <Plus aria-hidden="true" />
-          <input
+          <Plus
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-primary"
+            aria-hidden="true"
+          />
+          <Input
+            className="h-10 pl-10"
             id="quick-add"
             aria-label={t('shell.add')}
             placeholder={t('shell.add')}
@@ -173,39 +209,64 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
             <h2>{t('shell.count', { count: visibleRows.length })}</h2>
             <ul>
               {visibleRows.map((row) => (
-                <li className={selected === row.id ? 'selected' : ''} key={row.id}>
-                  <input
+                <li
+                  className="flex items-center gap-3 border-b px-2 has-[button[aria-current]]:bg-primary/10"
+                  key={row.id}
+                >
+                  <Checkbox
+                    className="size-6 border-muted-foreground"
                     id={'complete-' + row.id}
-                    type="checkbox"
                     checked={false}
                     aria-label={t('shell.complete', { title: row.title })}
                     aria-disabled={busy}
-                    onChange={() => complete(row)}
+                    onCheckedChange={() => complete(row)}
                   />
-                  <button id={'task-' + row.id} aria-current={selected === row.id ? true : undefined} onClick={() => select(row.id)}>
+                  <Button
+                    variant="ghost"
+                    className="h-auto min-w-0 flex-1 justify-between px-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
+                    id={'task-' + row.id}
+                    aria-current={selected === row.id ? true : undefined}
+                    onClick={() => select(row.id)}
+                  >
                     {row.title}
-                    {row.dueDate && <small><time dateTime={row.dueDate}>{Temporal.PlainDate.from(row.dueDate).toLocaleString(i18n.language, { dateStyle: 'medium' })}</time></small>}
-                  </button>
+                    {row.dueDate && (
+                      <small className="shrink-0 text-muted-foreground">
+                        <time dateTime={row.dueDate}>
+                          {Temporal.PlainDate.from(row.dueDate).toLocaleString(i18n.language, {
+                            dateStyle: 'medium',
+                          })}
+                        </time>
+                      </small>
+                    )}
+                  </Button>
                 </li>
               ))}
             </ul>
             {!visibleRows.length && <p>{t('shell.empty')}</p>}
           </>
         ) : loadFailed ? (
-          <button onClick={() => { setLoadFailed(false); notify(undefined); retry(attempt + 1); }}>{t('shell.retry')}</button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setLoadFailed(false);
+              notify(undefined);
+              retry(attempt + 1);
+            }}
+          >
+            {t('shell.retry')}
+          </Button>
         ) : (
           <p>{t('session.loading')}</p>
         )}
       </main>
-      <Notices notice={notice} dismiss={notify} busy={busy} />
+      <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
+          mobile={mobile}
+          noticeHostRef={setNoticeHost}
           task={active}
           busy={busy}
-          close={() => {
-            select(undefined);
-            document.getElementById('task-' + active.id)?.focus();
-          }}
+          close={() => select(undefined)}
           remove={() => remove(active)}
           save={(body) =>
             void run(async () => {
@@ -215,7 +276,6 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
           }
         />
       )}
-
     </>
   );
 }

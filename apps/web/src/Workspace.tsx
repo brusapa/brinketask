@@ -1,3 +1,5 @@
+import { Button } from '@/components/ui/button';
+import { NativeSelect } from '@/components/ui/native-select';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Inbox, List, Layers, Menu } from 'lucide-react';
@@ -36,12 +38,23 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
   return (
     <div className="workspace">
       <header className="mobile-bar">
-        <button aria-label={t('shell.lists')} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+        <Button
+          variant="ghost"
+          aria-label={t('shell.lists')}
+          aria-controls="workspace-sidebar"
+          size="icon"
+          aria-expanded={menu}
+          onClick={() => setMenu(!menu)}
+        >
           <Menu />
-        </button>
+        </Button>
         {t('app.name')}
       </header>
-      <aside aria-label={t('shell.sidebar')} className={'sidebar ' + (menu ? 'expanded' : '')}>
+      <aside
+        id="workspace-sidebar"
+        aria-label={t('shell.sidebar')}
+        className={'sidebar ' + (menu ? 'expanded' : '')}
+      >
         <p className="brand">
           <Layers aria-hidden="true" />
           {t('app.name')}
@@ -49,7 +62,9 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
         <h2 id="lists-heading">{t('shell.lists')}</h2>
         <nav aria-labelledby="lists-heading">
           {lists.map((list) => (
-            <button
+            <Button
+              variant="ghost"
+              className="w-full justify-start aria-[current=page]:bg-primary/10"
               key={list.id}
               aria-current={active?.id === list.id ? 'page' : undefined}
               onClick={() => {
@@ -59,13 +74,13 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
             >
               {list.kind === 'inbox' ? <Inbox /> : <List />}
               {list.name}
-            </button>
+            </Button>
           ))}
         </nav>
         <footer>
           <label>
             {t('shell.theme')}
-            <select
+            <NativeSelect
               defaultValue={currentTheme()}
               onChange={(e) => setTheme(e.target.value as Theme)}
             >
@@ -74,7 +89,7 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
                   {t(`shell.${v}`)}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           {account}
         </footer>
@@ -82,14 +97,18 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
       {error ? (
         <main>
           <h1>{t('app.name')}</h1>
-          <span role="alert">
-          {t('errors.failed')}</span>{' '}
-          <button onClick={() => retry(attempt + 1)}>{t('shell.retry')}</button>
+          <span role="alert">{t('errors.failed')}</span>{' '}
+          <Button variant="ghost" onClick={() => retry(attempt + 1)}>
+            {t('shell.retry')}
+          </Button>
         </main>
       ) : active ? (
         <TaskList key={active.id} list={active} onExpired={onExpired} />
       ) : (
-        <main><h1>{t('app.name')}</h1><p role="status">{t('session.loading')}</p></main>
+        <main>
+          <h1>{t('app.name')}</h1>
+          <p role="status">{t('session.loading')}</p>
+        </main>
       )}
     </div>
   );

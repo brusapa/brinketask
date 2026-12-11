@@ -1,3 +1,4 @@
+import { Button, buttonVariants } from '@/components/ui/button';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Me } from '@brinketask/core';
@@ -10,9 +11,6 @@ type SessionState =
   | { status: 'signedIn'; me: Me }
   | { status: 'signedOut' }
   | { status: 'error' };
-
-const buttonClass =
-  'inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50';
 
 export function App() {
   const { t } = useTranslation();
@@ -54,14 +52,9 @@ export function App() {
                 name: state.me.displayName ?? state.me.email ?? t('session.unnamed'),
               })}
             </p>
-            <button
-              type="button"
-              className={`${buttonClass} border bg-secondary text-secondary-foreground`}
-              onClick={signOut}
-              disabled={signingOut}
-            >
+            <Button type="button" variant="secondary" onClick={signOut} disabled={signingOut}>
               {t('session.signOut')}
-            </button>
+            </Button>
             {signOutFailed && (
               <p className="text-destructive text-sm" role="alert">
                 {t('session.signOutError')}
@@ -94,10 +87,7 @@ export function App() {
           {state.status === 'signedOut' && (
             <>
               <p className="text-sm">{t('session.signInPrompt')}</p>
-              <a
-                className={`${buttonClass} bg-primary text-primary-foreground`}
-                href={loginUrl(here)}
-              >
+              <a className={buttonVariants()} href={loginUrl(here)}>
                 {t('session.signIn')}
               </a>
             </>

@@ -23,7 +23,11 @@ export type ErrorKind =
   | 'cannot_undo'
   | 'failed';
 export class ApiError extends Error {
-  constructor(readonly kind: ErrorKind, readonly status: number, readonly code: string = kind) {
+  constructor(
+    readonly kind: ErrorKind,
+    readonly status: number,
+    readonly code: string = kind,
+  ) {
     super(code);
   }
 }
@@ -44,11 +48,22 @@ async function request<T>(
   if (!response.ok) {
     const { status } = response;
     const payload: unknown = await response.json().catch(() => null);
-    const code = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
-      ? payload.error : undefined;
+    const code =
+      payload &&
+      typeof payload === 'object' &&
+      'error' in payload &&
+      typeof payload.error === 'string'
+        ? payload.error
+        : undefined;
     if (status === 401) throw new ApiError('unauthenticated', status, code);
     if (status === 404) throw new ApiError('not_found', status, code);
-    if (status === 409 && (code === 'id_conflict' || code === 'version_conflict' || code === 'cannot_restore' || code === 'cannot_undo'))
+    if (
+      status === 409 &&
+      (code === 'id_conflict' ||
+        code === 'version_conflict' ||
+        code === 'cannot_restore' ||
+        code === 'cannot_undo')
+    )
       throw new ApiError(code, status);
     if (status === 400) {
       switch (code) {
