@@ -133,11 +133,15 @@ testers.runNixOSTest {
     with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 2"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 3"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
             "\"SELECT to_regclass('public.sessions') IS NOT NULL\" | grep -qx t"
+        )
+        machine.succeed(
+            "sudo -u postgres psql -d brinketask -tAc "
+            "\"SELECT to_regclass('public.tasks') IS NOT NULL AND to_regclass('public.reminder_jobs') IS NOT NULL\" | grep -qx t"
         )
 
     with subtest("/auth/login redirects to the configured identity provider"):

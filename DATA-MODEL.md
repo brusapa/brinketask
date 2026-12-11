@@ -78,6 +78,10 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   - `repeat_from text null` (due|completion)
   - `series_start date null` (the series' original DTSTART, base for COUNT)
   - `occurrence_count integer not null default 0` (consumed occurrences, for COUNT)
+- `create_fingerprint text null` (SHA-256 of canonical normalized `POST /tasks` payload for idempotent retries)
+- `delete_batch_id uuid null` (shared UUIDv7 recorded on a soft-deleted task and any subtasks cascade-deleted in
+  the same operation so restore only resurrects children from that delete; cleared on restore;
+  CHECK `deleted_at IS NOT NULL OR delete_batch_id IS NULL`)
 - `search_vector tsvector` STORED generated column over title + description (GIN index); trigram index on
   title. The checklist is searched with `EXISTS (… ILIKE …)` (no triggers).
 - Indexes (partial WHERE deleted_at IS NULL): (list_id, status, sort_key), (list_id, due_date), (parent_id),
@@ -85,7 +89,8 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - Subtasks cannot have `rrule` (CHECK `parent_id is null or rrule is null`).
 
 **task_completions** (append-only: never updated or deleted)
-- id, task_id → tasks, `occurrence_date date null` (null for tasks without a date), `occurrence_time time null`,
+- id, task_id → tasks, `occurrence_date date null` (null for undated tasks except undated subtasks of a recurring
+  parent, which inherit the parent's current occurrence date/time), `occurrence_time time null`,
   `completed_at timestamptz not null`, `completed_by` → users
 - `kind text` (completed|skipped|reverted); `reverts_id null` → task_completions (for kind=reverted)
 - `snapshot jsonb not null`: previous state of the task, subtasks, checklist and pending reminders/notifications,
@@ -116,7 +121,10 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - `fire_at timestamptz not null` (computed with the effective zone)
 - `status text` (pending|dispatching|done|cancelled|expired) — `done` when all its sends have finished
 - `claimed_at timestamptz null`, `claim_expires_at null` (if the process dies, the job is claimed again)
-- `generation integer not null` (= `tasks.version` when created; action tokens are validated against it)
+- `generation integer not null` (= `tasks.version` at the last schedule-affecting change; part of the
+  `idempotency_key`. Job liveness is decided by `status` — every schedule-affecting change cancels/regenerates
+  pending jobs in the same transaction — NOT by `generation = tasks.version`. Non-schedule edits such as title,
+  description, priority, sort key, or checklist mutations bump `tasks.version` without touching pending jobs.)
 - `snoozed_from_job_id null` → reminder_jobs (snooze chain)
 - `idempotency_key text UNIQUE` = hash(reminder_id, occurrence, generation, snoozed_from_job_id)
 - Index (task_id) WHERE status='pending' (cancellation).
@@ -143,11 +151,12 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - On 404/410 → `push_subscriptions.revoked_at` (not deleted: the history references it).
 
 **notification_action_tokens** (actions from the Service Worker without a cookie)
-- `token_hash text` PK, user_id, job_id, `generation integer`, `allowed_actions text[]`, `expires_at` (24 h),
+- `token_hash text` PK, user_id, job_id, `generation integer` (= `tasks.version` at send time), `allowed_actions text[]`, `expires_at` (24 h),
   `used_at null`
 - Atomic consumption: `UPDATE … SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now()`
-  + check that `generation` = current, in the same transaction as the action; then all tokens of the same job
-  (siblings) are marked used. Replay → 200 "already handled" response with no effects.
+  + check that `generation` = current `tasks.version` (otherwise no-op: the task advanced or was edited), in the
+  same transaction as the action; then all tokens of the same job (siblings) are marked used. Replay → 200
+  "already handled" response with no effects.
 
 ## Future (do not create in the MVP, reserved only)
 - `list_placements` (per-user placement of shared lists).

@@ -1,27 +1,37 @@
 // Drizzle schema. Tables and columns follow DATA-MODEL.md exactly; only what the current
-// features need exists so far (identity, sessions and the first login's Inbox).
-import { sql } from 'drizzle-orm';
+// features need exists so far (identity, sessions, organization, tasks and reminders).
+import { sql, type SQL } from 'drizzle-orm';
 import {
   boolean,
   check,
   customType,
+  date,
+  foreignKey,
   index,
   inet,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   smallint,
   text,
   time,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { uuidv7 } from './uuid.js';
 
 /** Fractional-indexing sort key, compared byte-wise (collation "C"). */
 const sortKey = customType<{ data: string }>({
   dataType: () => 'text COLLATE "C"',
+});
+
+/** Postgres `tsvector` column for full-text search. */
+const tsvector = customType<{ data: string }>({
+  dataType: () => 'tsvector',
 });
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
@@ -141,5 +151,208 @@ export const listMembers = pgTable(
   (t) => [
     primaryKey({ columns: [t.listId, t.userId] }),
     check('list_members_role_check', sql`${t.role} IN ('owner', 'editor', 'viewer')`),
+  ],
+);
+
+// --- Tasks --------------------------------------------------------------------------------------
+
+export const tasks = pgTable(
+  'tasks',
+  {
+    id: id(),
+    listId: uuid('list_id')
+      .notNull()
+      .references(() => lists.id, { onDelete: 'cascade' }),
+    parentId: uuid('parent_id'),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    priority: smallint('priority').notNull().default(0),
+    status: text('status').notNull().default('open'),
+    completedAt: timestamptz('completed_at'),
+    completedBy: uuid('completed_by').references(() => users.id),
+    sortKey: sortKey('sort_key').notNull(),
+    dateKind: text('date_kind').notNull().default('none'),
+    dueDate: date('due_date', { mode: 'string' }),
+    dueTime: time('due_time'),
+    timeZone: text('time_zone'),
+    dueAt: timestamptz('due_at'),
+    rrule: text('rrule'),
+    repeatFrom: text('repeat_from'),
+    seriesStart: date('series_start', { mode: 'string' }),
+    occurrenceCount: integer('occurrence_count').notNull().default(0),
+    /** SHA-256 of canonical create payload for order-independent idempotent POST retries. */
+    createFingerprint: text('create_fingerprint'),
+    /** Shared operation UUIDv7 for a soft delete + its cascade-deleted subtasks (cleared on restore). */
+    deleteBatchId: uuid('delete_batch_id'),
+    searchVector: tsvector('search_vector')
+      .notNull()
+      .generatedAlwaysAs(
+        (): SQL =>
+          sql`setweight(to_tsvector('simple', coalesce("title", '')), 'A') || setweight(to_tsvector('simple', coalesce("description", '')), 'B')`,
+      ),
+    ...domainColumns(),
+  },
+  (t) => [
+    unique('tasks_id_list_id_key').on(t.id, t.listId),
+    foreignKey({
+      name: 'tasks_parent_id_list_id_fkey',
+      columns: [t.parentId, t.listId],
+      foreignColumns: [t.id, t.listId],
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
+    check('tasks_parent_not_self_check', sql`${t.parentId} <> ${t.id}`),
+    check('tasks_subtask_no_rrule_check', sql`${t.parentId} IS NULL OR ${t.rrule} IS NULL`),
+    check('tasks_priority_check', sql`${t.priority} IN (0, 1, 3, 5)`),
+    check('tasks_status_check', sql`${t.status} IN ('open', 'completed')`),
+    check('tasks_date_kind_check', sql`${t.dateKind} IN ('none', 'allday', 'datetime')`),
+    check(
+      'tasks_repeat_from_check',
+      sql`${t.repeatFrom} IS NULL OR ${t.repeatFrom} IN ('due', 'completion')`,
+    ),
+    check('tasks_occurrence_count_check', sql`${t.occurrenceCount} >= 0`),
+    check(
+      'tasks_date_consistency_check',
+      sql`(${t.dateKind} = 'none' AND ${t.dueDate} IS NULL AND ${t.dueTime} IS NULL AND ${t.timeZone} IS NULL AND ${t.dueAt} IS NULL) OR (${t.dateKind} = 'allday' AND ${t.dueDate} IS NOT NULL AND ${t.dueTime} IS NULL AND ${t.timeZone} IS NULL AND ${t.dueAt} IS NULL) OR (${t.dateKind} = 'datetime' AND ${t.dueDate} IS NOT NULL AND ${t.dueTime} IS NOT NULL AND ((${t.timeZone} IS NULL AND ${t.dueAt} IS NULL) OR (${t.timeZone} IS NOT NULL AND ${t.dueAt} IS NOT NULL)))`,
+    ),
+    check(
+      'tasks_recurrence_consistency_check',
+      sql`(${t.rrule} IS NULL AND ${t.repeatFrom} IS NULL AND ${t.seriesStart} IS NULL) OR (${t.rrule} IS NOT NULL AND ${t.repeatFrom} IS NOT NULL AND ${t.seriesStart} IS NOT NULL AND ${t.dateKind} <> 'none')`,
+    ),
+    check(
+      'tasks_delete_batch_consistency_check',
+      sql`${t.deletedAt} IS NOT NULL OR ${t.deleteBatchId} IS NULL`,
+    ),
+    index('tasks_list_status_sort_key_idx')
+      .on(t.listId, t.status, t.sortKey)
+      .where(sql`${t.deletedAt} IS NULL`),
+    index('tasks_list_due_date_idx')
+      .on(t.listId, t.dueDate)
+      .where(sql`${t.deletedAt} IS NULL`),
+    index('tasks_parent_id_idx')
+      .on(t.parentId)
+      .where(sql`${t.deletedAt} IS NULL`),
+    index('tasks_due_at_idx')
+      .on(t.dueAt)
+      .where(sql`${t.deletedAt} IS NULL AND ${t.dueAt} IS NOT NULL`),
+    index('tasks_search_vector_idx').using('gin', t.searchVector),
+    index('tasks_title_trgm_idx').using('gin', t.title.op('gin_trgm_ops')),
+  ],
+);
+
+export const checklistItems = pgTable(
+  'checklist_items',
+  {
+    id: id(),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    text: text('text').notNull(),
+    checked: boolean('checked').notNull().default(false),
+    checkedAt: timestamptz('checked_at'),
+    sortKey: sortKey('sort_key').notNull(),
+    ...domainColumns(),
+  },
+  (t) => [index('checklist_items_task_sort_key_idx').on(t.taskId, t.sortKey)],
+);
+
+/** Append-only completion/skip/reversion log (never updated or deleted). */
+export const taskCompletions = pgTable(
+  'task_completions',
+  {
+    id: id(),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    occurrenceDate: date('occurrence_date', { mode: 'string' }),
+    occurrenceTime: time('occurrence_time'),
+    completedAt: timestamptz('completed_at').notNull(),
+    completedBy: uuid('completed_by')
+      .notNull()
+      .references(() => users.id),
+    kind: text('kind').notNull(),
+    revertsId: uuid('reverts_id').references((): AnyPgColumn => taskCompletions.id),
+    snapshot: jsonb('snapshot').notNull(),
+  },
+  (t) => [
+    check('task_completions_kind_check', sql`${t.kind} IN ('completed', 'skipped', 'reverted')`),
+    check(
+      'task_completions_reverts_check',
+      sql`(${t.kind} = 'reverted' AND ${t.revertsId} IS NOT NULL) OR (${t.kind} <> 'reverted' AND ${t.revertsId} IS NULL)`,
+    ),
+    uniqueIndex('task_completions_reverts_id_key')
+      .on(t.revertsId)
+      .where(sql`${t.revertsId} IS NOT NULL`),
+    index('task_completions_completed_by_completed_at_idx').on(t.completedBy, t.completedAt.desc()),
+    index('task_completions_task_occurrence_idx').on(t.taskId, t.occurrenceDate, t.occurrenceTime),
+  ],
+);
+
+// --- Reminders and notifications ----------------------------------------------------------------
+
+export const reminders = pgTable(
+  'reminders',
+  {
+    id: id(),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    triggerType: text('trigger_type').notNull().default('time'),
+    offsetMinutes: integer('offset_minutes'),
+    daysBefore: integer('days_before'),
+    atTime: time('at_time'),
+    ...domainColumns(),
+  },
+  (t) => [
+    check('reminders_trigger_type_check', sql`${t.triggerType} IN ('time', 'location', 'wifi')`),
+    check(
+      'reminders_time_trigger_xor_check',
+      sql`${t.triggerType} <> 'time' OR ((${t.offsetMinutes} IS NOT NULL AND ${t.offsetMinutes} >= 0 AND ${t.daysBefore} IS NULL AND ${t.atTime} IS NULL) OR (${t.offsetMinutes} IS NULL AND ${t.daysBefore} IS NOT NULL AND ${t.daysBefore} >= 0))`,
+    ),
+    index('reminders_task_id_idx').on(t.taskId),
+  ],
+);
+
+export const reminderJobs = pgTable(
+  'reminder_jobs',
+  {
+    id: id(),
+    reminderId: uuid('reminder_id')
+      .notNull()
+      .references(() => reminders.id, { onDelete: 'cascade' }),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    occurrenceDate: date('occurrence_date', { mode: 'string' }).notNull(),
+    occurrenceTime: time('occurrence_time'),
+    fireAt: timestamptz('fire_at').notNull(),
+    status: text('status').notNull().default('pending'),
+    claimedAt: timestamptz('claimed_at'),
+    claimExpiresAt: timestamptz('claim_expires_at'),
+    generation: integer('generation').notNull(),
+    snoozedFromJobId: uuid('snoozed_from_job_id').references((): AnyPgColumn => reminderJobs.id),
+    idempotencyKey: text('idempotency_key').notNull(),
+  },
+  (t) => [
+    check(
+      'reminder_jobs_status_check',
+      sql`${t.status} IN ('pending', 'dispatching', 'done', 'cancelled', 'expired')`,
+    ),
+    uniqueIndex('reminder_jobs_idempotency_key_key').on(t.idempotencyKey),
+    index('reminder_jobs_pending_task_id_idx')
+      .on(t.taskId)
+      .where(sql`${t.status} = 'pending'`),
+    index('reminder_jobs_pending_fire_at_idx')
+      .on(t.fireAt)
+      .where(sql`${t.status} = 'pending'`),
+    index('reminder_jobs_pending_user_id_idx')
+      .on(t.userId)
+      .where(sql`${t.status} = 'pending'`),
   ],
 );

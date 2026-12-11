@@ -7,10 +7,14 @@
  *
  * Links targeting `Etc/*` are excluded: UTC aliases map to `UTC` via `UTC_ALIASES` in
  * `time-zone.ts`, while fixed-offset zones (`Etc/GMT±N`, `GMT±N`) and `SystemV/*` stay rejected.
+ * Product-level POSIX aliases (`EST5EDT`, `CST6CDT`, `MST7MDT`, `PST8PDT`) are emitted
+ * unconditionally via `PRODUCT_ALIASES` in `gen-zone-links.mjs`.
  *
  * To regenerate:
- *   curl -fsSL https://data.iana.org/time-zones/releases/tzdata2026a.tar.gz | tar -xz -C /tmp/tzdata
- *   node packages/core/scripts/gen-zone-links.mjs /tmp/tzdata/backward --version 2026a
+ *   TZDATA_DIR="$(mktemp -d)"
+ *   curl -fsSL https://data.iana.org/time-zones/releases/tzdata2026a.tar.gz | tar -xz -C "$TZDATA_DIR"
+ *   node packages/core/scripts/gen-zone-links.mjs "$TZDATA_DIR/backward" --version 2026a
+ *   rm -rf "$TZDATA_DIR"
  */
 
 export const IANA_TZDATA_VERSION = '2026a';

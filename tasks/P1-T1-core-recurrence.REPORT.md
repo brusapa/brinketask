@@ -29,7 +29,7 @@
    - `time-zone-schema.ts` & `schemas.ts`: Zod v4 input schemas (`regionTimeZoneSchema`, `isoPlainDateSchema`, `isoPlainTimeSchema`, `dateKindSchema`, `taskDateInputSchema`, `repeatFromSchema`, `rruleStringSchema`, `taskRecurrenceInputSchema`, `offsetReminderInputSchema`, `allDayReminderInputSchema`, `reminderInputSchema`, `remindersListInputSchema`) emitting only stable snake_case error codes (no English UI strings).
 
 4. **Tests & docs:**
-   - Ported the spike's `rrule` and `recurrence` tests (dropping only rejected-candidate / `@js-temporal/polyfill` tests) and added comprehensive tests for the Phase 1a weekly-with-2-reminders scenario, DST spring-forward/fall-back occurrences and reminders, floating zone re-resolution, time zone normalization, `reminders.ts`, `dates.ts`, `schemas.ts`, and `apps/server/src/ensure-temporal.test.ts` (**298 tests in `packages/core`**, identical on Node 24 and Node 26).
+   - Ported the spike's `rrule` and `recurrence` tests (dropping only rejected-candidate / `@js-temporal/polyfill` tests) and added comprehensive tests for the Phase 1a weekly-with-2-reminders scenario, DST spring-forward/fall-back occurrences and reminders, floating zone re-resolution, time zone normalization, `reminders.ts`, `dates.ts`, `schemas.ts`, and `apps/server/src/ensure-temporal.test.ts` (**298 tests in `packages/core` at initial delivery; 400 after Fix round 3**, identical on Node 24 and Node 26).
    - Added `docs/domain/recurrence.md` documenting the public API and linking to `DECISIONS.md`, `SPEC-MVP.md`, and `DATA-MODEL.md`.
    - `spikes/` remains untouched.
 
@@ -58,14 +58,14 @@
 - **[Review] `apps/server/rolldown.config.ts` chunked output (`dir: 'dist'`, `entryFileNames: 'main.js'`):** Allows `temporal-polyfill/global` to live in a separate lazy chunk (`dist/global.esm-*.js`) instead of being eagerly parsed on Node 26+. `nix/package.nix` already copies the entire `apps/server/dist/` directory and executes `dist/main.js`.
 - **[Resolved] IANA primary IDs independent of ICU / ECMA-402 canonicalization:** `normalizeRegionTimeZone` canonicalizes all IANA backward links via the generated tzdata `2026a` table (`zone-links.generated.ts`, 135 links) before validation (`Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`, `US/Eastern` / `EST5EDT` → `America/New_York`, `Canada/Eastern` → `America/Toronto`, `Japan` → `Asia/Tokyo`, `EST` → `America/Panama`, `GB` → `Europe/London`, `CET` → `Europe/Brussels`, etc.), accepts every valid non-`SystemV`/non-fixed-offset ID that `Temporal` resolves, and falls back to the normalized `Intl.supportedValuesOf('timeZone')` set when `Temporal` is unavailable. *(Pre-fix draft returned raw CLDR IDs such as `Europe/Kiev` and `Asia/Calcutta` from `Intl.DateTimeFormat`; superseded in Fix rounds 1–3.)*
 
-## Test Counts (Node 24 vs Node 26)
+## Test Counts (Initial Delivery — Historical; see Fix round 3 for final 400-test counts)
 
 | Runtime | Temporal Source | Command | Test Files | Tests |
 | --- | --- | --- | ---: | ---: |
-| Node `v24.22.3` (Nix devShell) | `temporal-polyfill@1.0.9` (guarded bootstrap) | `nix develop -c pnpm --filter @brinketask/core test` | 7 passed (7) | **298 passed (298)** |
-| Node `v26.12.1` (host) | Native `globalThis.Temporal` | `pnpm --filter @brinketask/core test` | 7 passed (7) | **298 passed (298)** |
+| Node `v24.22.3` (Nix devShell) | `temporal-polyfill@1.0.9` (guarded bootstrap) | `nix develop -c pnpm --filter @brinketask/core test` | 7 passed (7) | **298 passed (298)** *(initial delivery, historical)* |
+| Node `v26.12.1` (host) | Native `globalThis.Temporal` | `pnpm --filter @brinketask/core test` | 7 passed (7) | **298 passed (298)** *(initial delivery, historical)* |
 
-Counts are identical across Node 24 (polyfill) and Node 26 (native).
+Counts are identical across Node 24 (polyfill) and Node 26 (native). Superseded by Fix round 1 (357), Fix round 2 (371), and Fix round 3 (**400**, final).
 
 ## Core Bundle Size Impact
 
