@@ -21,6 +21,7 @@ Web first; Android later. Single-user today, multi-user ready. Authentication vi
 - `apps/server` — Node.js + Hono API server; also serves the built SPA; Drizzle migrations in `apps/server/drizzle`
 - `apps/web` — React + Vite + Tailwind v4 + shadcn/ui single-page app (i18n catalogs in `src/i18n/locales`)
 - `nix/` — Nix package, OCI image, NixOS module and checks (wired up in `flake.nix`)
+- `dev/testenv/` — scripts for the Podman test environment (Postgres + test Pocket ID + app)
 
 ## Development quick start
 Requires [Nix](https://nixos.org/download) with flakes enabled. The dev shell provides Node.js 24, pnpm and PostgreSQL.
@@ -58,6 +59,9 @@ nix fmt              # format Nix files
 Server integration tests against a real database run when `BRINKETASK_TEST_DATABASE_URL` is set
 (the Nix check does it automatically). Database schema changes: edit `apps/server/src/db/schema.ts`
 and run `pnpm --filter @brinketask/server db:generate`.
+
+Test environment with PostgreSQL, a test Pocket ID and the app in a rootless Podman pod, reachable
+through an SSH tunnel: see [dev/testenv/README.md](dev/testenv/README.md) (`dev/testenv/up.sh`).
 
 After changing dependencies (`pnpm-lock.yaml`), update the pnpm dependency `hash` in
 `nix/package.nix`: set it to `lib.fakeHash`, run `nix build .#brinketask` and copy the `got:` hash.
