@@ -29,6 +29,7 @@
           inherit brinketask;
           quality = pkgs.callPackage ./nix/tests/quality.nix { inherit brinketask; };
           nixos = pkgs.callPackage ./nix/tests/nixos.nix { inherit self; };
+          format = pkgs.callPackage ./nix/tests/format.nix { };
           module-eval = pkgs.callPackage ./nix/tests/module-eval.nix {
             inherit self nixpkgs;
             inherit (pkgs.stdenv.hostPlatform) system;

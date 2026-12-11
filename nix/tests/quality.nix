@@ -1,10 +1,25 @@
 # Runs the repository quality gates (typecheck, lint, unit + integration tests, build) in the
 # sandbox, reusing the package's source and pre-fetched pnpm dependencies.
-{ brinketask, postgresql }:
+{
+  lib,
+  brinketask,
+  postgresql,
+}:
 
 brinketask.overrideAttrs (old: {
   pname = "brinketask-quality";
   inherit (brinketask) pnpmDeps;
+
+  # The package sources plus the other files `pnpm lint` checks with Prettier locally, so the
+  # sandboxed check covers the same files (see .prettierignore).
+  src = lib.fileset.toSource {
+    root = ../..;
+    fileset = lib.fileset.unions [
+      (lib.fileset.fromSource brinketask.src)
+      ../../compose.yaml
+      ../../.github
+    ];
+  };
 
   nativeBuildInputs = old.nativeBuildInputs ++ [ postgresql ];
 
