@@ -54,8 +54,16 @@ encryption key, the Pocket ID static API key and the OIDC client secret, into
 `dev/testenv/.state/` (git-ignored, directory `0700`, files `0600`). It also writes there the
 environment files of the containers (`db.env`, `pocket-id.env`, `app.env`). `seed.sh` writes
 `oidc-client.env` with the issuer, client id, client secret, redirect URI and allowed group.
-`reset.sh --yes` deletes the directory together with the volumes. If only the directory is
-deleted, `up.sh` refuses to start (the volumes were initialised with the old secrets).
+`reset.sh --yes` deletes the directory together with the volumes. If a volume exists but a secret
+it depends on is missing or empty, `up.sh` refuses to start before generating or rewriting
+anything, and names the file: the database volume needs `postgres-password`; the Pocket ID volume
+needs `pocket-id-encryption-key`, `pocket-id-api-key` and `oidc-client-secret`. Restore the file,
+or run `reset.sh --yes`. `up.sh` also records in `.state/app-image` the path of the image archive
+it loaded and the resulting image id; it skips `podman load` only when both still match.
+
+No secret is ever passed as a process argument (visible to every local user through `ps`): the
+scripts read secrets from the files, `jq` with `--rawfile`, and request bodies and headers reach
+`curl` on standard input or through files in a private temporary directory.
 
 ## Configuration
 
@@ -152,7 +160,9 @@ delete it in the browser's or the OS's passkey manager).
 `http://localhost:1411`; Pocket ID has exactly the users alice and bob, alice in `brinketask` and
 bob in no group (also in the ID token claims preview); the client exists with the expected redirect
 URI, PKCE and secret; ports 8080 and 1411 only listen on `127.0.0.1` (`ss -ltn`); and a second
-`seed.sh` run changes nothing. One-time login codes are redacted from its output. It exits non-zero
+`seed.sh` run changes nothing. Finally, with the volumes present, it hides each volume secret in
+turn and checks that `up.sh` fails, names the file and changes nothing, and that it starts again
+once the secret is restored. One-time login codes are redacted from its output. It exits non-zero
 on any failure.
 
 ## Troubleshooting
@@ -160,8 +170,8 @@ on any failure.
 - **A script fails**: `dev/testenv/status.sh`, then the logs:
   `podman logs brinketask-test-app` (JSON lines), `podman logs brinketask-test-pocket-id`,
   `podman logs brinketask-test-db`.
-- **`volume … exists but dev/testenv/.state/ is missing`**: the secrets the volumes were
-  initialised with are gone; run `reset.sh --yes`.
+- **`missing or empty secret: dev/testenv/.state/… (needed by volume …)`**: a secret the volume was
+  initialised with is gone; restore that file from a backup, or run `reset.sh --yes`.
 - **Port 8080 or 1411 already in use** on the test host (`up.sh` fails to start the pod): find the
   process with `ss -ltnp | grep -E ':(8080|1411)\b'`. On your machine, the same error from `ssh -L`
   means a local process uses the port; stop it (the URLs must stay on 8080 and 1411).
