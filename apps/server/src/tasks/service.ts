@@ -2058,31 +2058,89 @@ export async function snoozeReminder(
       .limit(1);
     if (!reminder) throw notFound();
 
-    const jobConditions = [
-      eq(reminderJobs.taskId, task.id),
-      eq(reminderJobs.reminderId, reminder.id),
-      eq(reminderJobs.userId, userId),
-    ];
+    let sourceJob: ReminderJobRow | undefined;
     if (input.jobId !== undefined) {
-      jobConditions.push(eq(reminderJobs.id, input.jobId));
+      const [byId] = await tx
+        .select()
+        .from(reminderJobs)
+        .where(
+          and(
+            eq(reminderJobs.id, input.jobId),
+            eq(reminderJobs.taskId, task.id),
+            eq(reminderJobs.reminderId, reminder.id),
+            eq(reminderJobs.userId, userId),
+          ),
+        )
+        .for('update')
+        .limit(1);
+      if (!byId) throw notFound();
+      sourceJob = byId;
     } else {
-      jobConditions.push(inArray(reminderJobs.status, ['done', 'dispatching', 'pending']));
+      if (
+        task.status !== 'open' ||
+        task.deletedAt !== null ||
+        task.dateKind === 'none' ||
+        task.dueDate === null
+      ) {
+        throw conflict('stale_occurrence');
+      }
+      const normalizedTaskDueTime = normalizeOptionalTime(task.dueTime);
+      // Resolve the canonical non-snooze source firing for the current occurrence so concurrent
+      // or repeated app snoozes without `jobId` target the same source job rather than its child.
+      const currentOccurrenceJobs = await tx
+        .select()
+        .from(reminderJobs)
+        .where(
+          and(
+            eq(reminderJobs.taskId, task.id),
+            eq(reminderJobs.reminderId, reminder.id),
+            eq(reminderJobs.userId, userId),
+            eq(reminderJobs.occurrenceDate, task.dueDate),
+            isNull(reminderJobs.snoozedFromJobId),
+          ),
+        )
+        .orderBy(desc(reminderJobs.generation), desc(reminderJobs.fireAt), desc(reminderJobs.id))
+        .for('update');
+      sourceJob = currentOccurrenceJobs.find(
+        (j) => normalizeOptionalTime(j.occurrenceTime) === normalizedTaskDueTime,
+      );
+      if (!sourceJob) {
+        const [anyJob] = await tx
+          .select({ id: reminderJobs.id })
+          .from(reminderJobs)
+          .where(
+            and(
+              eq(reminderJobs.taskId, task.id),
+              eq(reminderJobs.reminderId, reminder.id),
+              eq(reminderJobs.userId, userId),
+            ),
+          )
+          .limit(1);
+        if (anyJob) throw conflict('stale_occurrence');
+        throw notFound();
+      }
     }
 
-    const [sourceJob] = await tx
-      .select()
-      .from(reminderJobs)
-      .where(and(...jobConditions))
-      .orderBy(desc(reminderJobs.fireAt), desc(reminderJobs.id))
-      .for('update')
-      .limit(1);
-    if (!sourceJob) throw notFound();
+    if (!isJobForCurrentOccurrence(task, sourceJob)) {
+      throw conflict('stale_occurrence');
+    }
 
-    if (
-      sourceJob.status === 'cancelled' ||
-      sourceJob.status === 'expired' ||
-      !isJobForCurrentOccurrence(task, sourceJob)
-    ) {
+    // Recognize an existing non-cancelled snooze child BEFORE rejecting a source cancelled by its
+    // own first snooze (so repeat calls with or without `jobId` are idempotent).
+    const [existingChild] = await tx
+      .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt, status: reminderJobs.status })
+      .from(reminderJobs)
+      .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
+      .limit(1);
+    if (existingChild && existingChild.status !== 'cancelled') {
+      return {
+        status: 'already_handled',
+        jobId: existingChild.id,
+        fireAt: formatDbTimestampIso(existingChild.fireAt),
+      };
+    }
+
+    if (sourceJob.status === 'cancelled' || sourceJob.status === 'expired') {
       throw conflict('stale_occurrence');
     }
 

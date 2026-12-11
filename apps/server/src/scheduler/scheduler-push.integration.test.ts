@@ -1780,4 +1780,105 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     `;
     expect(task2After).toEqual({ status: 'open', version: 1 });
   });
+
+  it('app snooze is idempotent both with and without jobId (including when first snooze cancels a due pending source)', async () => {
+    await subscribeDevice(alice, 'app-snooze-idem-dev');
+
+    // Case 1: Fired (done) source job — concurrent & repeat app snoozes WITHOUT jobId.
+    const taskRes1 = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Idempotent app snooze without jobId',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task1 = (await taskRes1.json()) as TaskDto;
+    const rem1Id = task1.reminders[0]!.id;
+
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await scheduler.tick();
+
+    currentInstant = Temporal.Instant.from('2026-06-01T07:02:00Z');
+    const [r1, r2] = await Promise.all([
+      apiRequest(alice, 'POST', `/tasks/${task1.id}/reminders/${rem1Id}/snooze`, {
+        preset: '10m',
+      }),
+      apiRequest(alice, 'POST', `/tasks/${task1.id}/reminders/${rem1Id}/snooze`, {
+        preset: '10m',
+      }),
+    ]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    const b1 = (await r1.json()) as SnoozeReminderResponse;
+    const b2 = (await r2.json()) as SnoozeReminderResponse;
+    expect([b1.status, b2.status].sort()).toEqual(['already_handled', 'snoozed']);
+
+    // A third sequential call without jobId also returns already_handled (never snoozes the child!).
+    const r3 = await apiRequest(alice, 'POST', `/tasks/${task1.id}/reminders/${rem1Id}/snooze`, {
+      preset: '10m',
+    });
+    expect(r3.status).toBe(200);
+    expect(((await r3.json()) as SnoozeReminderResponse).status).toBe('already_handled');
+
+    const children1 = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${task1.id} AND snoozed_from_job_id IS NOT NULL
+    `;
+    expect(children1).toHaveLength(1);
+
+    // Case 2: Due pending source job (fire_at <= now, scheduler hasn't ticked yet).
+    // First snooze creates child and cancels source; subsequent calls both without AND with jobId
+    // must recognize the existing child and return already_handled.
+    const taskRes2 = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Idempotent app snooze on due pending source',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task2 = (await taskRes2.json()) as TaskDto;
+    const rem2Id = task2.reminders[0]!.id;
+    const [sourceJob2] = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${task2.id} AND snoozed_from_job_id IS NULL
+    `;
+
+    const p1 = await apiRequest(alice, 'POST', `/tasks/${task2.id}/reminders/${rem2Id}/snooze`, {
+      preset: '10m',
+    });
+    expect(p1.status).toBe(200);
+    const pb1 = (await p1.json()) as SnoozeReminderResponse;
+    expect(pb1.status).toBe('snoozed');
+
+    const p2WithoutId = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task2.id}/reminders/${rem2Id}/snooze`,
+      { preset: '10m' },
+    );
+    expect(p2WithoutId.status).toBe(200);
+    expect((await p2WithoutId.json()) as SnoozeReminderResponse).toEqual({
+      status: 'already_handled',
+      jobId: pb1.jobId,
+      fireAt: pb1.fireAt,
+    });
+
+    const p3WithId = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task2.id}/reminders/${rem2Id}/snooze`,
+      { preset: '10m', jobId: sourceJob2!.id },
+    );
+    expect(p3WithId.status).toBe(200);
+    expect((await p3WithId.json()) as SnoozeReminderResponse).toEqual({
+      status: 'already_handled',
+      jobId: pb1.jobId,
+      fireAt: pb1.fireAt,
+    });
+
+    const children2 = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${task2.id} AND snoozed_from_job_id IS NOT NULL
+    `;
+    expect(children2).toHaveLength(1);
+  });
 });
