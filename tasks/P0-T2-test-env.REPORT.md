@@ -428,6 +428,63 @@ PASS  BrinkeTask /healthz answers 200 after the restored up.sh run
 SMOKE TEST PASSED
 ```
 
+## Fix round 2
+
+Review: `reviews/PR4-r2-gpt-6.2-astra.md` (CHANGES_REQUESTED). Both findings accepted.
+
+| Item | Change | Evidence |
+|---|---|---|
+| IMPORTANT: a failed volume lookup counted as "absent" (`up.sh` `check_volume_secrets`) | New `podman_exists KIND NAME` in `lib.sh`: returns on status 0 (exists) or 1 (absent); any other status exits 1 with `could not check whether KIND NAME exists: 'podman KIND exists' exited with status N`. Every `podman ... exists` call in `dev/testenv/*.sh` uses it (`up.sh`: volume guard, images, pod, volumes, containers; `down.sh`, `reset.sh`, `status.sh`: pod/volumes). In `up.sh` the volume guard runs first in `ensure_state`, so the script stops before any state or secret file is written. | New `smoke.sh` section "Volume lookup error": a `podman` wrapper first on `PATH` returns 125 for `volume exists` (everything else goes to the real Podman); with `.state/pocket-id-encryption-key` hidden, `up.sh --skip-build` exits 1, names the volume and status 125, logs no `generating`, and the `.state/` + container fingerprint (file names, modes, content hashes; container names, ids, states) is unchanged. Negative control (temporary copy of the pre-fix scripts, same wrapper, key hidden): `generating pocket-id-encryption-key`, a new key file written, exit 125. Same copy with the fixed scripts: exit 1, no key file. |
+| MINOR: `smoke.sh` exit trap could delete the only copy of a hidden secret | `restore_hidden` copies each backup back, verifies it with `cmp`, and deletes the backup only then; it fails if any file could not be restored. The new `on_exit` trap then removes everything in the temporary directory except `hidden/`, prints `could not restore dev/testenv/.state/NAME` and `the backup ... is kept in <tmp>/hidden`, and exits non-zero (the original status, or 1). | Manual test in a temporary copy of `dev/testenv/` with stub `reset.sh` and an `up.sh` stub that makes `.state/` read-only and fails on `--skip-build`: the run exits 1 after `ERROR: could not restore dev/testenv/.state/postgres-password` and the "kept in" line; the temporary directory then contains only `hidden/postgres-password`; the logs and client-auth header were removed. |
+| Report | This section. `dev/testenv/README.md` documents the lookup-error behaviour and the new smoke checks. | — |
+
+### Commands run and results
+
+```text
+$ nix develop -c shellcheck -x dev/testenv/*.sh          -> exit 0, no findings
+$ nix flake check                                          -> all checks passed!
+$ git diff --check origin/main...HEAD                      -> no output
+$ dev/testenv/smoke.sh   (runs A, B: before committing)    -> SMOKE TEST PASSED, 45 PASS, 0 FAIL (each)
+$ dev/testenv/smoke.sh   (run D, committed tree)           -> SMOKE TEST PASSED, 45 PASS, 0 FAIL
+$ dev/testenv/smoke.sh   (run E, right after run D)        -> SMOKE TEST PASSED, 45 PASS, 0 FAIL
+```
+
+No RAM-related failures (checksum errors, exit 139) occurred in this round.
+
+### Smoke log tail, run D
+
+```text
+PASS  the restored up.sh run kept .state/ and the containers
+PASS  BrinkeTask /healthz answers 200 after the restored up.sh run
+
+### Volume lookup error
+      | Error: injected failure (smoke.sh)
+      | ERROR: could not check whether volume brinketask-test-db-data exists: 'podman volume exists' exited with status 125
+PASS  up.sh fails when a volume lookup fails with status 125
+PASS  up.sh names the volume and the status
+PASS  up.sh with a failed volume lookup generated nothing
+PASS  up.sh with a failed volume lookup changed nothing
+
+SMOKE TEST PASSED
+```
+
+### Smoke log tail, run E (immediately after run D)
+
+```text
+PASS  the restored up.sh run kept .state/ and the containers
+PASS  BrinkeTask /healthz answers 200 after the restored up.sh run
+
+### Volume lookup error
+      | Error: injected failure (smoke.sh)
+      | ERROR: could not check whether volume brinketask-test-db-data exists: 'podman volume exists' exited with status 125
+PASS  up.sh fails when a volume lookup fails with status 125
+PASS  up.sh names the volume and the status
+PASS  up.sh with a failed volume lookup generated nothing
+PASS  up.sh with a failed volume lookup changed nothing
+
+SMOKE TEST PASSED
+```
+
 ## Known limitations
 
 - Passkey registration through the SSH tunnel in Chrome and Firefox was not exercised here (no
