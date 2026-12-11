@@ -317,7 +317,7 @@ export type UpdateTaskInput = z.infer<typeof updateTaskInputSchema>;
 export const completeTaskInputSchema = z.strictObject(
   {
     version: versionSchema,
-    completeSubtasks: z.boolean({ error: 'invalid_complete_subtasks' }).optional().default(false),
+    completeSubtasks: z.boolean({ error: 'invalid_complete_subtasks' }).optional(),
   },
   { error: strictObjectError('invalid_complete_input') },
 );

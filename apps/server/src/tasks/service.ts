@@ -1374,7 +1374,7 @@ async function advanceOrCompleteTask(
   params: {
     readonly mode: 'complete' | 'skip';
     readonly version: number;
-    readonly completeSubtasks: boolean;
+    readonly completeSubtasks: boolean | undefined;
   },
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
@@ -1397,6 +1397,13 @@ async function advanceOrCompleteTask(
     }
     if (params.mode === 'skip' && task.rrule === null) {
       throw badRequest('not_recurring');
+    }
+    if (
+      params.mode === 'complete' &&
+      task.rrule !== null &&
+      params.completeSubtasks !== undefined
+    ) {
+      throw badRequest('complete_subtasks_not_allowed');
     }
     if (task.status !== 'open') {
       throw conflict('already_completed');
@@ -1524,9 +1531,8 @@ async function advanceOrCompleteTask(
     // --- Non-recurring complete ---
     if (task.rrule === null) {
       const subVersionAfter = new Map<string, number>();
-      const subtasksToComplete = params.completeSubtasks
-        ? subtasks.filter((s) => s.status === 'open')
-        : [];
+      const subtasksToComplete =
+        params.completeSubtasks === true ? subtasks.filter((s) => s.status === 'open') : [];
       for (const s of subtasksToComplete) {
         subVersionAfter.set(s.id, s.version + 1);
       }
@@ -1809,7 +1815,7 @@ export async function skipTask(
     db,
     userId,
     taskId,
-    { mode: 'skip', version: input.version, completeSubtasks: false },
+    { mode: 'skip', version: input.version, completeSubtasks: undefined },
     now,
   );
 }

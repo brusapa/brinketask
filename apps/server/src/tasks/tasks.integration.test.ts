@@ -1902,4 +1902,78 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(jobsAfter[0]?.generation).toBe(1);
     expect(jobsAfter[0]?.fire_at.toISOString()).toBe(jobsBefore[0]?.fire_at.toISOString());
   });
+
+  it('rejects completeSubtasks on recurring parents (400) and leaves open subtasks and their jobs intact on series end', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const parent = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Final-occurrence recurring parent',
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        rrule: 'FREQ=DAILY;COUNT=1',
+        repeatFrom: 'due',
+        reminders: [{ kind: 'allday', daysBefore: 0, atTime: '09:00' }],
+      })
+    ).json()) as TaskDto;
+
+    const sub = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        parentId: parent.id,
+        title: 'Open subtask with reminder',
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        reminders: [{ kind: 'allday', daysBefore: 0, atTime: '10:00' }],
+      })
+    ).json()) as TaskDto;
+
+    const subJobsBefore = (await queryReminderJobs(sub.id)).filter((j) => j.status === 'pending');
+    expect(subJobsBefore).toHaveLength(1);
+
+    // Passing completeSubtasks: true or false on a recurring parent -> 400 complete_subtasks_not_allowed.
+    for (const flag of [true, false]) {
+      const badRes = await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, {
+        version: parent.version,
+        completeSubtasks: flag,
+      });
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toEqual({ error: 'complete_subtasks_not_allowed' });
+    }
+
+    // Completing the final occurrence completes the parent and leaves the open subtask and its pending job intact.
+    const endRes = await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, {
+      version: parent.version,
+    });
+    expect(endRes.status).toBe(200);
+    const ended = (await endRes.json()) as CompleteTaskResponse;
+    expect(ended.seriesEnded).toBe(true);
+    expect(ended.endReason).toBe('count');
+    expect(ended.task.status).toBe('completed');
+    expect(ended.task.subtasks[0]?.status).toBe('open');
+
+    expect((await queryReminderJobs(parent.id)).filter((j) => j.status === 'pending')).toHaveLength(
+      0,
+    );
+    const subJobsAfter = (await queryReminderJobs(sub.id)).filter((j) => j.status === 'pending');
+    expect(subJobsAfter).toHaveLength(1);
+    expect(subJobsAfter[0]?.id).toBe(subJobsBefore[0]?.id);
+    expect(subJobsAfter[0]?.fire_at.toISOString()).toBe(subJobsBefore[0]?.fire_at.toISOString());
+
+    // Undo restores the parent while keeping the untouched subtask job intact.
+    currentInstant = currentInstant.add({ seconds: 10 });
+    const undoRes = await apiRequest(alice, 'POST', `/tasks/${parent.id}/undo`, {
+      completionId: ended.completion.id,
+    });
+    expect(undoRes.status).toBe(200);
+    const undone = (await undoRes.json()) as UndoTaskResponse;
+    expect(undone.task.status).toBe('open');
+    expect((await queryReminderJobs(parent.id)).filter((j) => j.status === 'pending')).toHaveLength(
+      1,
+    );
+    const subJobsAfterUndo = (await queryReminderJobs(sub.id)).filter(
+      (j) => j.status === 'pending',
+    );
+    expect(subJobsAfterUndo).toHaveLength(1);
+    expect(subJobsAfterUndo[0]?.id).toBe(subJobsBefore[0]?.id);
+  });
 });
