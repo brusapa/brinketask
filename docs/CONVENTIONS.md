@@ -51,6 +51,7 @@ Imperative rules distilled from recurring findings and every `BLOCKING`/`IMPORTA
 - **Normalize regional zones through one memoized IANA-primary validator:** map the versioned tzdata link table (`packages/core/src/zone-links.generated.ts`) and UTC aliases *before* Temporal/`Intl` validation; reject fixed offsets, `Etc/GMT±N`, and `SystemV/*`; return IANA primary IDs (`Asia/Kolkata`, `Europe/Kyiv`), never CLDR aliases (`packages/core/src/time-zone.ts`).
 - **Compute civil dates before resolving instants:** timed "N days before" subtracts whole civil days before exact remaining minutes; Tomorrow snooze takes its civil date from `now` in the effective zone and falls back from `compatible` to `later` (then next day) on midnight rollbacks so the result is always strictly `> now` (`packages/core/src/dates.ts`, `packages/core/src/reminders.ts`).
 - **Fast-skip long-overdue series with civil arithmetic:** avoid per-day instant resolution across years of overdue occurrences so synchronous API handlers stay sub-millisecond (`packages/core/src/recurrence.ts`).
+- **Bound recurrence iteration to the inclusive civil `UNTIL` cutoff:** pass the inclusive `UNTIL` date into period iteration so recurrence terminates cleanly (`ended` / `until`) even when the final period has no matching date (`packages/core/src/rrule.ts`, `packages/core/src/recurrence.ts`).
 - **Enforce the 1-hour overdue cutoff everywhere:** apply the discard threshold in both job claim/lease recovery and pre-send delivery preparation (`apps/server/src/scheduler/scheduler.ts`).
 
 ## 7. Secrets, logging, and error hygiene
@@ -86,6 +87,7 @@ Imperative rules distilled from recurring findings and every `BLOCKING`/`IMPORTA
 - **Never pass vacuously:** do not silently return green on timeout or network errors (fail by default or use explicit opt-in `t.skip`), assert the *reason* for errors (code/log message, not HTTP status alone), and require positive traffic logs before asserting zero secret leaks (`nix/tests/nixos-login.nix`).
 - **Make concurrency tests deterministic without sleep ordering:** coordinate via row locks + `pg_blocking_pids` (capturing the holder's backend PID) or promise hooks, and always release gates and `Promise.allSettled` in `finally` so errors are never hidden by timeouts (`apps/server/src/auth/auth.integration.test.ts`).
 - **Verify fixes with negative controls and dual runtimes:** confirm new regression tests fail when the guard is reverted, and run `packages/core` tests on both Node 24 (polyfill) and Node 26 (native Temporal) when changing domain/time logic.
+- **Test both `404` and `410` push revocation through a follow-up send:** verify that provider `404` and `410` responses each revoke the subscription and prevent another send on a subsequent send attempt (`apps/server/src/scheduler/scheduler-push.integration.test.ts`).
 
 ## 12. Docs and report hygiene
 
