@@ -1853,13 +1853,16 @@ export async function undoTaskCompletion(
       throw conflict('cannot_undo');
     }
 
-    // Lock current non-deleted subtasks and ensure none were edited after completion.
+    // Lock current non-deleted subtasks and ensure the active subtask set and versions match the snapshot.
     const currentSubtasks = await tx
       .select()
       .from(tasks)
       .where(and(eq(tasks.parentId, task.id), isNull(tasks.deletedAt)))
       .orderBy(asc(tasks.id))
       .for('update');
+    if (currentSubtasks.length !== snapshot.subtasks.length) {
+      throw conflict('cannot_undo');
+    }
     const currentSubMap = new Map(currentSubtasks.map((s) => [s.id, s]));
 
     for (const snapSub of snapshot.subtasks) {

@@ -1813,4 +1813,58 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(forAlice?.checklist).toHaveLength(2);
     expect(forAlice?.reminders).toHaveLength(1);
   });
+
+  it('undo returns 409 cannot_undo with no changes when a subtask was created after completion', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const parent = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Weekly parent',
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        rrule: 'FREQ=WEEKLY',
+        repeatFrom: 'due',
+        reminders: [{ kind: 'allday', daysBefore: 0, atTime: '09:00' }],
+      })
+    ).json()) as TaskDto;
+
+    const comp = (await (
+      await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, { version: parent.version })
+    ).json()) as CompleteTaskResponse;
+    expect(comp.task.dueDate).toBe('2026-06-08');
+
+    // Add a new subtask after completion.
+    const newSubRes = await apiRequest(alice, 'POST', '/tasks', {
+      parentId: parent.id,
+      title: 'Added after complete',
+      dateKind: 'allday',
+      dueDate: '2026-06-08',
+    });
+    expect(newSubRes.status).toBe(201);
+    const newSub = (await newSubRes.json()) as TaskDto;
+
+    // Undo must fail with 409 cannot_undo and leave parent, new subtask, completions, and jobs untouched.
+    currentInstant = currentInstant.add({ seconds: 10 });
+    const undoRes = await apiRequest(alice, 'POST', `/tasks/${parent.id}/undo`, {
+      completionId: comp.completion.id,
+    });
+    expect(undoRes.status).toBe(409);
+    expect(await undoRes.json()).toEqual({ error: 'cannot_undo' });
+
+    const parentAfter = (await (
+      await apiRequest(alice, 'GET', `/tasks/${parent.id}`)
+    ).json()) as TaskDto;
+    expect(parentAfter.dueDate).toBe('2026-06-08');
+    expect(parentAfter.version).toBe(comp.task.version);
+    expect(parentAfter.subtasks.map((s) => s.id)).toEqual([newSub.id]);
+
+    const completions = await sql<{ kind: string }[]>`
+      SELECT kind FROM task_completions WHERE task_id = ${parent.id}
+    `;
+    expect(completions).toEqual([{ kind: 'completed' }]);
+
+    const pendingJobs = (await queryReminderJobs(parent.id)).filter((j) => j.status === 'pending');
+    expect(pendingJobs).toHaveLength(1);
+    expect(pendingJobs[0]?.occurrence_date).toBe('2026-06-08');
+  });
 });
