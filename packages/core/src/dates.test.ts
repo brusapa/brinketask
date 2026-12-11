@@ -404,6 +404,31 @@ describe('computeSnoozeTomorrow & computeSnoozeFireAt', () => {
       userTimeZone: 'Europe/Madrid',
       expected: '2026-01-18T04:50:00Z', // 23:50 Jan 17 NY
     },
+    {
+      name: 'timed reminder across cross-midnight fall-back (America/St_Johns 2009-11-01 00:00) resolves to later instant (03:30Z)',
+      task: {
+        dateKind: 'datetime',
+        dueDate: pd('2009-11-01'),
+        dueTime: pt('00:00'),
+        timeZone: null,
+      },
+      reminderFireAt: '2009-11-01T02:30:00Z', // first 2009-11-01 00:00-02:30 St. John's
+      now: '2009-11-01T02:40:00Z', // 2009-10-31 23:10-03:30 St. John's (after 00:01 -> 23:01 fall-back)
+      userTimeZone: 'America/St_Johns',
+      expected: '2009-11-01T03:30:00Z', // second 2009-11-01 00:00-03:30 St. John's (> now)
+    },
+    {
+      name: 'all-day reminder across cross-midnight fall-back (America/St_Johns 2009-11-01 00:00 default) resolves to later instant (03:30Z)',
+      task: {
+        dateKind: 'allday',
+        dueDate: pd('2009-11-01'),
+      },
+      reminderFireAt: '2009-11-01T02:30:00Z', // first 2009-11-01 00:00-02:30 St. John's
+      now: '2009-11-01T02:40:00Z', // 2009-10-31 23:10-03:30 St. John's
+      userTimeZone: 'America/St_Johns',
+      defaultTime: '00:00',
+      expected: '2009-11-01T03:30:00Z', // second 2009-11-01 00:00-03:30 St. John's (> now)
+    },
   ];
 
   it.each(tomorrowCases)(

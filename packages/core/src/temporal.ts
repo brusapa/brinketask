@@ -87,6 +87,7 @@ export function resolveWallClockValidated(
   date: Temporal.PlainDate,
   time: Temporal.PlainTime,
   canonicalZone: string,
+  disambiguation: 'compatible' | 'earlier' | 'later' | 'reject' = 'compatible',
 ): Temporal.ZonedDateTime {
   return Temporal.ZonedDateTime.from(
     {
@@ -101,7 +102,7 @@ export function resolveWallClockValidated(
       nanosecond: time.nanosecond,
       timeZone: canonicalZone,
     },
-    { disambiguation: 'compatible' },
+    { disambiguation },
   );
 }
 

@@ -92,13 +92,42 @@ export function isOverdue(task: TaskDateSpec, now: Temporal.Instant, profileZone
   return Temporal.Instant.compare(dueInstant, now) < 0;
 }
 
+function resolveSnoozeTargetInstant(
+  tomorrow: Temporal.PlainDate,
+  wallTime: Temporal.PlainTime,
+  canonicalZone: string,
+  now: Temporal.Instant,
+): Temporal.Instant {
+  const compatible = resolveWallClockValidated(
+    tomorrow,
+    wallTime,
+    canonicalZone,
+    'compatible',
+  ).toInstant();
+  if (Temporal.Instant.compare(compatible, now) > 0) {
+    return compatible;
+  }
+  const later = resolveWallClockValidated(tomorrow, wallTime, canonicalZone, 'later').toInstant();
+  if (Temporal.Instant.compare(later, now) > 0) {
+    return later;
+  }
+  return resolveWallClockValidated(
+    tomorrow.add({ days: 1 }),
+    wallTime,
+    canonicalZone,
+    'compatible',
+  ).toInstant();
+}
+
 /**
  * Computes the snooze `fire_at` instant for "Tomorrow" (DECISIONS.md, SPEC-MVP §5.5):
  * - Target civil date = the civil date of the action instant `now` in the task's effective
  *   zone (pinned zone if set, else `userTimeZone`; `allday` uses `userTimeZone`) plus one day.
  * - Target wall-clock time = `reminderFireAt`'s wall-clock time in that zone (`datetime`), or
  *   `defaultAllDayReminderTime` (default `06:00`) for `allday` tasks.
- * - Resolved with `disambiguation: 'compatible'`. Always strictly after `now`.
+ * - Resolved with `disambiguation: 'compatible'`; if a cross-midnight fall-back overlap puts
+ *   that instant at or before `now`, resolves with `disambiguation: 'later'` (and falls back to
+ *   the next civil day if still not after `now`), so the result is always strictly after `now`.
  * - `none`: throws {@link ReminderValidationError} (`code: 'incompatible_reminder_kind'`).
  */
 export function computeSnoozeTomorrow(
@@ -119,13 +148,13 @@ export function computeSnoozeTomorrow(
     const reminderTime =
       context.defaultAllDayReminderTime ??
       Temporal.PlainTime.from(DEFAULT_ALLDAY_REMINDER_TIME_STR);
-    return resolveWallClockValidated(tomorrow, reminderTime, canonicalUserZone).toInstant();
+    return resolveSnoozeTargetInstant(tomorrow, reminderTime, canonicalUserZone, now);
   }
   const effectiveZone =
     task.timeZone !== null ? validateIanaTimeZone(task.timeZone) : canonicalUserZone;
   const tomorrow = now.toZonedDateTimeISO(effectiveZone).toPlainDate().add({ days: 1 });
   const firedWallTime = reminderFireAt.toZonedDateTimeISO(effectiveZone).toPlainTime();
-  return resolveWallClockValidated(tomorrow, firedWallTime, effectiveZone).toInstant();
+  return resolveSnoozeTargetInstant(tomorrow, firedWallTime, effectiveZone, now);
 }
 
 /**
