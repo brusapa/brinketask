@@ -19,6 +19,7 @@ export default defineConfig({
       '/api': apiTarget,
       '/livez': apiTarget,
       '/healthz': apiTarget,
+      '/auth': apiTarget,
     },
   },
   build: { sourcemap: true },

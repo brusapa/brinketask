@@ -3,9 +3,14 @@
     "name": "BrinkeTask",
     "tagline": "Your tasks, lists and reminders."
   },
-  "meta": {
+  "session": {
     "loading": "Connecting to the server…",
-    "version": "Version {version}",
-    "error": "Could not reach the server."
+    "error": "Could not reach the server.",
+    "signInPrompt": "Sign in with your account to continue.",
+    "signIn": "Sign in",
+    "signedInAs": "Signed in as {name}",
+    "unnamed": "your account",
+    "signOut": "Sign out",
+    "signOutError": "Could not sign out. Please try again."
   }
 }

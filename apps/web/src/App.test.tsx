@@ -1,7 +1,6 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { version } from '@brinketask/core';
 import { App } from './App';
 import { initI18n } from './i18n';
 
@@ -18,16 +17,55 @@ async function renderApp() {
   );
 }
 
+const alice = {
+  id: '0193b5a0-0000-7000-8000-000000000001',
+  displayName: 'Alice Test',
+  email: 'alice@example.com',
+  timeZone: 'Europe/Madrid',
+  locale: 'en',
+};
+
 describe('App', () => {
-  it('shows the server version from /api/v1/meta', async () => {
-    const fetchMock = vi.fn(() => Promise.resolve(Response.json({ name: 'BrinkeTask', version })));
+  it('shows a Sign in link to /auth/login without a session', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ error: 'unauthenticated' }, { status: 401 })),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await renderApp();
 
     expect(screen.getByRole('heading', { name: 'BrinkeTask' })).toBeInTheDocument();
-    expect(await screen.findByText(`Version ${version}`)).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith('/api/v1/meta', expect.anything());
+    const signIn = await screen.findByRole('link', { name: 'Sign in' });
+    expect(signIn).toHaveAttribute('href', '/auth/login');
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/me', expect.anything());
+  });
+
+  it('shows the display name and signs out', async () => {
+    const fetchMock = vi.fn((input: string) =>
+      Promise.resolve(
+        input === '/auth/logout' ? new Response(null, { status: 204 }) : Response.json(alice),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await renderApp();
+
+    expect(await screen.findByText('Signed in as Alice Test')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('link', { name: 'Sign in' })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/auth/logout',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('falls back to the email when there is no display name', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(Response.json({ ...alice, displayName: null }))),
+    );
+    await renderApp();
+    expect(await screen.findByText('Signed in as alice@example.com')).toBeInTheDocument();
   });
 
   it('shows an error when the server is unreachable', async () => {
