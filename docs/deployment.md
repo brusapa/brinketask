@@ -15,8 +15,10 @@ the table in the [README](../README.md#configuration).
 ## Health and operations
 
 - `GET /livez` — 200 while the process is alive (use for liveness probes).
-- `GET /healthz` — 200 when the database answers `SELECT 1`, 503 with a JSON detail otherwise
-  (use for readiness probes and monitoring).
+- `GET /healthz` — 200 when the database answers `SELECT 1` within 2 seconds, 503 otherwise
+  (use for readiness probes and monitoring). The 503 body only carries a stable code,
+  `database_unreachable` or `timeout`; the underlying error is logged, never returned. At most one
+  check query runs at a time, so frequent probes against a stalled database do not pile up.
 - Logs are JSON lines on stdout (`BRINKETASK_LOG_LEVEL` controls verbosity).
 - Database migrations are applied automatically on startup while holding a PostgreSQL advisory
   lock, so several instances can start at the same time. Set `BRINKETASK_MIGRATE=false` to run
@@ -33,8 +35,12 @@ docker load < result       # or: podman load < result
 ```
 
 The image runs as an unprivileged user (UID/GID 10001), listens on port 8080 and works identically
-under Docker and rootless Podman. It contains only the server, the web assets, Node.js and CA
-certificates (no shell or package manager).
+under Docker and rootless Podman. Its only contents are the Nix closure of the server package (the
+bundled server, the web assets, the migrations, a small compiled launcher, Node.js (slim build)
+and the shared libraries Node.js links against: glibc, OpenSSL, ICU, zlib, libuv, ...) plus CA
+certificates, minimal `/etc/passwd`, `/etc/group` and `nsswitch.conf` files and an empty `/tmp`.
+There is no shell, no coreutils and no package manager, so `docker exec ... sh` does not work;
+debug from the host or with a sidecar container instead.
 
 ### Run it
 
@@ -59,6 +65,13 @@ export PUBLIC_URL=https://tasks.example.com          # passed as BRINKETASK_PUBL
 docker compose up -d     # or: podman compose up -d
 curl http://127.0.0.1:8080/healthz
 ```
+
+`POSTGRES_PASSWORD` is inserted verbatim into the app's `DATABASE_URL`, so it must be URL-safe
+(letters, digits, `-`, `_`, `.`, `~`); a hex string as above is ideal. Characters such as `@`, `:`,
+`/`, `?`, `#` or `%` break the connection URI and the app fails to start.
+
+The app container is hardened: read-only root file system with a `tmpfs` on `/tmp`, all Linux
+capabilities dropped and `no-new-privileges`.
 
 For anything beyond a test, store `POSTGRES_PASSWORD` in an `.env` file next to `compose.yaml`
 (readable only by you) and back up the `db-data` volume.
@@ -128,10 +141,10 @@ new pnpm dependency hash if your nixpkgs ships a different pnpm version.
 | `host` | `"127.0.0.1"` | Listen address. |
 | `port` | `8080` | Listen port. |
 | `publicUrl` | `null` | Public URL (sets `BRINKETASK_PUBLIC_URL`). |
-| `environmentFile` | `null` | systemd `EnvironmentFile` for secrets, e.g. `DATABASE_URL=...`. |
-| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). |
+| `environmentFile` | `null` | systemd `EnvironmentFile` for secrets, e.g. `DATABASE_URL=...`. An absolute path string outside the Nix store (`"/run/secrets/brinketask.env"`); path literals such as `./secrets.env` are rejected because Nix would copy them into the store. |
+| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). `HOST`, `PORT`, `BRINKETASK_PUBLIC_URL` and `DATABASE_URL` are rejected; use the options above or `environmentFile`. |
 | `database.createLocally` | `false` | Provision a local PostgreSQL database and role (peer auth over the Unix socket). |
-| `database.name` / `database.user` | `"brinketask"` | Database and role name (must be equal with `createLocally`). |
+| `database.name` / `database.user` | `"brinketask"` | Database name; `user` is always the service's (dynamic) system user and, with `createLocally`, also the database role (both names must then be equal). |
 | `openFirewall` | `false` | Open `port` in the firewall (not needed behind a local reverse proxy). |
 
 ### External database
@@ -147,4 +160,7 @@ DATABASE_URL=postgres://brinketask:secret@db.example.com:5432/brinketask
 
 `nix flake check` boots a NixOS VM with the module (`database.createLocally = true`) behind nginx
 with a self-signed certificate and checks `/livez`, `/healthz`, the API and the SPA over HTTPS,
-as well as the 503 health response when PostgreSQL is stopped.
+that a variable from a root-owned `environmentFile` reaches the service, and the sanitized 503
+health response when PostgreSQL refuses connections. An evaluation-only check
+(`checks.module-eval`) proves that `environmentFile` accepts runtime path strings and rejects path
+literals and store paths, and that the `settings` assertions fire.

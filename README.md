@@ -84,7 +84,8 @@ Only through environment variables. Secrets also accept a `<NAME>_FILE` variant 
 | `BRINKETASK_STATIC_DIR` | bundled web assets | Directory with the built SPA |
 | `BRINKETASK_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 
-Endpoints: `GET /livez` (process alive), `GET /healthz` (database reachable, 503 otherwise),
+Endpoints: `GET /livez` (process alive), `GET /healthz` (database reachable; otherwise 503 with
+the code `database_unreachable` or `timeout`, details only in the log),
 `GET /api/v1/meta` (name and version). Logs are JSON lines on stdout.
 
 ## Deployment
