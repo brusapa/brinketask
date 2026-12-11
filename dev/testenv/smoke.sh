@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Non-interactive end-to-end check of the test environment. DESTRUCTIVE: starts from scratch with
+# `reset.sh --yes`, then runs up.sh and seed.sh and asserts that:
+#   - BrinkeTask answers 200 on /livez and /healthz;
+#   - the OIDC discovery document's issuer is http://localhost:1411;
+#   - Pocket ID has exactly the users alice and bob, alice in group brinketask and bob not, and
+#     the ID token claims preview carries the groups claim accordingly;
+#   - the client brinketask-test exists with the expected redirect URI and PKCE, and accepts the
+#     secret from .state/;
+#   - ports 8080 and 1411 only listen on 127.0.0.1;
+#   - a second seed.sh run changes nothing.
+# Exits non-zero on any failure. One-time login codes are redacted from the output.
+#
+# Usage: smoke.sh [--skip-build]   (--skip-build is passed to up.sh)
+set -euo pipefail
+
+# shellcheck source=dev/testenv/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+up_args=()
+for arg in "$@"; do
+  case $arg in
+    --skip-build) up_args+=(--skip-build) ;;
+    -h | --help)
+      sed -n '2,15s/^# \{0,1\}//p' "$0"
+      exit 0
+      ;;
+    *) die "unknown argument: $arg (see --help)" ;;
+  esac
+done
+
+require_rootless_podman
+require_commands curl jq ss
+
+failures=0
+pass() { printf 'PASS  %s\n' "$*"; }
+fail() {
+  printf 'FAIL  %s\n' "$*"
+  failures=$((failures + 1))
+}
+# expect DESCRIPTION EXPECTED ACTUAL
+expect() {
+  if [[ $2 == "$3" ]]; then
+    pass "$1"
+  else
+    fail "$1 (expected: $2, got: $3)"
+  fi
+}
+
+# Runs seed.sh, printing its output with the one-time login codes redacted, and saves the
+# redacted output to the given file.
+run_seed() {
+  "$TESTENV_DIR/seed.sh" 2>&1 | sed -E 's#(/lc/)[A-Za-z0-9]+#\1<redacted>#' | tee "$1"
+}
+
+http_status() {
+  curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@" || true
+}
+
+# A summary of everything seed.sh manages; identical before and after a second seed.sh run means
+# the run changed nothing (ids included, so nothing was deleted and recreated).
+snapshot() {
+  jq -n \
+    --argjson users "$(api GET '/api/admin/users?pagination[limit]=100')" \
+    --argjson groups "$(api GET '/api/admin/user-groups?pagination[limit]=100')" \
+    --argjson clients "$(api GET '/api/admin/clients?pagination[limit]=100')" \
+    --argjson secrets "$(api GET "/api/admin/clients/$OIDC_CLIENT_ID/secrets")" '{
+      users: [$users.data[] | {id, username, groups: ([.userGroups[]?.name] | sort)}] | sort_by(.username),
+      groups: [$groups.data[] | {id, name, userCount}] | sort_by(.name),
+      clients: [$clients.data[] | {id, name}] | sort_by(.id),
+      secrets: [$secrets[] | {id, prefix}] | sort_by(.id)
+    }'
+}
+
+work=$(mktemp -d)
+cleanup() { rm -rf -- "$work"; }
+trap cleanup EXIT
+
+printf '### reset.sh --yes\n'
+"$TESTENV_DIR/reset.sh" --yes
+printf '\n### up.sh %s\n' "${up_args[*]-}"
+"$TESTENV_DIR/up.sh" "${up_args[@]}"
+printf '\n### seed.sh (first run)\n'
+run_seed "$work/seed1.log"
+
+# pocket_id_api_init replaces the EXIT trap; keep removing our own directory too.
+pocket_id_api_init
+api_dir=$API_WORK_DIR
+trap 'rm -rf -- "$work" "$api_dir"' EXIT
+
+printf '\n### Assertions\n'
+
+expect "BrinkeTask /livez answers 200" 200 "$(http_status "$APP_LOCAL/livez")"
+expect "BrinkeTask /healthz answers 200" 200 "$(http_status "$APP_LOCAL/healthz")"
+
+issuer=$(curl -s --max-time 10 "$POCKET_ID_LOCAL/.well-known/openid-configuration" | jq -r .issuer)
+expect "OIDC discovery issuer is $POCKET_ID_URL" "$POCKET_ID_URL" "$issuer"
+
+users=$(api GET '/api/admin/users?pagination[limit]=100')
+expect "Pocket ID has exactly 2 users" 2 "$(jq '.pagination.totalItems' <<<"$users")"
+expect "the users are alice and bob" '["alice","bob"]' "$(jq -c '[.data[].username] | sort' <<<"$users")"
+alice_id=$(jq -r '.data[] | select(.username == "alice") | .id' <<<"$users")
+bob_id=$(jq -r '.data[] | select(.username == "bob") | .id' <<<"$users")
+
+expect "alice's groups are [$ALLOWED_GROUP]" "[\"$ALLOWED_GROUP\"]" \
+  "$(api GET "/api/admin/users/$alice_id/groups" | jq -c '[.[].name] | sort')"
+expect "bob is in no group" '[]' "$(api GET "/api/admin/users/$bob_id/groups" | jq -c '[.[].name]')"
+
+group_id=$(api GET "/api/admin/user-groups?pagination[limit]=100" |
+  jq -r --arg g "$ALLOWED_GROUP" '.data[] | select(.name == $g) | .id')
+expect "group $ALLOWED_GROUP has exactly the member alice" '["alice"]' \
+  "$(api GET "/api/admin/user-groups/$group_id" | jq -c '[.users[].username] | sort')"
+
+scopes='openid%20profile%20email%20groups'
+expect "alice's ID token carries groups=[$ALLOWED_GROUP]" "[\"$ALLOWED_GROUP\"]" \
+  "$(api GET "/api/admin/clients/$OIDC_CLIENT_ID/preview/$alice_id?scopes=$scopes" | jq -c '.idToken.groups')"
+expect "bob's ID token does not carry $ALLOWED_GROUP" false \
+  "$(api GET "/api/admin/clients/$OIDC_CLIENT_ID/preview/$bob_id?scopes=$scopes" |
+    jq --arg g "$ALLOWED_GROUP" '.idToken.groups // [] | index($g) != null')"
+
+client=$(api_get_optional "/api/admin/clients/$OIDC_CLIENT_ID")
+if [[ -z $client ]]; then
+  fail "client $OIDC_CLIENT_ID exists"
+else
+  pass "client $OIDC_CLIENT_ID exists"
+  expect "client redirect URIs are [$OIDC_REDIRECT_URI]" "[\"$OIDC_REDIRECT_URI\"]" \
+    "$(jq -c '.callbackURLs' <<<"$client")"
+  expect "client requires PKCE" true "$(jq '.pkceEnabled' <<<"$client")"
+  expect "client is confidential" false "$(jq '.isPublic' <<<"$client")"
+fi
+expect "Pocket ID has exactly 1 client" 1 \
+  "$(api GET '/api/admin/clients?pagination[limit]=100' | jq '.pagination.totalItems')"
+
+# Client authentication at the introspection endpoint: 200 with the right secret, 401 otherwise.
+secret_header="$work/client-auth"
+(umask 077 && printf 'Authorization: Basic %s\n' \
+  "$(printf '%s:%s' "$OIDC_CLIENT_ID" "$(read_state oidc-client-secret)" | base64 -w0)" >"$secret_header")
+expect "client secret from .state/ is accepted" 200 \
+  "$(http_status -H @"$secret_header" --data token=smoke "$POCKET_ID_LOCAL/api/oidc/introspect")"
+expect "a wrong client secret is rejected" 401 \
+  "$(http_status -u "$OIDC_CLIENT_ID:wrong-secret" --data token=smoke "$POCKET_ID_LOCAL/api/oidc/introspect")"
+expect ".state/oidc-client.env has the client id" 1 \
+  "$(grep -c "^BRINKETASK_OIDC_CLIENT_ID=$OIDC_CLIENT_ID\$" "$STATE_DIR/oidc-client.env" || true)"
+expect ".state/ and its files are private (0700/0600)" "700 0" \
+  "$(stat -c %a "$STATE_DIR") $(find "$STATE_DIR" -type f ! -perm 600 | wc -l)"
+
+expect "seed.sh printed 2 one-time login links" 2 \
+  "$(grep -c "$POCKET_ID_URL/lc/<redacted>" "$work/seed1.log" || true)"
+
+# Every listener on the published ports must be bound to 127.0.0.1.
+listeners=$(ss -ltnH | awk '{print $4}' | grep -E ":(${APP_PORT}|${POCKET_ID_PORT})\$" | sort -u || true)
+printf '      listeners on %s/%s: %s\n' "$APP_PORT" "$POCKET_ID_PORT" "$(tr '\n' ' ' <<<"$listeners")"
+expect "port $APP_PORT listens on 127.0.0.1" 1 "$(grep -cx "127.0.0.1:${APP_PORT}" <<<"$listeners" || true)"
+expect "port $POCKET_ID_PORT listens on 127.0.0.1" 1 \
+  "$(grep -cx "127.0.0.1:${POCKET_ID_PORT}" <<<"$listeners" || true)"
+expect "no non-loopback listener on $APP_PORT/$POCKET_ID_PORT" 0 \
+  "$(grep -cvE "^127\.0\.0\.1:(${APP_PORT}|${POCKET_ID_PORT})\$" <<<"$listeners" || true)"
+
+printf '\n### seed.sh (second run)\n'
+before=$(snapshot)
+run_seed "$work/seed2.log"
+after=$(snapshot)
+printf '\n### Assertions after the second seed.sh run\n'
+expect "second seed.sh run kept the same users, groups, clients and secrets" "$before" "$after"
+expect "second seed.sh run reported no changes" 0 \
+  "$(grep -cE 'created|updated|installed|removed' "$work/seed2.log" || true)"
+printf '      %s\n' "$(jq -c '{users: (.users | length), groups: (.groups | length), clients: (.clients | length), secrets: (.secrets | length)}' <<<"$after")"
+
+echo
+if ((failures > 0)); then
+  echo "SMOKE TEST FAILED: $failures check(s) failed"
+  exit 1
+fi
+echo "SMOKE TEST PASSED"
