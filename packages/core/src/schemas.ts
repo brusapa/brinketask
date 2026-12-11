@@ -12,6 +12,30 @@ import { regionTimeZoneSchema } from './time-zone-schema.js';
 
 export { regionTimeZoneSchema };
 
+const REMINDER_VARIANT_KEYS: ReadonlySet<string> = new Set([
+  'offsetMinutes',
+  'daysBefore',
+  'atTime',
+]);
+
+function strictObjectError(
+  invalidObjectCode: string,
+  unrecognizedKeysCode: string | ((keys: readonly string[]) => string) = 'unknown_field',
+) {
+  return (issue: { readonly code: string; readonly keys?: readonly string[] }): string => {
+    if (issue.code === 'unrecognized_keys') {
+      return typeof unrecognizedKeysCode === 'function'
+        ? unrecognizedKeysCode(issue.keys ?? [])
+        : unrecognizedKeysCode;
+    }
+    return invalidObjectCode;
+  };
+}
+
+const reminderStrictError = strictObjectError('invalid_reminder', (keys) =>
+  keys.some((key) => REMINDER_VARIANT_KEYS.has(key)) ? 'invalid_reminder_shape' : 'unknown_field',
+);
+
 /**
  * Zod schema for a strict civil date string (`YYYY-MM-DD`).
  * Emits stable error code `'invalid_date'`.
@@ -41,32 +65,32 @@ export const dateKindSchema = z.enum(['none', 'allday', 'datetime'], {
 export const taskDateInputSchema = z.discriminatedUnion(
   'dateKind',
   [
-    z.object(
+    z.strictObject(
       {
         dateKind: z.literal('none'),
         dueDate: z.null({ error: 'unexpected_due_date' }).optional().default(null),
         dueTime: z.null({ error: 'unexpected_due_time' }).optional().default(null),
         timeZone: z.null({ error: 'unexpected_time_zone' }).optional().default(null),
       },
-      { error: 'invalid_task_date' },
+      { error: strictObjectError('invalid_task_date') },
     ),
-    z.object(
+    z.strictObject(
       {
         dateKind: z.literal('allday'),
         dueDate: isoPlainDateSchema,
         dueTime: z.null({ error: 'unexpected_due_time' }).optional().default(null),
         timeZone: z.null({ error: 'unexpected_time_zone' }).optional().default(null),
       },
-      { error: 'invalid_task_date' },
+      { error: strictObjectError('invalid_task_date') },
     ),
-    z.object(
+    z.strictObject(
       {
         dateKind: z.literal('datetime'),
         dueDate: isoPlainDateSchema,
         dueTime: isoPlainTimeSchema,
         timeZone: regionTimeZoneSchema.nullable().optional().default(null),
       },
-      { error: 'invalid_task_date' },
+      { error: strictObjectError('invalid_task_date') },
     ),
   ],
   { error: 'invalid_date_kind' },
@@ -103,12 +127,12 @@ export const rruleStringSchema = z.string({ error: 'invalid_rrule' }).transform(
  * rejected with `'invalid_rrule_for_completion_mode'` per DECISIONS.md.
  */
 export const taskRecurrenceInputSchema = z
-  .object(
+  .strictObject(
     {
       rrule: z.string({ error: 'invalid_rrule' }),
       repeatFrom: repeatFromSchema,
     },
-    { error: 'invalid_recurrence' },
+    { error: strictObjectError('invalid_recurrence') },
   )
   .transform((value, ctx) => {
     let parsed;
@@ -139,7 +163,7 @@ export const taskRecurrenceInputSchema = z
 export type TaskRecurrenceInput = z.infer<typeof taskRecurrenceInputSchema>;
 
 /** Zod schema for datetime task reminders (`offsetMinutes >= 0`). */
-export const offsetReminderInputSchema = z.object(
+export const offsetReminderInputSchema = z.strictObject(
   {
     kind: z.literal('offset'),
     offsetMinutes: z
@@ -148,11 +172,11 @@ export const offsetReminderInputSchema = z.object(
       .min(0, { error: 'invalid_offset_minutes' })
       .max(MAX_REMINDER_OFFSET_MINUTES, { error: 'offset_minutes_too_large' }),
   },
-  { error: 'invalid_reminder' },
+  { error: reminderStrictError },
 );
 
 /** Zod schema for all-day task reminders (`daysBefore >= 0`, optional `atTime`). */
-export const allDayReminderInputSchema = z.object(
+export const allDayReminderInputSchema = z.strictObject(
   {
     kind: z.literal('allday'),
     daysBefore: z
@@ -162,7 +186,7 @@ export const allDayReminderInputSchema = z.object(
       .max(MAX_REMINDER_DAYS_BEFORE, { error: 'days_before_too_large' }),
     atTime: isoPlainTimeSchema.nullable().optional().default(null),
   },
-  { error: 'invalid_reminder' },
+  { error: reminderStrictError },
 );
 
 /** Zod schema for a single reminder definition accepted by the API. */

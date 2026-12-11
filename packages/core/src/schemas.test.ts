@@ -301,6 +301,73 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
     expectErrorCodes(remindersListInputSchema.safeParse(sixReminders), ['too_many_reminders']);
   });
 
+  it('rejects unknown/misspelled keys and mixed reminder shapes with stable codes', () => {
+    expectErrorCodes(
+      taskDateInputSchema.safeParse({
+        dateKind: 'datetime',
+        dueDate: '2026-03-15',
+        dueTime: '09:00',
+        timezone: 'US/Eastern',
+      }),
+      ['unknown_field'],
+    );
+    expectErrorCodes(
+      taskDateInputSchema.safeParse({
+        dateKind: 'allday',
+        dueDate: '2026-03-15',
+        bogus: 1,
+      }),
+      ['unknown_field'],
+    );
+    expectErrorCodes(
+      taskDateInputSchema.safeParse({
+        dateKind: 'none',
+        bogus: true,
+      }),
+      ['unknown_field'],
+    );
+    expectErrorCodes(
+      taskRecurrenceInputSchema.safeParse({
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        bogus: 1,
+      }),
+      ['unknown_field'],
+    );
+    expectErrorCodes(
+      reminderInputSchema.safeParse({
+        kind: 'offset',
+        offsetMinutes: 0,
+        daysBefore: 2,
+      }),
+      ['invalid_reminder_shape'],
+    );
+    expectErrorCodes(
+      reminderInputSchema.safeParse({
+        kind: 'offset',
+        offsetMinutes: 10,
+        atTime: '09:00',
+      }),
+      ['invalid_reminder_shape'],
+    );
+    expectErrorCodes(
+      reminderInputSchema.safeParse({
+        kind: 'allday',
+        daysBefore: 1,
+        offsetMinutes: 15,
+      }),
+      ['invalid_reminder_shape'],
+    );
+    expectErrorCodes(
+      reminderInputSchema.safeParse({
+        kind: 'offset',
+        offsetMinutes: 10,
+        bogus: 1,
+      }),
+      ['unknown_field'],
+    );
+  });
+
   it('works without touching globalThis.Temporal for date, time, and time zone schemas', () => {
     const savedTemporal = globalThis.Temporal;
     (globalThis as unknown as { Temporal: unknown }).Temporal = undefined;
