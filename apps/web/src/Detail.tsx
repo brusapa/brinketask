@@ -98,7 +98,7 @@ export function Detail({
           <h2>{t('detail.subtasks')}</h2>
           {task.subtasks.map((r) => (
             <p key={r.id}>
-              <input type="checkbox" disabled checked={r.status === 'completed'} /> {r.title}
+              <input type="checkbox" disabled aria-label={r.title} checked={r.status === 'completed'} /> {r.title}
             </p>
           ))}
         </section>
@@ -108,7 +108,7 @@ export function Detail({
           <h2>{t('detail.checklist')}</h2>
           {task.checklist.map((r) => (
             <p key={r.id}>
-              <input type="checkbox" disabled checked={r.checked} /> {r.text}
+              <input type="checkbox" disabled aria-label={r.text} checked={r.checked} /> {r.text}
             </p>
           ))}
         </section>
