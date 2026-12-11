@@ -86,7 +86,8 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - Subtasks cannot have `rrule` (CHECK `parent_id is null or rrule is null`).
 
 **task_completions** (append-only: never updated or deleted)
-- id, task_id → tasks, `occurrence_date date null` (null for tasks without a date), `occurrence_time time null`,
+- id, task_id → tasks, `occurrence_date date null` (null for undated tasks except undated subtasks of a recurring
+  parent, which inherit the parent's current occurrence date/time), `occurrence_time time null`,
   `completed_at timestamptz not null`, `completed_by` → users
 - `kind text` (completed|skipped|reverted); `reverts_id null` → task_completions (for kind=reverted)
 - `snapshot jsonb not null`: previous state of the task, subtasks, checklist and pending reminders/notifications,

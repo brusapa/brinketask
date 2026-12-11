@@ -1520,4 +1520,102 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(bobTasks.tasks[0]?.checklist).toHaveLength(0);
     expect(bobTasks.tasks[0]?.reminders).toHaveLength(0);
   });
+
+  it('allows completing an undated subtask across multiple occurrences of a recurring parent while keeping undo working', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const parentRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Daily standup',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      rrule: 'FREQ=DAILY',
+      repeatFrom: 'due',
+    });
+    expect(parentRes.status).toBe(201);
+    let parent = (await parentRes.json()) as TaskDto;
+
+    const childRes = await apiRequest(alice, 'POST', '/tasks', {
+      parentId: parent.id,
+      title: 'Review board (undated)',
+    });
+    expect(childRes.status).toBe(201);
+    let child = (await childRes.json()) as TaskDto;
+    expect(child.dateKind).toBe('none');
+
+    // Occurrence 1 (2026-06-01): complete child -> advance parent.
+    const c1Res = await apiRequest(alice, 'POST', `/tasks/${child.id}/complete`, {
+      version: child.version,
+    });
+    expect(c1Res.status).toBe(200);
+    const c1 = (await c1Res.json()) as CompleteTaskResponse;
+    expect(c1.completion.occurrenceDate).toBe('2026-06-01');
+    expect(c1.completion.occurrenceTime).toBe('09:00:00');
+    expect(c1.task.status).toBe('completed');
+
+    const p1Res = await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, {
+      version: parent.version,
+    });
+    expect(p1Res.status).toBe(200);
+    const p1 = (await p1Res.json()) as CompleteTaskResponse;
+    parent = p1.task;
+    expect(parent.dueDate).toBe('2026-06-02');
+    expect(parent.subtasks[0]?.status).toBe('open');
+    child = (await (await apiRequest(alice, 'GET', `/tasks/${child.id}`)).json()) as TaskDto;
+
+    // Occurrence 2 (2026-06-02): complete child again -> undo -> complete again -> advance parent.
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:00Z');
+    const c2Res = await apiRequest(alice, 'POST', `/tasks/${child.id}/complete`, {
+      version: child.version,
+    });
+    expect(c2Res.status).toBe(200);
+    const c2 = (await c2Res.json()) as CompleteTaskResponse;
+    expect(c2.completion.occurrenceDate).toBe('2026-06-02');
+    expect(c2.task.status).toBe('completed');
+
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:10Z');
+    const u2Res = await apiRequest(alice, 'POST', `/tasks/${child.id}/undo`, {
+      completionId: c2.completion.id,
+    });
+    expect(u2Res.status).toBe(200);
+    const u2 = (await u2Res.json()) as UndoTaskResponse;
+    expect(u2.task.status).toBe('open');
+    expect(u2.task.dueDate).toBeNull();
+
+    const c2RetryRes = await apiRequest(alice, 'POST', `/tasks/${child.id}/complete`, {
+      version: u2.task.version,
+    });
+    expect(c2RetryRes.status).toBe(200);
+
+    const p2Res = await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, {
+      version: parent.version,
+    });
+    expect(p2Res.status).toBe(200);
+    parent = ((await p2Res.json()) as CompleteTaskResponse).task;
+    expect(parent.dueDate).toBe('2026-06-03');
+    child = (await (await apiRequest(alice, 'GET', `/tasks/${child.id}`)).json()) as TaskDto;
+
+    // Occurrence 3 (2026-06-03): complete child a third time.
+    currentInstant = Temporal.Instant.from('2026-06-03T08:00:00Z');
+    const c3Res = await apiRequest(alice, 'POST', `/tasks/${child.id}/complete`, {
+      version: child.version,
+    });
+    expect(c3Res.status).toBe(200);
+    const c3 = (await c3Res.json()) as CompleteTaskResponse;
+    expect(c3.completion.occurrenceDate).toBe('2026-06-03');
+
+    // History is append-only: 4 rows (completed 06-01, completed 06-02, reverted 06-02, completed 06-02, completed 06-03 -> 5 rows).
+    const history = await sql<{ kind: string; occurrence_date: string | null }[]>`
+      SELECT kind, occurrence_date::text FROM task_completions
+      WHERE task_id = ${child.id}
+      ORDER BY completed_at ASC, id ASC
+    `;
+    expect(history).toEqual([
+      { kind: 'completed', occurrence_date: '2026-06-01' },
+      { kind: 'completed', occurrence_date: '2026-06-02' },
+      { kind: 'reverted', occurrence_date: '2026-06-02' },
+      { kind: 'completed', occurrence_date: '2026-06-02' },
+      { kind: 'completed', occurrence_date: '2026-06-03' },
+    ]);
+  });
 });

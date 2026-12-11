@@ -242,7 +242,7 @@ async function lockMemberTask(
   tx: Tx,
   userId: string,
   taskId: string,
-  options: { includeDeleted?: boolean; requireWrite?: boolean } = {},
+  options: { includeDeleted?: boolean; requireWrite?: boolean; lockMode?: 'update' | 'share' } = {},
 ): Promise<TaskRow> {
   const membershipCondition = sql`EXISTS (
     SELECT 1 FROM list_members lm
@@ -261,7 +261,7 @@ async function lockMemberTask(
     .select()
     .from(tasks)
     .where(and(...conditions))
-    .for('update')
+    .for(options.lockMode ?? 'update')
     .limit(1);
   if (!task) throw notFound();
 
@@ -1300,6 +1300,18 @@ async function advanceOrCompleteTask(
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
   return db.transaction(async (tx) => {
+    // Lock parent FOR SHARE before locking a subtask FOR UPDATE so lock order matches
+    // parent->child operations (preventing deadlocks).
+    const [taskMeta] = await tx
+      .select({ parentId: tasks.parentId })
+      .from(tasks)
+      .where(eq(tasks.id, taskId))
+      .limit(1);
+    const parentTask =
+      taskMeta?.parentId != null
+        ? await lockMemberTask(tx, userId, taskMeta.parentId, { lockMode: 'share' })
+        : null;
+
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
     if (task.version !== params.version) {
       throw conflict('version_conflict', { currentVersion: task.version });
@@ -1310,7 +1322,19 @@ async function advanceOrCompleteTask(
     if (task.status !== 'open') {
       throw conflict('already_completed');
     }
-    if (await hasCurrentOccurrenceCompletion(tx, task.id, task.dueDate, task.dueTime)) {
+
+    // For an undated subtask of a recurring parent, key its completion history to the parent's
+    // current occurrence so reopening on parent advance allows completing it on each occurrence.
+    const occurrenceDate =
+      task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
+        ? parentTask.dueDate
+        : task.dueDate;
+    const occurrenceTime =
+      task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
+        ? parentTask.dueTime
+        : task.dueTime;
+
+    if (await hasCurrentOccurrenceCompletion(tx, task.id, occurrenceDate, occurrenceTime)) {
       throw conflict('already_completed');
     }
 
@@ -1433,8 +1457,8 @@ async function advanceOrCompleteTask(
         .insert(taskCompletions)
         .values({
           taskId: task.id,
-          occurrenceDate: task.dueDate,
-          occurrenceTime: task.dueTime,
+          occurrenceDate,
+          occurrenceTime,
           completedAt: nowTs,
           completedBy: userId,
           kind: completionKind,
@@ -1523,8 +1547,8 @@ async function advanceOrCompleteTask(
         .insert(taskCompletions)
         .values({
           taskId: task.id,
-          occurrenceDate: task.dueDate,
-          occurrenceTime: task.dueTime,
+          occurrenceDate,
+          occurrenceTime,
           completedAt: nowTs,
           completedBy: userId,
           kind: completionKind,
