@@ -595,7 +595,7 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
               AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = b.pid AND NOT l.granted)
           `;
           if ((row?.count ?? 0) >= expected) return;
-          await new Promise((resolve) => setImmediate(resolve));
+          await new Promise((resolve) => setTimeout(resolve, 10));
         }
         throw new Error(`timed out waiting for ${expected} blocked session UPDATE(s)`);
       };
@@ -615,19 +615,25 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
         let second: ReturnType<typeof resolveSession> | undefined;
         // Hold a row lock on the session so both requests read the stale last_seen_at and block
         // at their UPDATE statements before we release them to race on the SQL cutoff predicate.
-        await sql.begin(async (tx) => {
-          const [locked] = await tx<{ pid: number }[]>`
-            SELECT pg_backend_pid() AS pid FROM sessions WHERE id = ${sessionId} FOR UPDATE
-          `;
-          const lockPid = locked?.pid;
-          if (lockPid === undefined) throw new Error('session row not found for locking');
+        try {
+          await sql.begin(async (tx) => {
+            const [locked] = await tx<{ pid: number }[]>`
+              SELECT pg_backend_pid() AS pid FROM sessions WHERE id = ${sessionId} FOR UPDATE
+            `;
+            const lockPid = locked?.pid;
+            if (lockPid === undefined) throw new Error('session row not found for locking');
 
-          first = resolveSession(db, sessionToken, new Date(loginAt + 6 * MINUTE));
-          await waitForBlockedUpdates(lockPid, 1);
+            first = resolveSession(db, sessionToken, new Date(loginAt + 6 * MINUTE));
+            await waitForBlockedUpdates(lockPid, 1);
 
-          second = resolveSession(db, sessionToken, new Date(loginAt + 7 * MINUTE));
-          await waitForBlockedUpdates(lockPid, 2);
-        });
+            second = resolveSession(db, sessionToken, new Date(loginAt + 7 * MINUTE));
+            await waitForBlockedUpdates(lockPid, 2);
+          });
+        } catch (error) {
+          // sql.begin has rolled back and released the row lock, so started calls settle cleanly.
+          await Promise.allSettled([first, second]);
+          throw error;
+        }
 
         const results = await Promise.all([first, second]);
         expect(results.every((result) => result !== null)).toBe(true);
