@@ -143,17 +143,39 @@ let
         return status, data
 
 
+    def summarize_set_cookies(set_cookies: list[str]) -> list[dict[str, object]]:
+        summaries: list[dict[str, object]] = []
+        for raw in set_cookies:
+            parts = [p.strip() for p in raw.split(";")]
+            cookie_name = parts[0].split("=", 1)[0]
+            attr_names = [p.split("=", 1)[0].strip().lower() for p in parts[1:] if p]
+            summaries.append({"name": cookie_name, "attrs": attr_names})
+        return summaries
+
+
+    def summarize_cookie_jar(cookies: dict[str, dict[str, str]]) -> dict[str, list[str]]:
+        return {host: sorted(jar.keys()) for host, jar in cookies.items()}
+
+
     def assert_host_cookie(set_cookies: list[str], name: str) -> str:
         matching = [c for c in set_cookies if c.startswith(f"{name}=")]
-        assert len(matching) == 1, f"expected one {name} Set-Cookie, got {set_cookies!r}"
+        assert len(matching) == 1, (
+            f"expected 1 Set-Cookie for {name}, got {len(matching)} "
+            f"(cookies={summarize_set_cookies(set_cookies)})"
+        )
         header = matching[0]
-        attrs = [p.strip().lower() for p in header.split(";")[1:]]
+        raw_attrs = [p.strip().lower() for p in header.split(";")[1:] if p.strip()]
+        attr_names = [a.split("=", 1)[0] for a in raw_attrs]
         assert name.startswith("__Host-"), name
         for required in ("httponly", "secure", "samesite=lax", "path=/"):
-            assert required in attrs, f"missing {required!r} in {header!r}"
-        assert not any(a.startswith("domain=") for a in attrs), f"unexpected Domain in {header!r}"
+            assert required in raw_attrs, (
+                f"cookie {name} missing {required!r} (attrs={attr_names})"
+            )
+        assert not any(a.startswith("domain=") or a == "domain" for a in raw_attrs), (
+            f"cookie {name} has unexpected Domain attribute (attrs={attr_names})"
+        )
         value = header.split(";", 1)[0].split("=", 1)[1]
-        assert value, f"empty value for {name} in {header!r}"
+        assert value, f"cookie {name} has empty value (attrs={attr_names})"
         return value
 
 
@@ -262,7 +284,9 @@ let
             headers={"Origin": ISSUER, "Accept": "application/json"},
         )
         assert status == 200, (status, body)
-        assert "access_token" in browser.cookies.get("localhost", {}), browser.cookies
+        assert "access_token" in browser.cookies.get("localhost", {}), (
+            f"missing access_token cookie (jar={summarize_cookie_jar(browser.cookies)})"
+        )
 
         # Step 2: start OIDC login on BrinkeTask.
         status, headers, set_cookies, body = browser.request("GET", f"{APP_URL}/auth/login")
@@ -321,7 +345,8 @@ let
     def cmd_login_alice() -> None:
         browser, status, headers, set_cookies, body = run_oidc_flow("alice")
         assert status == 302, (status, body)
-        assert headers.get("location") == "/", headers
+        location = headers.get("location")
+        assert location == "/", f"unexpected callback redirect location: {location!r}"
 
         session_token = assert_host_cookie(set_cookies, "__Host-brinketask-session")
         browser.save(STATE_DIR / "alice-cookies.json")
@@ -341,8 +366,15 @@ let
     def cmd_login_bob() -> None:
         browser, status, _, set_cookies, body = run_oidc_flow("bob")
         assert status == 403, (status, body)
-        assert not any(c.startswith("__Host-brinketask-session=") for c in set_cookies), set_cookies
-        assert "__Host-brinketask-session" not in browser.cookies.get("localhost", {}), browser.cookies
+        session_matches = [c for c in set_cookies if c.startswith("__Host-brinketask-session=")]
+        assert len(session_matches) == 0, (
+            f"expected 0 Set-Cookie for __Host-brinketask-session, got {len(session_matches)} "
+            f"(cookies={summarize_set_cookies(set_cookies)})"
+        )
+        assert "__Host-brinketask-session" not in browser.cookies.get("localhost", {}), (
+            f"unexpected __Host-brinketask-session in jar "
+            f"(jar={summarize_cookie_jar(browser.cookies)})"
+        )
 
         status, _, _, body = browser.request("GET", f"{APP_URL}/api/v1/me")
         assert status == 401, (status, body)
@@ -366,8 +398,15 @@ let
             headers={"Origin": APP_URL},
         )
         assert status == 204, (status, body)
-        assert any(c.startswith("__Host-brinketask-session=;") for c in set_cookies), set_cookies
-        assert "__Host-brinketask-session" not in browser.cookies.get("localhost", {}), browser.cookies
+        cleared_matches = [c for c in set_cookies if c.startswith("__Host-brinketask-session=;")]
+        assert len(cleared_matches) == 1, (
+            f"expected 1 cleared Set-Cookie for __Host-brinketask-session, got {len(cleared_matches)} "
+            f"(cookies={summarize_set_cookies(set_cookies)})"
+        )
+        assert "__Host-brinketask-session" not in browser.cookies.get("localhost", {}), (
+            f"__Host-brinketask-session still in jar "
+            f"(jar={summarize_cookie_jar(browser.cookies)})"
+        )
 
         status, _, _, _ = browser.request("GET", f"{APP_URL}/api/v1/me")
         assert status == 401, status
