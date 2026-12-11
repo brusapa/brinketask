@@ -1,0 +1,187 @@
+# Test environment (rootless Podman pod)
+
+A one-command test environment for the dev/test host: PostgreSQL, a test
+[Pocket ID](https://pocket-id.org) and BrinkeTask in one rootless Podman pod, reachable **only through
+an SSH tunnel**. Nothing listens outside `127.0.0.1` and no firewall rules are touched. It is the
+target of the OIDC login work (P0-T3) and of later end-to-end tests. See SPEC-MVP.md §7.
+
+| Container | Image | Published on the host |
+| --- | --- | --- |
+| `brinketask-test-app` | `localhost/brinketask:dev` (built with `nix build .#image`) | `127.0.0.1:8080` |
+| `brinketask-test-pocket-id` | `ghcr.io/pocket-id/pocket-id:v3.0.0@sha256:1245337d…` (tag and digest pinned in `lib.sh`) | `127.0.0.1:1411` |
+| `brinketask-test-db` | `docker.io/library/postgres:18-alpine` | not published |
+
+The containers share the pod's `localhost`, so the URLs are the same for the browser (through the
+tunnel) and for the containers: BrinkeTask `http://localhost:8080`, Pocket ID (OIDC issuer)
+`http://localhost:1411`. `http://localhost` is a secure context for browsers, so passkeys and
+`Secure` cookies work without TLS.
+
+## Prerequisites
+
+On the test host:
+
+- rootless Podman (the scripts refuse to run under rootful Podman, and never use Docker);
+- Nix with flakes (to build the app image; not needed with `up.sh --skip-build`);
+- `bash`, `curl`, `jq`, `openssl`, `ss` (iproute2), `sha256sum`.
+
+`nix develop` provides `shellcheck` for working on the scripts; `nix flake check` runs it too.
+
+## Start, stop, reset
+
+All scripts can be run from any directory.
+
+```sh
+dev/testenv/up.sh        # build + load the image, create/start the pod (idempotent)
+dev/testenv/seed.sh      # create the test users and the OIDC client in Pocket ID (idempotent)
+dev/testenv/status.sh    # pod/container state and health probes; exit 1 if something is down
+dev/testenv/down.sh      # stop and remove the pod; volumes and secrets are kept
+dev/testenv/reset.sh --yes   # also delete the volumes and the secrets: start from scratch
+dev/testenv/smoke.sh     # DESTRUCTIVE: reset + up + seed, then automated checks
+```
+
+- `up.sh` builds the image with `nix build .#image` and loads it into Podman only when the build
+  output changed. `up.sh --skip-build` reuses the already loaded `brinketask:dev`. Running `up.sh`
+  again after changing the code rebuilds the image and recreates only the app container.
+- Containers are recreated when their image, environment or options change; otherwise `up.sh`
+  just makes sure they are running. The data lives in the volumes `brinketask-test-db-data` and
+  `brinketask-test-pocket-id-data`.
+- After a host reboot, run `up.sh` again (the pod has no systemd units).
+
+### Generated secrets: `dev/testenv/.state/`
+
+On its first run `up.sh` generates with `openssl rand` the PostgreSQL password, the Pocket ID
+encryption key, the Pocket ID static API key and the OIDC client secret, into
+`dev/testenv/.state/` (git-ignored, directory `0700`, files `0600`). It also writes there the
+environment files of the containers (`db.env`, `pocket-id.env`, `app.env`). `seed.sh` writes
+`oidc-client.env` with the issuer, client id, client secret, redirect URI and allowed group.
+`reset.sh --yes` deletes the directory together with the volumes. If only the directory is
+deleted, `up.sh` refuses to start (the volumes were initialised with the old secrets).
+
+## Configuration
+
+Pocket ID (`pocket-id.env`): `APP_URL=http://localhost:1411` (the issuer), `TRUST_PROXY=false`,
+`ANALYTICS_DISABLED=true`, `VERSION_CHECK_DISABLED=true`, `ICON_LIBRARY_URL=disabled`,
+`ENCRYPTION_KEY` and `STATIC_API_KEY` from `.state/`. It uses its default SQLite database in its
+own volume. `ALLOW_INSECURE_CALLBACK_URLS` is **not** needed: Pocket ID v3 rejects plain-HTTP
+callback URLs except on loopback hosts such as `localhost` (checked: an authorization request with
+`http://localhost:8080/auth/callback` proceeds to the login, an unregistered URI is rejected).
+
+BrinkeTask (`app.env`): `BRINKETASK_PUBLIC_URL=http://localhost:8080`,
+`DATABASE_URL=postgres://brinketask:…@localhost:5432/brinketask` and the OIDC variables of
+SPEC-MVP.md §6 (`BRINKETASK_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URI`,
+`_ALLOWED_GROUP`). The app does not read the OIDC variables yet (P0-T3 adds the login). The
+container is hardened like in `compose.yaml` (read-only root, no capabilities,
+`no-new-privileges`).
+
+## Seed data
+
+`seed.sh` creates, or repairs if they drifted:
+
+- group `brinketask`;
+- user `alice` (`alice@example.com`), member of `brinketask`;
+- user `bob` (`bob@example.com`), member of no group;
+- confidential OIDC client `brinketask-test` with redirect URI
+  `http://localhost:8080/auth/callback`, PKCE required, device code flow off and the client
+  secret from `.state/oidc-client-secret` as its only secret. The client is **not** restricted to
+  the group in Pocket ID: bob must be able to sign in so that BrinkeTask itself answers 403 based
+  on the `groups` claim. The scopes `openid profile email groups` are available to every client
+  and the `groups` claim is in the ID token and in userinfo.
+
+Then it prints one-time login links for alice and bob (valid for 1 hour; run `seed.sh` again for
+new ones, or `seed.sh --no-links` to skip them).
+
+### Pocket ID admin API
+
+`seed.sh` and `smoke.sh` authenticate with the static API key (`STATIC_API_KEY`, sent as the
+`X-API-Key` header), which Pocket ID v3 accepts on every admin endpoint. The endpoints below were
+checked against the OpenAPI spec of v3.0.0 (generated by `go run -tags exclude_frontend
+./cmd/openapi` in the `backend/` directory of the `v3.0.0` tag) and against a running instance:
+
+| Endpoint | Used for |
+| --- | --- |
+| `GET /api/admin/user-groups?search=&pagination[limit]=` | find the group |
+| `POST /api/admin/user-groups` | create the group (`name`, `friendlyName`) |
+| `GET /api/admin/user-groups/{id}` | group members (smoke test) |
+| `GET /api/admin/users?search=&pagination[limit]=` | find users / list all users |
+| `POST /api/admin/users` | create a user (`username`, names, `email`, `userGroupIds`) |
+| `GET /api/admin/users/{id}/groups` | a user's groups |
+| `PUT /api/admin/users/{id}/user-groups` | set a user's groups (`userGroupIds`) |
+| `POST /api/admin/users/{id}/one-time-access-token` | one-time login code (`ttl`), opened at `/lc/{code}` |
+| `GET /api/admin/clients/{id}` | read the client (404 if missing) |
+| `GET /api/admin/clients` | list clients (smoke test) |
+| `POST /api/admin/clients` | create the client with a fixed `id` |
+| `PATCH /api/admin/clients/{id}` | repair drifted client settings (JSON merge patch) |
+| `GET /api/admin/clients/{id}/secrets` | list the client secrets (only their prefixes) |
+| `POST /api/admin/clients/{id}/secrets` | install our secret (`secret`) |
+| `DELETE /api/admin/clients/{id}/secrets/{secretId}` | remove the secret generated on creation |
+| `GET /api/admin/clients/{id}/preview/{userId}?scopes=` | ID token / userinfo claims preview (smoke test) |
+| `POST /api/oidc/introspect` | check the client secret with HTTP Basic auth (smoke test) |
+| `GET /.well-known/openid-configuration` | readiness and issuer check |
+
+## Access through the SSH tunnel
+
+From your own machine (placeholders: use your user and the test host's name):
+
+```sh
+ssh -L 8080:127.0.0.1:8080 -L 1411:127.0.0.1:1411 <user>@<test-host>
+```
+
+Keep the session open and browse to `http://localhost:8080` (BrinkeTask) and
+`http://localhost:1411` (Pocket ID). Always use `localhost`, not `127.0.0.1`: the issuer, the
+passkeys' relying party and the cookies are bound to `localhost`.
+
+### Registering a passkey for alice
+
+1. On the test host, run `dev/testenv/seed.sh` and copy alice's link
+   (`http://localhost:1411/lc/<code>`).
+2. With the tunnel open, paste the link into Chrome or Firefox on your machine. Pocket ID signs
+   alice in and opens **My account**.
+3. On the **Add a passkey** card, click **Add passkey** and follow the browser's prompt (platform
+   authenticator, phone or security key). Optionally rename it.
+4. From now on alice signs in at `http://localhost:1411` with the passkey. Do the same for bob
+   (with another browser profile, or after signing out) to test the "not in the group" case.
+
+Passkeys live in the Pocket ID volume: `down.sh`/`up.sh` keep them, `reset.sh --yes` and
+`smoke.sh` delete them (and the browser keeps a passkey that no longer exists on the server;
+delete it in the browser's or the OS's passkey manager).
+
+## Automated check
+
+`dev/testenv/smoke.sh` (non-interactive, **destructive**) runs `reset.sh --yes`, `up.sh` and
+`seed.sh`, then checks: `/livez` and `/healthz` answer 200; the discovery `issuer` is
+`http://localhost:1411`; Pocket ID has exactly the users alice and bob, alice in `brinketask` and
+bob in no group (also in the ID token claims preview); the client exists with the expected redirect
+URI, PKCE and secret; ports 8080 and 1411 only listen on `127.0.0.1` (`ss -ltn`); and a second
+`seed.sh` run changes nothing. One-time login codes are redacted from its output. It exits non-zero
+on any failure.
+
+## Troubleshooting
+
+- **A script fails**: `dev/testenv/status.sh`, then the logs:
+  `podman logs brinketask-test-app` (JSON lines), `podman logs brinketask-test-pocket-id`,
+  `podman logs brinketask-test-db`.
+- **`volume … exists but dev/testenv/.state/ is missing`**: the secrets the volumes were
+  initialised with are gone; run `reset.sh --yes`.
+- **Port 8080 or 1411 already in use** on the test host (`up.sh` fails to start the pod): find the
+  process with `ss -ltnp | grep -E ':(8080|1411)\b'`. On your machine, the same error from `ssh -L`
+  means a local process uses the port; stop it (the URLs must stay on 8080 and 1411).
+- **`channel … open failed: connect failed`** in the SSH session: the environment is not running
+  on the test host; run `up.sh`.
+- **The login link says the code is invalid or expired**: codes are single-use and last 1 hour;
+  run `seed.sh` again for new ones.
+- **The browser offers no passkey or WebAuthn fails**: make sure the address bar says
+  `http://localhost:1411` (not `127.0.0.1` or the host's name).
+- **`nix build` crashes with exit code 139** (the host has faulty RAM): `up.sh` retries once; if it
+  fails again, run it again.
+- **Pocket ID logs `Failed to download the FIDO metadata … 429`**: harmless; the FIDO metadata only
+  provides authenticator names and icons.
+- **Starting over**: `dev/testenv/reset.sh --yes && dev/testenv/up.sh && dev/testenv/seed.sh`.
+
+## Known limitations
+
+- The secrets reach the containers through `--env-file`, so `podman inspect` shows them to the
+  same (unprivileged) user. Acceptable for a throwaway test environment.
+- `seed.sh` recognises its client secret by the prefix Pocket ID stores (the full secret is never
+  returned). The smoke test verifies the full secret through the introspection endpoint.
+- The FIDO metadata for passkey attestation is downloaded from the FIDO Alliance by Pocket ID at
+  startup (its default); the test host therefore needs outbound HTTPS.
