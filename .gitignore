@@ -15,3 +15,5 @@ coverage/
 
 # Test environment state (generated secrets, client credentials)
 dev/testenv/.state/
+# Playwright results of dev/testenv/e2e.sh (traces of failed tests)
+dev/testenv/.e2e-results/

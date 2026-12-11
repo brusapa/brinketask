@@ -98,8 +98,7 @@ ICON_LIBRARY_URL=disabled
 LOG_LEVEL=info
 EOF
 
-  # The OIDC variables are not read by the app yet (P0-T3 adds the login); they are set now so
-  # that the login only needs code. The client itself is created by seed.sh.
+  # OIDC login settings; the client itself is created by seed.sh.
   cat >"$STATE_DIR/app.env" <<EOF
 DATABASE_URL=postgres://brinketask:$postgres_password@localhost:5432/brinketask
 BRINKETASK_PUBLIC_URL=$APP_URL
