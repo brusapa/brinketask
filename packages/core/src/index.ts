@@ -1,4 +1,109 @@
 export { version } from './version.js';
 export { metaSchema, type Meta } from './meta.js';
-export { meSchema, type Me } from './me.js';
-export { normalizeRegionTimeZone } from './time-zone.js';
+export { meResponseSchema, meSchema, type Me } from './me.js';
+export {
+  RecurrenceExhaustedError,
+  RecurrenceValidationError,
+  ReminderValidationError,
+  RRuleParseError,
+  type ReminderValidationErrorCode,
+} from './errors.js';
+export {
+  normalizeRegionTimeZone,
+  resolveEffectiveZone,
+  validateIanaTimeZone,
+} from './time-zone.js';
+export {
+  computePinnedDueAt,
+  isValidIsoPlainDateString,
+  isValidIsoPlainTimeString,
+  parseIsoPlainDate,
+  parseIsoPlainTime,
+  resolveWallClock,
+} from './temporal.js';
+export {
+  assertHasOccurrence,
+  buildEditorRRule,
+  DEFAULT_HORIZON_YEARS,
+  formatRRule,
+  ISO_TO_WEEKDAY,
+  iterateCivilDates,
+  MAX_HORIZON_YEARS,
+  MAX_RRULE_COUNT,
+  MAX_RRULE_INTERVAL,
+  MAX_RRULE_INTERVAL_BY_FREQ,
+  MAX_RRULE_UNTIL_YEAR,
+  parseRRule,
+  validateHorizonYears,
+  WEEKDAY_TO_ISO,
+  type AssertHasOccurrenceOptions,
+  type ByDayRule,
+  type EditorRRuleBounds,
+  type EditorRRulePreset,
+  type IsoWeekday,
+  type IterateCivilDatesOptions,
+  type ParsedRRule,
+  type ParseRRuleMode,
+  type ParseRRuleOptions,
+  type RRuleFreq,
+  type RRulePartKey,
+  type RRuleRScale,
+  type RRuleSkip,
+  type WeekdayCode,
+} from './rrule.js';
+export {
+  nextOccurrence,
+  validateRepeatFromRule,
+  type AllDayRecurringTask,
+  type CompletionContext,
+  type DateTimeRecurringTask,
+  type NextOccurrenceActive,
+  type NextOccurrenceEnded,
+  type NextOccurrenceOptions,
+  type NextOccurrenceResult,
+  type RecurringTask,
+  type RecurringTaskBase,
+  type RepeatFrom,
+} from './recurrence.js';
+export {
+  assertReminderCompatibleWithDateKind,
+  computeReminderFireAt,
+  DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  MAX_REMINDER_DAYS_BEFORE,
+  MAX_REMINDER_OFFSET_MINUTES,
+  MAX_REMINDERS_PER_TASK,
+  REMINDER_EXPIRY_MINUTES,
+  type OccurrenceForReminder,
+  type ReminderContext,
+  type ReminderDefinition,
+  type TaskDateKind,
+} from './reminders.js';
+export {
+  computeSnoozeFireAt,
+  computeSnoozeTomorrow,
+  isOverdue,
+  resolveTaskInstant,
+  taskCivilDateInProfileZone,
+  type SnoozeContext,
+  type SnoozeTarget,
+  type TaskDateSpec,
+} from './dates.js';
+export {
+  allDayReminderInputSchema,
+  dateKindSchema,
+  isoPlainDateSchema,
+  isoPlainTimeSchema,
+  meInputSchema,
+  offsetReminderInputSchema,
+  regionTimeZoneSchema,
+  reminderInputSchema,
+  remindersListInputSchema,
+  repeatFromSchema,
+  rruleStringSchema,
+  taskDateInputSchema,
+  taskRecurrenceInputSchema,
+  type MeInput,
+  type ReminderInput,
+  type TaskDateInput,
+  type TaskRecurrenceInput,
+} from './schemas.js';
