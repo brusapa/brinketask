@@ -1,6 +1,6 @@
 import { ReminderValidationError } from './errors.js';
-import { resolveWallClock } from './temporal.js';
-import { resolveEffectiveZone, validateIanaTimeZone } from './time-zone.js';
+import { resolveWallClockValidated } from './temporal.js';
+import { validateIanaTimeZone } from './time-zone.js';
 
 export const DEFAULT_ALLDAY_REMINDER_TIME_STR = '06:00';
 export const MAX_REMINDERS_PER_TASK = 5;
@@ -108,7 +108,8 @@ export function computeReminderFireAt(
         `offsetMinutes must be a non-negative integer, got ${reminder.offsetMinutes}`,
       );
     }
-    const effectiveZone = resolveEffectiveZone(occurrence.timeZone, canonicalUserZone);
+    const effectiveZone =
+      occurrence.timeZone !== null ? validateIanaTimeZone(occurrence.timeZone) : canonicalUserZone;
 
     // Timed reminders "N days before" build the day-shifted target directly from
     // civil parts (so a DST-gap shift on dueDate does not carry into the earlier day),
@@ -117,7 +118,7 @@ export function computeReminderFireAt(
     const days = Math.floor(reminder.offsetMinutes / MINUTES_PER_DAY);
     const rest = reminder.offsetMinutes % MINUTES_PER_DAY;
     const targetDate = days > 0 ? occurrence.dueDate.subtract({ days }) : occurrence.dueDate;
-    const targetZdt = resolveWallClock(targetDate, occurrence.dueTime, effectiveZone);
+    const targetZdt = resolveWallClockValidated(targetDate, occurrence.dueTime, effectiveZone);
     return rest > 0 ? targetZdt.toInstant().subtract({ minutes: rest }) : targetZdt.toInstant();
   }
 
@@ -133,7 +134,7 @@ export function computeReminderFireAt(
       reminder.atTime ??
       context.defaultAllDayReminderTime ??
       Temporal.PlainTime.from(DEFAULT_ALLDAY_REMINDER_TIME_STR);
-    return resolveWallClock(reminderDate, reminderTime, canonicalUserZone).toInstant();
+    return resolveWallClockValidated(reminderDate, reminderTime, canonicalUserZone).toInstant();
   }
 
   throw new ReminderValidationError(

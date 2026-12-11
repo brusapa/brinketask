@@ -4,6 +4,7 @@ import {
   assertHasOccurrence,
   buildEditorRRule,
   computeReminderFireAt,
+  iterateCivilDates,
   nextOccurrence,
   parseRRule,
   RecurrenceExhaustedError,
@@ -1670,5 +1671,151 @@ describe('temporal-polyfill parity & no top-level Temporal dependency', () => {
         { userTimeZone: 'Europe/Madrid' },
       ),
     ).toThrow(ReminderValidationError);
+  });
+});
+
+describe('overdue fast-skip correctness and performance guards', () => {
+  it('preserves exact COUNT, UNTIL, and skippedOverdueCount across DAILY, WEEKLY, MONTHLY, DST, and pinned zones', () => {
+    // 1. DAILY with COUNT exhausted inside the fast-skip window
+    const dailyCountEnded = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('2020-01-01'),
+        dueTime: pt('09:00'),
+        timeZone: null,
+        rrule: 'FREQ=DAILY;COUNT=10',
+        repeatFrom: 'due',
+        seriesStart: pd('2020-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T12:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(dailyCountEnded).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 10,
+      skippedOverdueCount: 9,
+    });
+
+    // 2. DAILY with UNTIL inside the fast-skip window
+    const dailyUntilEnded = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('2020-01-01'),
+        dueTime: pt('09:00'),
+        timeZone: null,
+        rrule: 'FREQ=DAILY;INTERVAL=3;UNTIL=20200110',
+        repeatFrom: 'due',
+        seriesStart: pd('2020-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T12:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    // Series: Jan 1 (completed), Jan 4, Jan 7, Jan 10 (3 skipped)
+    expect(dailyUntilEnded).toEqual({
+      status: 'ended',
+      reason: 'until',
+      occurrenceCount: 4,
+      skippedOverdueCount: 3,
+    });
+
+    // 3. WEEKLY with INTERVAL=2, multi-day BYDAY, WKST=SU across a multi-year gap (pinned America/New_York)
+    // Verified against explicit civil iteration; 2026-03-09 is the first active Monday after US spring-forward (2026-03-08),
+    // so 09:00 America/New_York = 13:00Z -> exact equality skips 2026-03-09 and lands on Wed 2026-03-11.
+    const weeklyResult = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('2024-01-03'), // Wed
+        dueTime: pt('09:00'),
+        timeZone: 'America/New_York', // pinned zone
+        rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;WKST=SU;COUNT=500',
+        repeatFrom: 'due',
+        seriesStart: pd('2024-01-01'), // Mon
+        occurrenceCount: 1,
+      },
+      {
+        completedAt: inst('2026-03-09T13:00:00Z'), // 09:00 EDT on Mon 2026-03-09 (exact equality -> skipped)
+        userTimeZone: 'Europe/Madrid',
+      },
+    ) as NextOccurrenceActive;
+    expect(weeklyResult.status).toBe('next');
+    expect(weeklyResult.dueDate.toString()).toBe('2026-03-11');
+    const weeklyRule = parseRRule('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;WKST=SU;COUNT=500');
+    let expectedSkipped = 0;
+    for (const d of iterateCivilDates(weeklyRule, pd('2024-01-01'), { after: pd('2024-01-03') })) {
+      if (Temporal.PlainDate.compare(d, pd('2026-03-11')) >= 0) break;
+      expectedSkipped += 1;
+    }
+    expect(weeklyResult.skippedOverdueCount).toBe(expectedSkipped);
+    expect(weeklyResult.occurrenceCount).toBe(1 + 1 + expectedSkipped);
+
+    // 4. Long-overdue DAILY landing right on Europe/Madrid spring-forward gap (2026-03-29 02:30 -> 03:30+02:00 = 01:30Z)
+    const dstLanding = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('2020-03-29'),
+        dueTime: pt('02:30'),
+        timeZone: null,
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        seriesStart: pd('2020-03-29'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-03-29T01:29:59Z'), userTimeZone: 'Europe/Madrid' },
+    ) as NextOccurrenceActive;
+    expect(dstLanding.status).toBe('next');
+    expect(dstLanding.dueDate.toString()).toBe('2026-03-29');
+    expect(dstLanding.resolvedZdt?.toString()).toBe('2026-03-29T03:30:00+02:00[Europe/Madrid]');
+    expect(dstLanding.skippedOverdueCount).toBe(
+      pd('2020-03-29').until(pd('2026-03-28'), { largestUnit: 'day' }).days,
+    );
+  });
+
+  it('completes a daily 09:00 Europe/Madrid task overdue for 10 years in < 150 ms', () => {
+    const start = performance.now();
+    const res = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('2016-01-01'),
+        dueTime: pt('09:00'),
+        timeZone: null,
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        seriesStart: pd('2016-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-12-11T12:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    ) as NextOccurrenceActive;
+    const elapsedMs = performance.now() - start;
+
+    expect(res.status).toBe('next');
+    expect(res.dueDate.toString()).toBe('2026-12-12');
+    expect(res.skippedOverdueCount).toBe(3997);
+    expect(res.occurrenceCount).toBe(3998);
+    expect(elapsedMs).toBeLessThan(150);
+  });
+
+  it('completes a daily 09:00 Europe/Madrid task overdue for 100 years in < 1000 ms', () => {
+    const start = performance.now();
+    const res = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('1926-01-01'),
+        dueTime: pt('09:00'),
+        timeZone: null,
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        seriesStart: pd('1926-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T12:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    ) as NextOccurrenceActive;
+    const elapsedMs = performance.now() - start;
+
+    expect(res.status).toBe('next');
+    expect(res.dueDate.toString()).toBe('2026-01-02');
+    expect(res.skippedOverdueCount).toBe(36525);
+    expect(res.occurrenceCount).toBe(36526);
+    expect(elapsedMs).toBeLessThan(1000);
   });
 });

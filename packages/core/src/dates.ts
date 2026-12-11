@@ -4,8 +4,8 @@ import {
   MAX_REMINDER_OFFSET_MINUTES,
   type OccurrenceForReminder,
 } from './reminders.js';
-import { resolveWallClock } from './temporal.js';
-import { resolveEffectiveZone, validateIanaTimeZone } from './time-zone.js';
+import { resolveWallClockValidated } from './temporal.js';
+import { validateIanaTimeZone } from './time-zone.js';
 
 export type TaskDateSpec = OccurrenceForReminder;
 
@@ -29,8 +29,9 @@ export function resolveTaskInstant(
   if (task.dateKind !== 'datetime') {
     return null;
   }
-  const effectiveZone = resolveEffectiveZone(task.timeZone, canonicalProfileZone);
-  return resolveWallClock(task.dueDate, task.dueTime, effectiveZone).toInstant();
+  const effectiveZone =
+    task.timeZone !== null ? validateIanaTimeZone(task.timeZone) : canonicalProfileZone;
+  return resolveWallClockValidated(task.dueDate, task.dueTime, effectiveZone).toInstant();
 }
 
 /**
@@ -53,9 +54,10 @@ export function taskCivilDateInProfileZone(
     return task.dueDate;
   }
   if (task.timeZone === null) {
-    return resolveWallClock(task.dueDate, task.dueTime, canonicalProfileZone).toPlainDate();
+    return resolveWallClockValidated(task.dueDate, task.dueTime, canonicalProfileZone).toPlainDate();
   }
-  return resolveWallClock(task.dueDate, task.dueTime, task.timeZone)
+  const canonicalTaskZone = validateIanaTimeZone(task.timeZone);
+  return resolveWallClockValidated(task.dueDate, task.dueTime, canonicalTaskZone)
     .withTimeZone(canonicalProfileZone)
     .toPlainDate();
 }
@@ -75,8 +77,13 @@ export function isOverdue(task: TaskDateSpec, now: Temporal.Instant, profileZone
     const today = now.toZonedDateTimeISO(canonicalProfileZone).toPlainDate();
     return Temporal.PlainDate.compare(task.dueDate, today) < 0;
   }
-  const effectiveZone = resolveEffectiveZone(task.timeZone, canonicalProfileZone);
-  const dueInstant = resolveWallClock(task.dueDate, task.dueTime, effectiveZone).toInstant();
+  const effectiveZone =
+    task.timeZone !== null ? validateIanaTimeZone(task.timeZone) : canonicalProfileZone;
+  const dueInstant = resolveWallClockValidated(
+    task.dueDate,
+    task.dueTime,
+    effectiveZone,
+  ).toInstant();
   return Temporal.Instant.compare(dueInstant, now) < 0;
 }
 
@@ -105,11 +112,12 @@ export function computeSnoozeTomorrow(
     const reminderTime =
       context.defaultAllDayReminderTime ??
       Temporal.PlainTime.from(DEFAULT_ALLDAY_REMINDER_TIME_STR);
-    return resolveWallClock(tomorrow, reminderTime, canonicalUserZone).toInstant();
+    return resolveWallClockValidated(tomorrow, reminderTime, canonicalUserZone).toInstant();
   }
-  const effectiveZone = resolveEffectiveZone(task.timeZone, canonicalUserZone);
+  const effectiveZone =
+    task.timeZone !== null ? validateIanaTimeZone(task.timeZone) : canonicalUserZone;
   const tomorrow = now.toZonedDateTimeISO(effectiveZone).toPlainDate().add({ days: 1 });
-  return resolveWallClock(tomorrow, task.dueTime, effectiveZone).toInstant();
+  return resolveWallClockValidated(tomorrow, task.dueTime, effectiveZone).toInstant();
 }
 
 /**

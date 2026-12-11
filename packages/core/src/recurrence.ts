@@ -4,10 +4,12 @@ import {
   iterateCivilDates,
   parseRRule,
   validateHorizonYears,
+  WEEKDAY_TO_ISO,
+  type IsoWeekday,
   type ParsedRRule,
   type RRulePartKey,
 } from './rrule.js';
-import { resolveWallClock } from './temporal.js';
+import { resolveWallClockValidated } from './temporal.js';
 import { validateIanaTimeZone } from './time-zone.js';
 
 export type RepeatFrom = 'due' | 'completion';
@@ -131,6 +133,140 @@ function addPlainInterval(date: Temporal.PlainDate, rule: ParsedRRule): Temporal
   }
 }
 
+function minPlainDate(a: Temporal.PlainDate, b: Temporal.PlainDate): Temporal.PlainDate {
+  return Temporal.PlainDate.compare(a, b) <= 0 ? a : b;
+}
+
+interface FastSkipResult {
+  readonly skipped: number;
+  readonly newAfter: Temporal.PlainDate;
+}
+
+/**
+ * Counts occurrences matching `rule` (anchored at `anchor`) that lie strictly after `afterDate`,
+ * on or after `anchor`, strictly before `skipBeforeExclusive`, and within `until` and `horizonEnd`,
+ * using O(1) civil arithmetic for DAILY and WEEKLY rules.
+ */
+function fastSkipCivilDatesBefore(
+  rule: ParsedRRule,
+  anchor: Temporal.PlainDate,
+  afterDate: Temporal.PlainDate,
+  skipBeforeExclusive: Temporal.PlainDate,
+  until: Temporal.PlainDate | undefined,
+  horizonEnd: Temporal.PlainDate,
+): FastSkipResult {
+  if (rule.freq !== 'DAILY' && rule.freq !== 'WEEKLY') {
+    return { skipped: 0, newAfter: afterDate };
+  }
+
+  let maxSkipDate = minPlainDate(skipBeforeExclusive.subtract({ days: 1 }), horizonEnd);
+  if (until !== undefined) {
+    maxSkipDate = minPlainDate(maxSkipDate, until);
+  }
+
+  if (
+    Temporal.PlainDate.compare(maxSkipDate, anchor) < 0 ||
+    Temporal.PlainDate.compare(maxSkipDate, afterDate) <= 0
+  ) {
+    return { skipped: 0, newAfter: afterDate };
+  }
+
+  const interval = rule.interval;
+
+  if (rule.freq === 'DAILY') {
+    const firstPeriod =
+      Temporal.PlainDate.compare(afterDate, anchor) < 0
+        ? 0
+        : Math.floor(anchor.until(afterDate, { largestUnit: 'day' }).days / interval) + 1;
+    const maxDays = anchor.until(maxSkipDate, { largestUnit: 'day' }).days;
+    const lastPeriod = Math.floor(maxDays / interval);
+
+    if (lastPeriod < firstPeriod) {
+      return { skipped: 0, newAfter: afterDate };
+    }
+    return {
+      skipped: lastPeriod - firstPeriod + 1,
+      newAfter: anchor.add({ days: lastPeriod * interval }),
+    };
+  }
+
+  // WEEKLY:
+  const wkstIso = WEEKDAY_TO_ISO[rule.wkst];
+  const anchorOffsetFromWkst = (anchor.dayOfWeek - wkstIso + 7) % 7;
+  const baseWeekStart = anchor.subtract({ days: anchorOffsetFromWkst });
+
+  const targetIsos: IsoWeekday[] =
+    rule.byDay && rule.byDay.length > 0
+      ? rule.byDay.map((d) => WEEKDAY_TO_ISO[d.weekday])
+      : [anchor.dayOfWeek as IsoWeekday];
+  const sortedDayOffsets = [...new Set(targetIsos.map((iso) => (iso - wkstIso + 7) % 7))].sort(
+    (a, b) => a - b,
+  );
+
+  const afterOffset = baseWeekStart.until(afterDate, { largestUnit: 'day' }).days;
+  const minDayOffset = Math.max(anchorOffsetFromWkst, afterOffset + 1);
+  const maxDayOffset = baseWeekStart.until(maxSkipDate, { largestUnit: 'day' }).days;
+
+  if (maxDayOffset < minDayOffset) {
+    return { skipped: 0, newAfter: afterDate };
+  }
+
+  const periodDays = interval * 7;
+  const firstPeriod = Math.floor(minDayOffset / periodDays);
+  const lastPeriod = Math.floor(maxDayOffset / periodDays);
+
+  let skipped = 0;
+  let lastSkippedOffset = -1;
+
+  if (firstPeriod === lastPeriod) {
+    const base = firstPeriod * periodDays;
+    for (const offset of sortedDayOffsets) {
+      const total = base + offset;
+      if (total >= minDayOffset && total <= maxDayOffset) {
+        skipped += 1;
+        lastSkippedOffset = total;
+      }
+    }
+  } else {
+    const firstBase = firstPeriod * periodDays;
+    for (const offset of sortedDayOffsets) {
+      const total = firstBase + offset;
+      if (total >= minDayOffset) {
+        skipped += 1;
+        lastSkippedOffset = total;
+      }
+    }
+
+    const fullMiddlePeriods = lastPeriod - firstPeriod - 1;
+    if (fullMiddlePeriods > 0) {
+      skipped += fullMiddlePeriods * sortedDayOffsets.length;
+      const lastMiddleBase = (lastPeriod - 1) * periodDays;
+      const lastOffset = sortedDayOffsets[sortedDayOffsets.length - 1];
+      if (lastOffset !== undefined) {
+        lastSkippedOffset = lastMiddleBase + lastOffset;
+      }
+    }
+
+    const lastBase = lastPeriod * periodDays;
+    for (const offset of sortedDayOffsets) {
+      const total = lastBase + offset;
+      if (total <= maxDayOffset) {
+        skipped += 1;
+        lastSkippedOffset = total;
+      }
+    }
+  }
+
+  if (skipped === 0 || lastSkippedOffset < 0) {
+    return { skipped: 0, newAfter: afterDate };
+  }
+
+  return {
+    skipped,
+    newAfter: baseWeekStart.add({ days: lastSkippedOffset }),
+  };
+}
+
 /**
  * Computes the next occurrence for a recurring task upon completion (or skip),
  * following BrinkeTask SPEC-MVP §5.3–5.4 and DECISIONS.md ("Recurrence engine").
@@ -193,7 +329,7 @@ export function nextOccurrence(
       };
     }
 
-    const resolvedZdt = resolveWallClock(nextDate, task.dueTime, effectiveZone);
+    const resolvedZdt = resolveWallClockValidated(nextDate, task.dueTime, effectiveZone);
     return {
       status: 'next',
       dateKind: 'datetime',
@@ -243,11 +379,46 @@ export function nextOccurrence(
 
   // repeat_from = 'due': advance from the scheduled rule anchored at seriesStart,
   // skipping any overdue/non-future occurrences (each skipped position consumes COUNT).
+  // For timed tasks, civil dates strictly before (cutoffDate - 1 day) in effectiveZone
+  // are guaranteed strictly before completedAt (even across DST or 24 h dateline jumps),
+  // so instant resolution is reserved for dates near the cutoff.
   const userToday = completion.completedAt.toZonedDateTimeISO(canonicalUserZone).toPlainDate();
+  const safeCivilCutoff =
+    task.dateKind === 'datetime'
+      ? completion.completedAt
+          .toZonedDateTimeISO(effectiveZone)
+          .toPlainDate()
+          .subtract({ days: 1 })
+      : userToday.add({ days: 1 });
+  const horizonEnd = task.seriesStart.add({ years: horizonYears });
+
+  const fastSkip = fastSkipCivilDatesBefore(
+    rule,
+    task.seriesStart,
+    task.dueDate,
+    safeCivilCutoff,
+    rule.until,
+    horizonEnd,
+  );
+  if (fastSkip.skipped > 0) {
+    if (rule.count !== undefined && consumed + fastSkip.skipped >= rule.count) {
+      const remaining = rule.count - consumed;
+      consumed += remaining;
+      skippedOverdueCount += remaining;
+      return {
+        status: 'ended',
+        reason: 'count',
+        occurrenceCount: consumed,
+        skippedOverdueCount,
+      };
+    }
+    consumed += fastSkip.skipped;
+    skippedOverdueCount += fastSkip.skipped;
+  }
 
   try {
     for (const candidateDate of iterateCivilDates(rule, task.seriesStart, {
-      after: task.dueDate,
+      after: fastSkip.newAfter,
       ...(rule.until !== undefined ? { until: rule.until } : {}),
       horizonYears,
     })) {
@@ -272,8 +443,9 @@ export function nextOccurrence(
       const isStrictlyFuture =
         task.dateKind === 'allday'
           ? Temporal.PlainDate.compare(candidateDate, userToday) > 0
-          : Temporal.Instant.compare(
-              resolveWallClock(candidateDate, task.dueTime, effectiveZone).toInstant(),
+          : Temporal.PlainDate.compare(candidateDate, safeCivilCutoff) >= 0 &&
+            Temporal.Instant.compare(
+              resolveWallClockValidated(candidateDate, task.dueTime, effectiveZone).toInstant(),
               completion.completedAt,
             ) > 0;
 

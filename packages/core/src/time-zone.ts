@@ -59,6 +59,13 @@ function supportedPrimaryTimeZones(): ReadonlySet<string> {
 }
 
 /**
+ * Memoization cache from trimmed lowercase input to canonical IANA primary id.
+ * Only valid Temporal-verified regional zones are cached (~600 valid names in tzdb),
+ * so the cache stays small and bounded even under untrusted API inputs.
+ */
+const NORMALIZED_ZONE_CACHE = new Map<string, string>();
+
+/**
  * Validates and normalizes an IANA time zone that follows a region's civil time (for example
  * `Europe/Madrid`) or `UTC`.
  *
@@ -75,8 +82,16 @@ export function normalizeRegionTimeZone(value: string): string | null {
   if (id === '' || !IANA_TIME_ZONE_PATTERN.test(id) || FIXED_OFFSET_PATTERN.test(id)) {
     return null;
   }
-  if (UTC_ALIASES.has(id.toLowerCase())) {
+  const lower = id.toLowerCase();
+  if (UTC_ALIASES.has(lower)) {
     return 'UTC';
+  }
+  const hasTemporal = typeof globalThis.Temporal !== 'undefined';
+  if (hasTemporal) {
+    const cached = NORMALIZED_ZONE_CACHE.get(lower);
+    if (cached !== undefined) {
+      return cached;
+    }
   }
   let resolved: string;
   try {
@@ -93,6 +108,9 @@ export function normalizeRegionTimeZone(value: string): string | null {
     return null;
   }
   if (UTC_ALIASES.has(resolved.toLowerCase())) {
+    if (hasTemporal) {
+      NORMALIZED_ZONE_CACHE.set(lower, 'UTC');
+    }
     return 'UTC';
   }
   if (!supportedPrimaryTimeZones().has(resolved)) {
@@ -101,12 +119,13 @@ export function normalizeRegionTimeZone(value: string): string | null {
   const canonical = CLDR_LEGACY_TO_IANA_PRIMARY[resolved] ?? resolved;
   // Lazy Temporal resolution check (never at module top level) so no accepted zone
   // can throw RangeError later when scheduling instants.
-  if (typeof globalThis.Temporal !== 'undefined') {
+  if (hasTemporal) {
     try {
       globalThis.Temporal.Instant.fromEpochNanoseconds(0n).toZonedDateTimeISO(canonical);
     } catch {
       return null;
     }
+    NORMALIZED_ZONE_CACHE.set(lower, canonical);
   }
   return canonical;
 }

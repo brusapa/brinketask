@@ -80,16 +80,14 @@ export function parseIsoPlainTime(value: string): Temporal.PlainTime {
 }
 
 /**
- * Resolves a civil date + wall-clock time in an IANA time zone using SPEC-MVP §5.3 DST rules:
- * - Nonexistent local time (spring-forward gap): shifted forward (`disambiguation: 'compatible'`).
- * - Ambiguous local time (fall-back overlap): first instant (`disambiguation: 'compatible'`).
+ * Internal wall-clock resolver for callers that have already validated `canonicalZone`
+ * through {@link validateIanaTimeZone}. Not re-exported from the package root.
  */
-export function resolveWallClock(
+export function resolveWallClockValidated(
   date: Temporal.PlainDate,
   time: Temporal.PlainTime,
-  timeZone: string,
+  canonicalZone: string,
 ): Temporal.ZonedDateTime {
-  const canonicalZone = validateIanaTimeZone(timeZone);
   return Temporal.ZonedDateTime.from(
     {
       year: date.year,
@@ -105,6 +103,20 @@ export function resolveWallClock(
     },
     { disambiguation: 'compatible' },
   );
+}
+
+/**
+ * Resolves a civil date + wall-clock time in an IANA time zone using SPEC-MVP §5.3 DST rules:
+ * - Nonexistent local time (spring-forward gap): shifted forward (`disambiguation: 'compatible'`).
+ * - Ambiguous local time (fall-back overlap): first instant (`disambiguation: 'compatible'`).
+ */
+export function resolveWallClock(
+  date: Temporal.PlainDate,
+  time: Temporal.PlainTime,
+  timeZone: string,
+): Temporal.ZonedDateTime {
+  const canonicalZone = validateIanaTimeZone(timeZone);
+  return resolveWallClockValidated(date, time, canonicalZone);
 }
 
 /**
