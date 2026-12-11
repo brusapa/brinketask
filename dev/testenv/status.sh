@@ -11,7 +11,7 @@ require_commands curl
 
 failures=0
 
-if podman pod exists "$POD"; then
+if podman_exists pod "$POD"; then
   podman pod ps --filter "name=^${POD}\$" --format 'Pod {{.Name}}: {{.Status}}'
   podman ps --all --filter "pod=$POD" --format '  {{.Names}}: {{.Status}} ({{.Image}})'
 else

@@ -70,6 +70,21 @@ require_rootless_podman() {
     die "Podman is not running rootless; run the scripts as an unprivileged user"
 }
 
+# podman_exists KIND NAME (KIND: pod, container, volume or image)
+# Succeeds if the object exists and fails if it does not. `podman KIND exists` exits 1 only when
+# the object is absent; any other status is a Podman error, and treating it as "absent" could make
+# a caller create or generate something that replaces existing state, so the script stops instead.
+# Call it directly (e.g. in an `if`), not in a command substitution, so that it can exit.
+podman_exists() {
+  local kind=$1 name=$2 status=0
+  podman "$kind" exists "$name" || status=$?
+  case $status in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) die "could not check whether $kind $name exists: 'podman $kind exists' exited with status $status" ;;
+  esac
+}
+
 # Reads a file from the state directory, failing if it does not exist.
 read_state() {
   local file="$STATE_DIR/$1"

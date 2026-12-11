@@ -48,11 +48,12 @@ declare -A VOLUME_SECRETS=(
 )
 
 # Refuses to continue, before anything is generated or rewritten, when an existing volume's
-# secret is missing or empty.
+# secret is missing or empty. A failed volume lookup (a Podman error, not "absent") also stops
+# the script here, in podman_exists: it must not be mistaken for a fresh start.
 check_volume_secrets() {
   local volume name missing=()
   for volume in "${VOLUMES[@]}"; do
-    podman volume exists "$volume" || continue
+    podman_exists volume "$volume" || continue
     for name in ${VOLUME_SECRETS[$volume]}; do
       [[ -s $STATE_DIR/$name ]] || missing+=("dev/testenv/.state/$name (needed by volume $volume)")
     done
@@ -128,7 +129,7 @@ nix_build_image() {
 
 ensure_app_image() {
   if $skip_build; then
-    podman image exists "$APP_IMAGE" ||
+    podman_exists image "$APP_IMAGE" ||
       die "--skip-build given but $APP_IMAGE is not loaded; run up.sh without --skip-build"
     log "reusing the loaded $APP_IMAGE image"
     return
@@ -141,7 +142,7 @@ ensure_app_image() {
   # image now tagged $APP_IMAGE is still the one it produced (another checkout may have loaded a
   # different build under the same tag). The cache file holds the archive path and the image id.
   local cache="$STATE_DIR/app-image" current_id=""
-  if podman image exists "$APP_IMAGE"; then
+  if podman_exists image "$APP_IMAGE"; then
     current_id=$(podman image inspect --format '{{.Id}}' "$APP_IMAGE")
   fi
   if [[ -n $current_id && -s $cache && $(<"$cache") == "$archive"$'\n'"$current_id" ]]; then
@@ -157,7 +158,7 @@ ensure_app_image() {
 
 ensure_image() {
   local image=$1
-  if ! podman image exists "$image"; then
+  if ! podman_exists image "$image"; then
     log "pulling $image"
     podman pull --quiet "$image" >/dev/null
   fi
@@ -176,7 +177,7 @@ ensure_pod() {
   )
   local hash
   hash=$(config_hash "${args[@]}")
-  if podman pod exists "$POD"; then
+  if podman_exists pod "$POD"; then
     if [[ $(podman pod inspect --format "{{index .Labels \"$HASH_LABEL\"}}" "$POD") == "$hash" ]]; then
       return
     fi
@@ -189,7 +190,7 @@ ensure_pod() {
 
 ensure_volume() {
   local volume=$1
-  if ! podman volume exists "$volume"; then
+  if ! podman_exists volume "$volume"; then
     log "creating volume $volume"
     podman volume create --label "$LABEL" "$volume" >/dev/null
   fi
@@ -204,7 +205,7 @@ ensure_container() {
   local image_id hash
   image_id=$(podman image inspect --format '{{.Id}}' "$image")
   hash=$(config_hash "$image" "$image_id" "$(<"$env_file")" "$@")
-  if podman container exists "$name"; then
+  if podman_exists container "$name"; then
     if [[ $(podman container inspect --format "{{index .Config.Labels \"$HASH_LABEL\"}}" "$name") == "$hash" ]]; then
       return
     fi

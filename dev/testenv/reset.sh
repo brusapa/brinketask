@@ -24,7 +24,7 @@ require_rootless_podman
 "$TESTENV_DIR/down.sh"
 
 for volume in "${VOLUMES[@]}"; do
-  if podman volume exists "$volume"; then
+  if podman_exists volume "$volume"; then
     log "removing volume $volume"
     podman volume rm --force "$volume" >/dev/null
   fi

@@ -8,7 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 require_rootless_podman
 
-if podman pod exists "$POD"; then
+if podman_exists pod "$POD"; then
   log "stopping and removing pod $POD (volumes are kept)"
   podman pod rm --force --time 20 "$POD" >/dev/null
 else
