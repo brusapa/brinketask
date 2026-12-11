@@ -31,7 +31,7 @@ Imperative rules distilled from recurring findings and every `BLOCKING`/`IMPORTA
 
 ## 4. Authorization and authentication
 
-- **Scope every query by active `list_members` membership and return `404` for foreign resources:** applies to reads, writes, metadata pre-lookups (e.g., `parentId`), hydration, and create ID collisions (`lists.deleted_at IS NULL`; never leak existence via `403` or `409`) (`apps/server/src/tasks/service.ts`).
+- **Scope list-owned queries by active `list_members` membership and push subscriptions by authenticated user:** for list-owned resources (reads, writes, `parentId` pre-lookups, hydration, and create ID collisions), require active `list_members` (`lists.deleted_at IS NULL`) and return `404` for foreign IDs (never `403`/`409`); scope push subscription reads and revocations to the authenticated user (`user_id`), even when two users share a list (`apps/server/src/tasks/service.ts`, `apps/server/src/push/subscriptions.ts`).
 - **Validate OIDC `state` before side effects:** consume the browser-bound `state` first; never clear the transient `__Host-` login cookie or trust an IdP `error=` query param before state validation succeeds (`apps/server/src/auth/routes.ts`).
 - **Mount session resolution on `/api/*` only:** `/auth/*` routes read cookies directly so a denied callback cannot bump timestamps on an existing session (`apps/server/src/app.ts`).
 - **Re-validate `redirect_to` after URL normalization:** check `!url.pathname.startsWith('//')`, reject `\` and `/auth/*`, and verify `new URL(normalized, BASE)` is idempotent so dot segments (`/.//evil.example`, `/%2e%2e//evil.example`) cannot open-redirect (`apps/server/src/auth/redirect.ts`).
@@ -97,7 +97,7 @@ Imperative rules distilled from recurring findings and every `BLOCKING`/`IMPORTA
 
 - [ ] Lock order holds (`users` → parent task → task → `reminder_jobs` → tokens → deliveries); no `FOR SHARE` → `FOR UPDATE` upgrade; async lease/delivery updates fenced on status + attempt.
 - [ ] Multi-query reads and create retries run in one `REPEATABLE READ READ ONLY` snapshot; create fingerprints depend only on normalized request fields; client IDs are lowercased UUIDv7 and never `500` on collision.
-- [ ] Every resource query (including pre-lookups and hydration) is scoped by active `list_members` and returns `404` for foreign IDs; no OIDC bypass or pre-validation state/cookie side effects.
+- [ ] List-owned queries (including pre-lookups and hydration) are scoped by active `list_members`, push subscription reads/revocations by the authenticated user, and foreign IDs return `404`; no OIDC bypass or pre-validation state/cookie side effects.
 - [ ] Input schemas use `z.strictObject` + stable error codes; no `Date` calendar math; zones go through `normalizeRegionTimeZone`; DST/rollback/1 h cutoff cases covered with fixed clocks.
 - [ ] No raw DB errors, secrets, cookie values, or tokens in logs, HTTP responses, `argv`, or test failure messages; outbound URLs/endpoints enforce SSRF + DNS-included timeouts.
 - [ ] Nix secret options use `types.externalPath` + `LoadCredential` + `module-eval`/`nixos` tests; shell scripts pass `shellcheck` and distinguish exit `1` from command errors.
