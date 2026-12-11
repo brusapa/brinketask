@@ -568,9 +568,16 @@ export class ReminderScheduler {
     const doneInstant = this.now();
     const doneTs = instantToDbTimestamp(doneInstant);
 
-    await this.db.transaction(async (tx) => {
+    const claimFence = and(
+      eq(notificationDeliveries.id, prepared.deliveryId),
+      eq(notificationDeliveries.status, 'sending'),
+      eq(notificationDeliveries.attempts, prepared.attempts),
+    );
+
+    const applied = await this.db.transaction(async (tx): Promise<boolean> => {
+      let updated: { id: string }[];
       if (result.outcome === 'accepted') {
-        await tx
+        updated = await tx
           .update(notificationDeliveries)
           .set({
             status: 'accepted',
@@ -580,9 +587,10 @@ export class ReminderScheduler {
             claimExpiresAt: null,
             nextRetryAt: null,
           })
-          .where(eq(notificationDeliveries.id, prepared.deliveryId));
+          .where(claimFence)
+          .returning({ id: notificationDeliveries.id });
       } else if (result.outcome === 'gone') {
-        await tx
+        updated = await tx
           .update(notificationDeliveries)
           .set({
             status: 'gone',
@@ -591,7 +599,8 @@ export class ReminderScheduler {
             claimExpiresAt: null,
             nextRetryAt: null,
           })
-          .where(eq(notificationDeliveries.id, prepared.deliveryId));
+          .where(claimFence)
+          .returning({ id: notificationDeliveries.id });
       } else if (result.outcome === 'retryable' && prepared.attempts < MAX_DELIVERY_ATTEMPTS) {
         const backoffSecs = computeRetryBackoffSeconds(prepared.attempts, result.retryAfterSeconds);
         const nextRetryInstant = doneInstant.add({ seconds: backoffSecs });
@@ -599,7 +608,7 @@ export class ReminderScheduler {
         const extendedJobLeaseIso = nextRetryInstant
           .add({ seconds: JOB_CLAIM_TTL_SECONDS })
           .toString();
-        await tx
+        updated = await tx
           .update(notificationDeliveries)
           .set({
             status: 'pending',
@@ -608,15 +617,18 @@ export class ReminderScheduler {
             error: result.error ?? 'retryable',
             claimExpiresAt: null,
           })
-          .where(eq(notificationDeliveries.id, prepared.deliveryId));
-        await tx
-          .update(reminderJobs)
-          .set({
-            claimExpiresAt: sql`GREATEST(COALESCE(${reminderJobs.claimExpiresAt}, ${extendedJobLeaseIso}::timestamptz), ${extendedJobLeaseIso}::timestamptz)`,
-          })
-          .where(and(eq(reminderJobs.id, prepared.jobId), eq(reminderJobs.status, 'dispatching')));
+          .where(claimFence)
+          .returning({ id: notificationDeliveries.id });
+        if (updated.length > 0) {
+          await tx
+            .update(reminderJobs)
+            .set({
+              claimExpiresAt: sql`GREATEST(COALESCE(${reminderJobs.claimExpiresAt}, ${extendedJobLeaseIso}::timestamptz), ${extendedJobLeaseIso}::timestamptz)`,
+            })
+            .where(and(eq(reminderJobs.id, prepared.jobId), eq(reminderJobs.status, 'dispatching')));
+        }
       } else {
-        await tx
+        updated = await tx
           .update(notificationDeliveries)
           .set({
             status: 'failed',
@@ -625,12 +637,33 @@ export class ReminderScheduler {
             claimExpiresAt: null,
             nextRetryAt: null,
           })
-          .where(eq(notificationDeliveries.id, prepared.deliveryId));
+          .where(claimFence)
+          .returning({ id: notificationDeliveries.id });
+      }
+
+      if (updated.length === 0) {
+        return false;
       }
 
       await applySubscriptionSendOutcome(tx, prepared.subscription.id, result, doneInstant);
       await finalizeJobIfAllDeliveriesTerminal(tx, prepared.jobId);
+      return true;
     });
+
+    if (!applied) {
+      this.logger.info(
+        {
+          jobId: prepared.jobId,
+          deliveryId: prepared.deliveryId,
+          subscriptionId: prepared.subscription.id,
+          outcome: result.outcome,
+          statusCode: result.statusCode,
+          attempts: prepared.attempts,
+        },
+        'discarded stale notification delivery outcome after lease loss',
+      );
+      return true;
+    }
 
     this.logger.info(
       {

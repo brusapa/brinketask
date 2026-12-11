@@ -1283,4 +1283,112 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     `;
     expect(remaining.map((r) => r.token_hash)).toEqual(['tok-used-recent', 'tok-valid-unused']);
   });
+
+  it('fences delivery outcome updates: stale worker returning retryable after lease reclaim does not overwrite accepted delivery', async () => {
+    const dev = await subscribeDevice(alice, 'fence-dev');
+
+    const createRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Fencing test task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await createRes.json()) as TaskDto;
+
+    let releaseWorkerA!: () => void;
+    const workerAGate = new Promise<void>((resolve) => {
+      releaseWorkerA = resolve;
+    });
+    let workerAEntered!: () => void;
+    const workerAStarted = new Promise<void>((resolve) => {
+      workerAEntered = resolve;
+    });
+
+    let providerSendCount = 0;
+
+    const providerA: PushProvider = {
+      platform: 'webpush',
+      send: async () => {
+        providerSendCount += 1;
+        workerAEntered();
+        await workerAGate;
+        return { outcome: 'retryable', statusCode: 503, error: 'http_503' };
+      },
+    };
+    const providerB: PushProvider = {
+      platform: 'webpush',
+      send: (subscription, payload, options) => {
+        providerSendCount += 1;
+        return webPushProvider.send(subscription, payload, options);
+      },
+    };
+
+    const workerA = new ReminderScheduler({
+      db,
+      logger: testLogger,
+      providers: new Map<PushPlatform, PushProvider>([['webpush', providerA]]),
+      enabled: true,
+      now: nowInstant,
+    });
+    const workerB = new ReminderScheduler({
+      db,
+      logger: testLogger,
+      providers: new Map<PushPlatform, PushProvider>([['webpush', providerB]]),
+      enabled: true,
+      now: nowInstant,
+    });
+
+    // 1. Worker A claims the job & delivery (attempts=1, status='sending') and pauses mid-send.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const tickAPromise = workerA.tick();
+    await workerAStarted;
+    expect(providerSendCount).toBe(1);
+
+    // 2. Advance past the 2-minute lease; Worker B reclaims (attempts=2) and records 'accepted'.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:02:01Z');
+    const tickB = await workerB.tick();
+    expect(tickB.sentDeliveries).toBe(1);
+    expect(providerSendCount).toBe(2);
+
+    // 3. Worker A resumes with a stale retryable 503 outcome.
+    releaseWorkerA();
+    await tickAPromise;
+
+    // Assert exact send count, accepted delivery preserved, subscription untouched by stale failure, job done.
+    expect(providerSendCount).toBe(2);
+    expect(decryptCapturedPayloads(dev)).toHaveLength(1);
+
+    const [deliveryRow] = await sql<
+      { status: string; attempts: number; status_code: number | null; next_retry_at: Date | null }[]
+    >`
+      SELECT d.status, d.attempts, d.status_code, d.next_retry_at
+      FROM notification_deliveries d JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE j.task_id = ${task.id}
+    `;
+    expect(deliveryRow).toEqual({
+      status: 'accepted',
+      attempts: 2,
+      status_code: 201,
+      next_retry_at: null,
+    });
+
+    const [subRow] = await sql<{ failure_count: number; last_success_at: Date | null }[]>`
+      SELECT failure_count, last_success_at FROM push_subscriptions WHERE id = ${dev.id}
+    `;
+    expect(subRow?.failure_count).toBe(0);
+    expect(subRow?.last_success_at).not.toBeNull();
+
+    const [jobRow] = await sql<
+      { status: string }[]
+    >`SELECT status FROM reminder_jobs WHERE task_id = ${task.id}`;
+    expect(jobRow?.status).toBe('done');
+
+    // A subsequent tick sends nothing more.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:05:00Z');
+    const followUp = await workerB.tick();
+    expect(followUp.sentDeliveries).toBe(0);
+    expect(providerSendCount).toBe(2);
+  });
 });
