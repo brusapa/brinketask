@@ -1,4 +1,5 @@
 import { RecurrenceValidationError } from './errors.js';
+import { IANA_ZONE_LINKS } from './zone-links.generated.js';
 
 /** Named IANA time zone identifiers (no numeric offsets or surrounding whitespace). */
 const IANA_TIME_ZONE_PATTERN = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
@@ -27,63 +28,9 @@ const UTC_ALIASES: ReadonlySet<string> = new Set([
   'zulu',
 ]);
 
-/**
- * Explicit legacy CLDR / IANA backward-link → IANA-primary table (lowercase keys)
- * applied BEFORE any supported-set or Temporal check. This guarantees BrinkeTask
- * always returns IANA primary ids independently of whether `Intl` returns CLDR
- * legacy ids (e.g. `Asia/Calcutta`, `Europe/Kiev`), leaves backward links unmapped
- * (e.g. `EST5EDT` on Node 26), or returns input ids per newer ECMA-402 behaviour
- * (e.g. `US/Eastern`).
- */
-const LEGACY_TO_IANA_PRIMARY: Readonly<Record<string, string>> = {
-  // CLDR legacy primary ids
-  'africa/asmera': 'Africa/Asmara',
-  'america/buenos_aires': 'America/Argentina/Buenos_Aires',
-  'america/catamarca': 'America/Argentina/Catamarca',
-  'america/coral_harbour': 'America/Atikokan',
-  'america/cordoba': 'America/Argentina/Cordoba',
-  'america/godthab': 'America/Nuuk',
-  'america/indianapolis': 'America/Indiana/Indianapolis',
-  'america/jujuy': 'America/Argentina/Jujuy',
-  'america/louisville': 'America/Kentucky/Louisville',
-  'america/mendoza': 'America/Argentina/Mendoza',
-  'asia/calcutta': 'Asia/Kolkata',
-  'asia/katmandu': 'Asia/Kathmandu',
-  'asia/rangoon': 'Asia/Yangon',
-  'asia/saigon': 'Asia/Ho_Chi_Minh',
-  'atlantic/faeroe': 'Atlantic/Faroe',
-  'europe/kiev': 'Europe/Kyiv',
-  'pacific/enderbury': 'Pacific/Kanton',
-  'pacific/ponape': 'Pacific/Pohnpei',
-  'pacific/truk': 'Pacific/Chuuk',
-  // POSIX / IANA backward links not resolved by Node 26 Intl
-  est5edt: 'America/New_York',
-  cst6cdt: 'America/Chicago',
-  mst7mdt: 'America/Denver',
-  pst8pdt: 'America/Los_Angeles',
-  // Common IANA backward links (needed under newer ECMA-402 where resolvedOptions
-  // returns the input id without canonicalizing links)
-  'america/argentina/comodrivadavia': 'America/Argentina/Catamarca',
-  'america/rosario': 'America/Argentina/Cordoba',
-  'europe/belfast': 'Europe/London',
-  'europe/uzhgorod': 'Europe/Kyiv',
-  'europe/zaporozhye': 'Europe/Kyiv',
-  'us/alaska': 'America/Anchorage',
-  'us/aleutian': 'America/Adak',
-  'us/arizona': 'America/Phoenix',
-  'us/central': 'America/Chicago',
-  'us/east-indiana': 'America/Indiana/Indianapolis',
-  'us/eastern': 'America/New_York',
-  'us/hawaii': 'Pacific/Honolulu',
-  'us/indiana-starke': 'America/Indiana/Knox',
-  'us/michigan': 'America/Detroit',
-  'us/mountain': 'America/Denver',
-  'us/pacific': 'America/Los_Angeles',
-  'us/samoa': 'Pacific/Pago_Pago',
-};
-
-function canonicalizeLegacyZone(zone: string): string {
-  return LEGACY_TO_IANA_PRIMARY[zone.toLowerCase()] ?? zone;
+function canonicalizeZoneLink(zone: string): string {
+  const lower = zone.toLowerCase();
+  return Object.hasOwn(IANA_ZONE_LINKS, lower) ? IANA_ZONE_LINKS[lower]! : zone;
 }
 
 let supportedTimeZonesCache: ReadonlySet<string> | undefined;
@@ -92,7 +39,7 @@ function normalizedSupportedTimeZones(): ReadonlySet<string> {
   if (supportedTimeZonesCache === undefined) {
     const normalized = new Set<string>();
     for (const tz of Intl.supportedValuesOf('timeZone')) {
-      normalized.add(canonicalizeLegacyZone(tz));
+      normalized.add(canonicalizeZoneLink(tz));
     }
     supportedTimeZonesCache = normalized;
   }
@@ -101,8 +48,8 @@ function normalizedSupportedTimeZones(): ReadonlySet<string> {
 
 /**
  * Memoization cache from trimmed lowercase input to canonical IANA primary id.
- * Only valid Temporal-verified regional zones are cached (~600 valid names in tzdb),
- * so the cache stays small and bounded even under untrusted API inputs.
+ * Only valid Temporal-verified regional zones and their IANA backward links are cached,
+ * so the cache stays bounded by the size of the IANA tz database even under untrusted API inputs.
  */
 const NORMALIZED_ZONE_CACHE = new Map<string, string>();
 
@@ -115,11 +62,12 @@ const NORMALIZED_ZONE_CACHE = new Map<string, string>();
  *   rejected by `Temporal` (or outside the normalized `Intl.supportedValuesOf('timeZone')` set
  *   when `Temporal` is unavailable) by returning `null`.
  * - Maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, etc.) to `UTC`.
- * - Resolves IANA backward links and CLDR legacy aliases to their IANA primary identifier
- *   (`US/Eastern` / `EST5EDT` → `America/New_York`, `CST6CDT` → `America/Chicago`,
- *   `MST7MDT` → `America/Denver`, `PST8PDT` → `America/Los_Angeles`,
- *   `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`) before any membership check,
- *   and normalizes letter casing (`europe/madrid` → `Europe/Madrid`).
+ * - Resolves IANA backward links (from the generated tzdata table in `zone-links.generated.ts`)
+ *   to their IANA primary identifier (`US/Eastern` / `EST5EDT` → `America/New_York`,
+ *   `Canada/Eastern` → `America/Toronto`, `Japan` → `Asia/Tokyo`, `EST` → `America/Panama`,
+ *   `GB` → `Europe/London`, `CET` → `Europe/Brussels`, `Asia/Calcutta` → `Asia/Kolkata`,
+ *   `Europe/Kiev` → `Europe/Kyiv`, etc.) before validation, and normalizes letter casing
+ *   (`europe/madrid` → `Europe/Madrid`).
  */
 export function normalizeRegionTimeZone(value: string): string | null {
   const id = value.trim();
@@ -142,9 +90,12 @@ export function normalizeRegionTimeZone(value: string): string | null {
       return cached;
     }
   }
+  // Canonicalize known IANA backward links BEFORE calling Intl or Temporal so link resolution
+  // never depends on whether the runtime's Intl canonicalizes links or preserves input ids.
+  const mappedInput = Object.hasOwn(IANA_ZONE_LINKS, lower) ? IANA_ZONE_LINKS[lower]! : id;
   let resolved: string;
   try {
-    resolved = new Intl.DateTimeFormat('en', { timeZone: id }).resolvedOptions().timeZone;
+    resolved = new Intl.DateTimeFormat('en', { timeZone: mappedInput }).resolvedOptions().timeZone;
   } catch {
     return null;
   }
@@ -163,8 +114,9 @@ export function normalizeRegionTimeZone(value: string): string | null {
     }
     return 'UTC';
   }
-  // Canonicalize legacy CLDR / IANA backward links BEFORE any membership or Temporal check.
-  const canonical = canonicalizeLegacyZone(resolved);
+  // Also map CLDR legacy ids returned by Intl (e.g. Asia/Kolkata -> Asia/Calcutta on V8/ICU)
+  // back to their IANA primary id BEFORE any membership or Temporal check.
+  const canonical = canonicalizeZoneLink(resolved);
   // Accept every id Temporal (native or polyfill) resolves; fall back to the normalized
   // Intl.supportedValuesOf('timeZone') set only when Temporal is unavailable.
   if (hasTemporal) {

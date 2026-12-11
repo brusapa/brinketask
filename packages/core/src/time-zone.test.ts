@@ -5,6 +5,7 @@ import {
   resolveEffectiveZone,
   validateIanaTimeZone,
 } from './index.js';
+import { IANA_TZDATA_VERSION, IANA_ZONE_LINKS } from './zone-links.generated.js';
 
 describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
   afterEach(() => {
@@ -48,6 +49,30 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
     ['mst7mdt', 'America/Denver'],
     ['PST8PDT', 'America/Los_Angeles'],
     ['pst8pdt', 'America/Los_Angeles'],
+    ['Canada/Eastern', 'America/Toronto'],
+    ['canada/eastern', 'America/Toronto'],
+    ['Japan', 'Asia/Tokyo'],
+    ['japan', 'Asia/Tokyo'],
+    ['EST', 'America/Panama'],
+    ['est', 'America/Panama'],
+    ['GB', 'Europe/London'],
+    ['CET', 'Europe/Brussels'],
+    ['EET', 'Europe/Athens'],
+    ['MET', 'Europe/Brussels'],
+    ['WET', 'Europe/Lisbon'],
+    ['MST', 'America/Phoenix'],
+    ['HST', 'Pacific/Honolulu'],
+    ['Australia/ACT', 'Australia/Sydney'],
+    ['Brazil/East', 'America/Sao_Paulo'],
+    ['America/Montreal', 'America/Toronto'],
+    ['NZ', 'Pacific/Auckland'],
+    ['ROC', 'Asia/Taipei'],
+    ['Iceland', 'Atlantic/Reykjavik'],
+    // ECMA-402 / zone.tab country primary zones remain unchanged
+    ['Europe/Amsterdam', 'Europe/Amsterdam'],
+    ['Europe/Stockholm', 'Europe/Stockholm'],
+    ['Europe/Oslo', 'Europe/Oslo'],
+    ['Atlantic/Reykjavik', 'Atlantic/Reykjavik'],
     // Modern IANA primary ids must come back unchanged (never rewritten to CLDR legacy ids)
     ['Asia/Kolkata', 'Asia/Kolkata'],
     ['asia/kolkata', 'Asia/Kolkata'],
@@ -124,6 +149,9 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
     'SystemV/EST5',
     'SystemV/EST5EDT',
     'SystemV/CST6',
+    'Factory',
+    'Etc/Unknown',
+    'constructor',
     '2026-01-01T00:00:00[Europe/Madrid]',
   ])('rejects %j', (input) => {
     expect(normalizeRegionTimeZone(input)).toBeNull();
@@ -161,8 +189,13 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
       'America/Denver',
       'America/Los_Angeles',
       'America/New_York',
+      'America/Panama',
+      'America/Toronto',
       'Asia/Kolkata',
+      'Asia/Tokyo',
+      'Europe/Brussels',
       'Europe/Kyiv',
+      'Europe/London',
       'Europe/Madrid',
     ];
 
@@ -200,6 +233,11 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
     expect(withTemporalMod.normalizeRegionTimeZone('CST6CDT')).toBe('America/Chicago');
     expect(withTemporalMod.normalizeRegionTimeZone('MST7MDT')).toBe('America/Denver');
     expect(withTemporalMod.normalizeRegionTimeZone('PST8PDT')).toBe('America/Los_Angeles');
+    expect(withTemporalMod.normalizeRegionTimeZone('Canada/Eastern')).toBe('America/Toronto');
+    expect(withTemporalMod.normalizeRegionTimeZone('Japan')).toBe('Asia/Tokyo');
+    expect(withTemporalMod.normalizeRegionTimeZone('EST')).toBe('America/Panama');
+    expect(withTemporalMod.normalizeRegionTimeZone('GB')).toBe('Europe/London');
+    expect(withTemporalMod.normalizeRegionTimeZone('CET')).toBe('Europe/Brussels');
     expect(withTemporalMod.normalizeRegionTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
     expect(withTemporalMod.normalizeRegionTimeZone('SystemV/EST5')).toBeNull();
     expect(withTemporalMod.normalizeRegionTimeZone('Etc/GMT+5')).toBeNull();
@@ -218,11 +256,42 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
       expect(withoutTemporalMod.normalizeRegionTimeZone('CST6CDT')).toBe('America/Chicago');
       expect(withoutTemporalMod.normalizeRegionTimeZone('MST7MDT')).toBe('America/Denver');
       expect(withoutTemporalMod.normalizeRegionTimeZone('PST8PDT')).toBe('America/Los_Angeles');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('Canada/Eastern')).toBe('America/Toronto');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('Japan')).toBe('Asia/Tokyo');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('EST')).toBe('America/Panama');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('GB')).toBe('Europe/London');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('CET')).toBe('Europe/Brussels');
       expect(withoutTemporalMod.normalizeRegionTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
       expect(withoutTemporalMod.normalizeRegionTimeZone('SystemV/EST5')).toBeNull();
+      expect(withoutTemporalMod.normalizeRegionTimeZone('Etc/GMT+5')).toBeNull();
       expect(supportedSpy).toHaveBeenCalledWith('timeZone');
     } finally {
       (globalThis as unknown as { Temporal: unknown }).Temporal = savedTemporal;
+    }
+  });
+
+  it('generated IANA_ZONE_LINKS table invariants hold (frozen, sorted, primaries only, no Etc/*)', () => {
+    expect(IANA_TZDATA_VERSION).toMatch(/^\d{4}[a-z]$/);
+    expect(Object.isFrozen(IANA_ZONE_LINKS)).toBe(true);
+
+    const entries = Object.entries(IANA_ZONE_LINKS);
+    expect(entries.length).toBeGreaterThan(100);
+
+    const keys = entries.map(([k]) => k);
+    const sortedKeys = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    expect(keys).toEqual(sortedKeys);
+
+    const keySet = new Set(keys);
+    for (const [key, value] of entries) {
+      expect(key).toBe(key.toLowerCase());
+      // Every table value must be a primary (never itself a key in the table).
+      expect(keySet.has(value.toLowerCase())).toBe(false);
+      // No table value may start with Etc/ (UTC aliases map to 'UTC' via UTC_ALIASES).
+      expect(value.toLowerCase().startsWith('etc/')).toBe(false);
+      // Every primary value is valid in Temporal and normalizes to itself.
+      expect(normalizeRegionTimeZone(value)).toBe(value);
+      // Every link key normalizes to its mapped primary.
+      expect(normalizeRegionTimeZone(key)).toBe(value);
     }
   });
 });

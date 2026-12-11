@@ -25,18 +25,18 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: {
         projectService: {
-          allowDefaultProject: ['*.js'],
+          allowDefaultProject: ['*.js', 'packages/core/scripts/*.mjs'],
         },
         tsconfigRootDir: import.meta.dirname,
       },
     },
   },
   {
-    files: ['**/*.js'],
+    files: ['**/*.js', '**/*.mjs'],
     ...tseslint.configs.disableTypeChecked,
   },
   {
-    files: ['packages/**/*.ts', 'apps/server/**/*.ts', '*.js', '*.ts'],
+    files: ['packages/**/*.ts', 'apps/server/**/*.ts', '*.js', '*.ts', '**/*.mjs'],
     languageOptions: { globals: globals.node },
   },
   {
