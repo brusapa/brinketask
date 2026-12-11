@@ -294,7 +294,7 @@ const rows: EvalRow[] = [];
     console.log('=== Native Temporal vs temporal-polyfill parity check ===');
     console.log(`native   fire_at = ${baselineFireAt}`);
   } else {
-    console.log('=== Runtime Temporal (polyfill) vs temporal-polyfill/implementation check ===');
+    console.log(`=== Runtime Temporal (${temporalSource}) vs temporal-polyfill/implementation check ===`);
     console.log(`runtime  fire_at = ${baselineFireAt}`);
   }
   console.log(`polyfill fire_at = ${polyfillFireAt}`);
