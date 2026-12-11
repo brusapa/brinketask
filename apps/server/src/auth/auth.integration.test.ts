@@ -18,6 +18,7 @@ import {
 import { LOGIN_BINDING_COOKIE, SESSION_COOKIE } from './cookies.js';
 import { OidcProvider } from './oidc.js';
 import { purgeExpired } from './purge.js';
+import { resolveSession } from './sessions.js';
 import { hashToken } from './tokens.js';
 
 /**
@@ -563,6 +564,44 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
       clockOffset = 5 * MINUTE + 1000;
       await me(sessionToken);
       expect(await lastSeen()).toBeGreaterThan(initial);
+    });
+
+    it('writes activity once when two eligible requests race', async () => {
+      const { sessionToken } = await login(alice);
+      const [{ created_at: createdAt } = {}] = await sql`SELECT created_at FROM sessions`;
+      const loginAt = (createdAt as Date).getTime();
+      // Count the writes, and hold each one long enough for the other request to read the old
+      // row and queue its own UPDATE behind the row lock.
+      await sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS brinketask_test_bumps (at timestamptz);
+        TRUNCATE brinketask_test_bumps;
+        CREATE OR REPLACE FUNCTION brinketask_test_slow_bump() RETURNS trigger AS $$
+        BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION brinketask_test_count_bump() RETURNS trigger AS $$
+        BEGIN INSERT INTO brinketask_test_bumps VALUES (NEW.last_seen_at); RETURN NULL; END
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER brinketask_test_slow_bump BEFORE UPDATE ON sessions
+          FOR EACH ROW EXECUTE FUNCTION brinketask_test_slow_bump();
+        CREATE TRIGGER brinketask_test_count_bump AFTER UPDATE ON sessions
+          FOR EACH ROW EXECUTE FUNCTION brinketask_test_count_bump();
+      `);
+      try {
+        // Both requests are due for a bump; the later one runs second.
+        const first = resolveSession(db, sessionToken, new Date(loginAt + 6 * MINUTE));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const second = resolveSession(db, sessionToken, new Date(loginAt + 7 * MINUTE));
+        const results = await Promise.all([first, second]);
+        expect(results.every((result) => result !== null)).toBe(true);
+        const bumps = await sql`SELECT at FROM brinketask_test_bumps`;
+        expect(bumps).toHaveLength(1);
+        expect((bumps[0]?.at as Date).getTime()).toBe(loginAt + 6 * MINUTE);
+      } finally {
+        await sql.unsafe(`
+          DROP TRIGGER IF EXISTS brinketask_test_slow_bump ON sessions;
+          DROP TRIGGER IF EXISTS brinketask_test_count_bump ON sessions;
+          DROP TABLE IF EXISTS brinketask_test_bumps;
+        `);
+      }
     });
 
     it('ignores unknown or malformed session cookies', async () => {

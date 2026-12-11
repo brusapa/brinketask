@@ -1,4 +1,4 @@
-import { and, eq, lt, lte } from 'drizzle-orm';
+import { and, eq, lte } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { dbOperation } from '../db/errors.js';
 import { sessions, users } from '../db/schema.js';
@@ -90,12 +90,15 @@ export async function resolveSession(
 
   const bump = bumpSessionTimes(row, now, policy);
   if (bump) {
-    // Never move a session backwards if a concurrent request already bumped it further.
+    // The whole bump interval is in the predicate, not only "older than now": of several
+    // concurrent requests that all read the same old row, the first write wins and the others
+    // match no row, so activity is written at most once per interval (and never backwards).
+    const cutoff = new Date(now.getTime() - policy.bumpIntervalMs);
     await dbOperation('session.bump', () =>
       db
         .update(sessions)
         .set(bump)
-        .where(and(eq(sessions.id, id), lt(sessions.lastSeenAt, bump.lastSeenAt))),
+        .where(and(eq(sessions.id, id), lte(sessions.lastSeenAt, cutoff))),
     );
   }
   return { id, user: row.user };
