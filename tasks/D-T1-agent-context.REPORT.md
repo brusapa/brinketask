@@ -5,7 +5,7 @@ Docs-only task on branch `docs/agent-context`. No application, schema, or Nix co
 ## Deliverables
 
 - `AGENTS.md` (104 lines; limit <= 150 lines): project purpose, source-of-truth pointers, verified repository layout and subsystem map, commands for typecheck/lint/unit/DB-integration/Nix checks and test environment, git/PR/review workflow, and hard rules.
-- `docs/CONVENTIONS.md` (104 lines; limit <= ~250 lines): 54 imperative rules grouped into 12 categories distilled from all 58 files under `reviews/`, plus an 8-item pre-finish self-review checklist.
+- `docs/CONVENTIONS.md` (107 lines; limit <= ~250 lines): 57 imperative rules grouped into 12 categories distilled from all 58 files under `reviews/`, plus an 8-item pre-finish self-review checklist.
 - `tasks/D-T1-agent-context.REPORT.md`: this report.
 
 ## Documents and files read
@@ -27,30 +27,30 @@ Docs-only task on branch `docs/agent-context`. No application, schema, or Nix co
 
 ## Rule count in `docs/CONVENTIONS.md`
 
-Total: **54 imperative rules** across 12 sections + **8 self-review checklist items**.
+Total: **57 imperative rules** across 12 sections + **8 self-review checklist items**.
 
 | Section | Rules |
 | --- | ---: |
 | 1. Concurrency and lock ordering | 7 |
-| 2. Retries and idempotency | 5 |
+| 2. Retries and idempotency | 6 |
 | 3. Transactions and state consistency | 5 |
 | 4. Authorization and authentication | 5 |
 | 5. Input validation and API contracts | 5 |
-| 6. Time zones, DST, and clock handling | 5 |
+| 6. Time zones, DST, and clock handling | 6 |
 | 7. Secrets, logging, and error hygiene | 5 |
 | 8. Outbound HTTP and SSRF policy | 3 |
 | 9. Shell scripts error handling | 4 |
 | 10. Nix and NixOS modules | 3 |
-| 11. Tests | 4 |
+| 11. Tests | 5 |
 | 12. Docs and report hygiene | 3 |
-| **Total rules** | **54** |
+| **Total rules** | **57** |
 | Pre-finish self-review checklist items | 8 |
 
 ## Verification
 
 | Check / command | Result |
 | --- | --- |
-| Line counts (`wc -l AGENTS.md docs/CONVENTIONS.md`) | `AGENTS.md`: 104 lines (<= 150); `docs/CONVENTIONS.md`: 104 lines (<= ~250). |
+| Line counts (`wc -l AGENTS.md docs/CONVENTIONS.md`) | `AGENTS.md`: 104 lines (<= 150); `docs/CONVENTIONS.md`: 107 lines (<= ~250). |
 | Path existence check against filesystem & `git ls-files` | All 45 paths + 44 subsystem files in `AGENTS.md` and all 79 paths in `docs/CONVENTIONS.md` exist (`missing=[]`). |
 | `nix develop -c bash -c 'pnpm typecheck && pnpm lint && pnpm build'` | Passed (exit 0; ESLint + Prettier clean, core/server/web built). |
 | `nix develop -c pnpm test` | Passed (exit 0; core 422/422, web 6/6, server 239 passed / 104 DB integration skipped without DB URL). |
@@ -62,9 +62,22 @@ Total: **54 imperative rules** across 12 sections + **8 self-review checklist it
 | `nix build --no-link .#checks.x86_64-linux.shellcheck` | Passed (exit 0). |
 | `nix fmt -- --fail-on-change` | Passed (exit 0; 10 files checked, 0 changed). |
 | `nix flake check --no-write-lock-file -L` | Passed (exit 0; all seven `x86_64-linux` flake check attributes: `brinketask`, `quality`, `nixos`, `nixos-login`, `format`, `shellcheck`, `module-eval`). |
-| Hygiene grep (task brief's regex for internal IPs, absolute home paths, and `file:` URLs) + `git diff --check` | Clean: zero new matches across `AGENTS.md`, `docs/CONVENTIONS.md`, and this report; no trailing whitespace, usernames, personal emails, or hostnames. |
+| Hygiene grep (`10\.80\.|[/]home[/]|file:[/][/][/]`) across `git diff origin/main...HEAD` and all changed files + `git diff --check` | Clean: zero matches across the full diff (`AGENTS.md`, `docs/CONVENTIONS.md`, `reviews/PR15-r1-gpt.md`, `tasks/D-T1-agent-context.md`, `tasks/D-T1-agent-context.REPORT.md`); no trailing whitespace, usernames, personal emails, or hostnames. |
 
 ## What could not be verified
 
 - **Rootless Podman test environment scripts (`dev/testenv/up.sh`, `seed.sh`, `status.sh`, `e2e.sh`, `down.sh`, `reset.sh --yes`, `smoke.sh`):** not executed in this docs-only task to avoid creating or mutating a shared Podman pod and volumes; explicitly marked as unverified in `AGENTS.md`. Their flags and behavior were cross-checked statically against `dev/testenv/README.md` and `dev/testenv/*.sh`.
 - **`pnpm --filter @brinketask/server db:generate` on a modified schema:** verified as a clean no-op against the current schema; migration file emission on an edited schema was not exercised in this docs-only task.
+
+## Fix round 1
+
+Addressed all six items from `reviews/PR15-r1-gpt.md` (verified against `apps/server/src/auth/routes.ts`, `apps/server/src/push/action-tokens.ts`, `apps/server/src/push/subscriptions.ts`, `packages/core/src/rrule.ts`, `packages/core/src/recurrence.ts`, `apps/server/src/scheduler/scheduler-push.integration.test.ts`, and `flake.nix`):
+
+1. **Split replay semantics (`docs/CONVENTIONS.md`):** separated OIDC login-state consumption (repeated/expired/unknown callbacks fail with `400`) from notification action-token consumption (`200 already_handled` only for previously used tokens, including after expiry).
+2. **Scoped authorization ownership (`docs/CONVENTIONS.md` + checklist):** limited `list_members` scoping to list-owned resources and specified authenticated-user (`user_id`) ownership for push subscription reads and revocations, even when two users share a list.
+3. **Added missing regression rules (`docs/CONVENTIONS.md`):** added rules requiring tests to verify both provider `404` and `410` revoke subscriptions and prevent a follow-up send, and requiring recurrence iteration to terminate at the inclusive civil `UNTIL` cutoff even when the final period has no matching date.
+4. **Fixed self-matching hygiene regex (`tasks/D-T1-agent-context.md` + report):** rewrote the acceptance grep with bracketed slashes (`10\.80\.|[/]home[/]|file:[/][/][/]`) and verified zero matches across the full `git diff origin/main...HEAD` and all changed files.
+5. **Clarified OIDC group-denial invariant (`docs/CONVENTIONS.md`):** stated that `403` denial consumes the login state and creates no user, Inbox, membership, or session.
+6. **Listed flake check attributes (this report):** replaced the inaccurate "23" count with the seven `x86_64-linux` flake check attributes from `flake.nix`.
+
+Re-verified after edits: `wc -l AGENTS.md docs/CONVENTIONS.md` (`104` and `107` lines), all 52 file references in `docs/CONVENTIONS.md` exist, `git diff --check origin/main...HEAD` clean, full-diff hygiene grep returned zero matches, `nix develop -c pnpm lint` passed, and `nix build --no-link .#checks.x86_64-linux.format -L` passed.
