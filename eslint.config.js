@@ -15,6 +15,7 @@ export default tseslint.config(
       'design/**',
       'research/**',
       'reviews/**',
+      'spikes/**',
       'result*/**',
     ],
   },
