@@ -58,7 +58,7 @@ All helpers take an explicit `now: Temporal.Instant` and never read the system c
 - `resolveTaskInstant(task, profileZone)` — resolved `Temporal.Instant` for `'datetime'`, `null` for `'none'` / `'allday'`.
 - `taskCivilDateInProfileZone(task, profileZone)` — civil date in `profileZone` (pinned tasks are converted to `profileZone` first).
 - `isOverdue(task, now, profileZone)` — `false` for `'none'`; `dueDate < today` (in `profileZone`) for `'allday'`; `dueInstant < now` (strictly past) for `'datetime'`.
-- `computeSnoozeTomorrow(task, reminderFireAt, context)` — derives `reminderFireAt`'s wall-clock time in the task's effective zone and resolves it on the next civil day (`disambiguation: 'compatible'`) for `'datetime'`; for `'allday'`, resolves the next civil day in `userTimeZone` at `defaultAllDayReminderTime ?? 06:00` (see [DECISIONS.md](../../DECISIONS.md)).
+- `computeSnoozeTomorrow(task, now, reminderFireAt, context)` — takes the civil date of the action instant `now` in the task's effective zone (pinned zone if set, else `userTimeZone`; `'allday'` uses `userTimeZone`) plus one day, and resolves it at `reminderFireAt`'s wall-clock time in that zone (or `defaultAllDayReminderTime ?? 06:00` for `'allday'`) with `disambiguation: 'compatible'`, guaranteeing a result strictly after `now` (see [DECISIONS.md](../../DECISIONS.md)).
 - `computeSnoozeFireAt(task, target, now, context)` — unified helper for `{ kind: 'minutes', minutes }` (+10 min, +1 h) and `{ kind: 'tomorrow', reminderFireAt }`.
 
 ### Typed Errors (`errors.ts`) & Zod Input Schemas (`schemas.ts`)
