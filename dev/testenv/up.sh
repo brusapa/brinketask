@@ -137,15 +137,22 @@ ensure_app_image() {
   log "building the app image (nix build .#image)"
   local archive
   archive=$(nix_build_image)
-  # Loading takes a while; skip it when this exact archive is already the loaded image.
-  if podman image exists "$APP_IMAGE" &&
-    [[ -s $STATE_DIR/app-image-archive && $(<"$STATE_DIR/app-image-archive") == "$archive" ]]; then
+  # Loading takes a while; skip it only when this exact archive was loaded last time AND the
+  # image now tagged $APP_IMAGE is still the one it produced (another checkout may have loaded a
+  # different build under the same tag). The cache file holds the archive path and the image id.
+  local cache="$STATE_DIR/app-image" current_id=""
+  if podman image exists "$APP_IMAGE"; then
+    current_id=$(podman image inspect --format '{{.Id}}' "$APP_IMAGE")
+  fi
+  if [[ -n $current_id && -s $cache && $(<"$cache") == "$archive"$'\n'"$current_id" ]]; then
     log "$APP_IMAGE is up to date"
   else
     log "loading the app image into Podman"
     podman load --quiet --input "$archive" >/dev/null
-    printf '%s\n' "$archive" >"$STATE_DIR/app-image-archive"
+    current_id=$(podman image inspect --format '{{.Id}}' "$APP_IMAGE")
+    printf '%s\n%s\n' "$archive" "$current_id" >"$cache"
   fi
+  rm -f -- "$STATE_DIR/app-image-archive" # cache file of earlier versions of this script
 }
 
 ensure_image() {
