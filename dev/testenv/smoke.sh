@@ -8,7 +8,9 @@
 #   - the client brinketask-test exists with the expected redirect URI and PKCE, and accepts the
 #     secret from .state/;
 #   - ports 8080 and 1411 only listen on 127.0.0.1;
-#   - a second seed.sh run changes nothing.
+#   - a second seed.sh run changes nothing;
+#   - with the volumes present, up.sh refuses to start when any secret a volume depends on is
+#     missing (naming the file and changing nothing), and starts again once it is restored.
 # Exits non-zero on any failure. One-time login codes are redacted from the output.
 #
 # Usage: smoke.sh [--skip-build]   (--skip-build is passed to up.sh)
@@ -22,7 +24,7 @@ for arg in "$@"; do
   case $arg in
     --skip-build) up_args+=(--skip-build) ;;
     -h | --help)
-      sed -n '2,15s/^# \{0,1\}//p' "$0"
+      sed -n '2,16s/^# \{0,1\}//p' "$0"
       exit 0
       ;;
     *) die "unknown argument: $arg (see --help)" ;;
@@ -78,7 +80,7 @@ trap cleanup EXIT
 
 printf '### reset.sh --yes\n'
 "$TESTENV_DIR/reset.sh" --yes
-printf '\n### up.sh %s\n' "${up_args[*]-}"
+printf '\n### up.sh%s\n' "${up_args[*]/#/ }"
 "$TESTENV_DIR/up.sh" "${up_args[@]}"
 printf '\n### seed.sh (first run)\n'
 run_seed "$work/seed1.log"
@@ -86,7 +88,13 @@ run_seed "$work/seed1.log"
 # pocket_id_api_init replaces the EXIT trap; keep removing our own directory too.
 pocket_id_api_init
 api_dir=$API_WORK_DIR
-trap 'rm -rf -- "$work" "$api_dir"' EXIT
+# The state-loss guard check below moves secrets into $work/hidden/; put them back on any exit.
+restore_hidden() {
+  if [[ -d $work/hidden ]]; then
+    cp -p -- "$work"/hidden/* "$STATE_DIR"/ 2>/dev/null || true
+  fi
+}
+trap 'restore_hidden; rm -rf -- "$work" "$api_dir"' EXIT
 
 printf '\n### Assertions\n'
 
@@ -149,7 +157,7 @@ expect "seed.sh printed 2 one-time login links" 2 \
 
 # Every listener on the published ports must be bound to 127.0.0.1.
 listeners=$(ss -ltnH | awk '{print $4}' | grep -E ":(${APP_PORT}|${POCKET_ID_PORT})\$" | sort -u || true)
-printf '      listeners on %s/%s: %s\n' "$APP_PORT" "$POCKET_ID_PORT" "$(tr '\n' ' ' <<<"$listeners")"
+printf '      listeners on %s/%s: %s\n' "$APP_PORT" "$POCKET_ID_PORT" "$(paste -sd' ' <<<"$listeners")"
 expect "port $APP_PORT listens on 127.0.0.1" 1 "$(grep -cx "127.0.0.1:${APP_PORT}" <<<"$listeners" || true)"
 expect "port $POCKET_ID_PORT listens on 127.0.0.1" 1 \
   "$(grep -cx "127.0.0.1:${POCKET_ID_PORT}" <<<"$listeners" || true)"
@@ -165,6 +173,42 @@ expect "second seed.sh run kept the same users, groups, clients and secrets" "$b
 expect "second seed.sh run reported no changes" 0 \
   "$(grep -cE 'created|updated|installed|removed' "$work/seed2.log" || true)"
 printf '      %s\n' "$(jq -c '{users: (.users | length), groups: (.groups | length), clients: (.clients | length), secrets: (.secrets | length)}' <<<"$after")"
+
+# State-loss guard: with both volumes present, hide one secret at a time; up.sh must fail, name
+# the file, and leave .state/ and the containers untouched. (--skip-build: the image is loaded.)
+state_fingerprint() {
+  (cd "$STATE_DIR" && find . -type f -printf '%P %m\n' | sort && sha256sum -- * | sha256sum)
+  podman ps --all --filter "pod=$POD" --format '{{.Names}} {{.ID}} {{.State}}' | sort
+}
+printf '\n### State-loss guard\n'
+mkdir -m 700 "$work/hidden"
+for secret in postgres-password pocket-id-encryption-key pocket-id-api-key oidc-client-secret; do
+  mv -- "$STATE_DIR/$secret" "$work/hidden/$secret"
+  before=$(state_fingerprint)
+  status=0
+  "$TESTENV_DIR/up.sh" --skip-build >"$work/guard.log" 2>&1 || status=$?
+  after=$(state_fingerprint)
+  mv -- "$work/hidden/$secret" "$STATE_DIR/$secret"
+  sed 's/^/      | /' "$work/guard.log"
+  expect "up.sh fails without .state/$secret" 1 "$status"
+  expect "up.sh names the missing .state/$secret" 1 \
+    "$(grep -c "missing or empty secret: dev/testenv/.state/$secret " "$work/guard.log" || true)"
+  expect "up.sh without .state/$secret changed nothing" "$before" "$after"
+done
+# An empty file counts as missing.
+cp -p -- "$STATE_DIR/pocket-id-encryption-key" "$work/hidden/pocket-id-encryption-key"
+: >"$STATE_DIR/pocket-id-encryption-key"
+status=0
+"$TESTENV_DIR/up.sh" --skip-build >"$work/guard.log" 2>&1 || status=$?
+mv -- "$work/hidden/pocket-id-encryption-key" "$STATE_DIR/pocket-id-encryption-key"
+expect "up.sh fails with an empty .state/pocket-id-encryption-key" 1 "$status"
+before=$(state_fingerprint)
+status=0
+"$TESTENV_DIR/up.sh" --skip-build >"$work/guard.log" 2>&1 || status=$?
+sed 's/^/      | /' "$work/guard.log"
+expect "up.sh succeeds once the secrets are restored" 0 "$status"
+expect "the restored up.sh run kept .state/ and the containers" "$before" "$(state_fingerprint)"
+expect "BrinkeTask /healthz answers 200 after the restored up.sh run" 200 "$(http_status "$APP_LOCAL/healthz")"
 
 echo
 if ((failures > 0)); then

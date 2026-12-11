@@ -38,19 +38,35 @@ generate_secret() {
   fi
 }
 
-ensure_state() {
-  umask 077
-  if [[ ! -d $STATE_DIR ]]; then
-    # Existing volumes were initialised with the secrets of a previous .state/ directory: new
-    # secrets would not match them (wrong database password, undecryptable Pocket ID keys).
-    local volume
-    for volume in "${VOLUMES[@]}"; do
-      if podman volume exists "$volume"; then
-        die "volume $volume exists but dev/testenv/.state/ is missing; run reset.sh --yes to start over"
-      fi
+# Secrets each volume was initialised with (or depends on). If a volume exists, these files must
+# exist and be non-empty: generating replacements would lock the app out of the database
+# (postgres-password) or leave Pocket ID with data it cannot decrypt (pocket-id-encryption-key),
+# and the API key and client secret are part of the same Pocket ID state.
+declare -A VOLUME_SECRETS=(
+  ["$DB_VOLUME"]="postgres-password"
+  ["$POCKET_ID_VOLUME"]="pocket-id-encryption-key pocket-id-api-key oidc-client-secret"
+)
+
+# Refuses to continue, before anything is generated or rewritten, when an existing volume's
+# secret is missing or empty.
+check_volume_secrets() {
+  local volume name missing=()
+  for volume in "${VOLUMES[@]}"; do
+    podman volume exists "$volume" || continue
+    for name in ${VOLUME_SECRETS[$volume]}; do
+      [[ -s $STATE_DIR/$name ]] || missing+=("dev/testenv/.state/$name (needed by volume $volume)")
     done
-    mkdir -p "$STATE_DIR"
+  done
+  if ((${#missing[@]} > 0)); then
+    printf 'ERROR: missing or empty secret: %s\n' "${missing[@]}" >&2
+    die "restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)"
   fi
+}
+
+ensure_state() {
+  check_volume_secrets
+  umask 077
+  mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
 
   # The database password ends up verbatim in DATABASE_URL, so it must be URL-safe (hex).
