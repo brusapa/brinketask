@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  allDayReminderInputSchema,
   computePinnedDueAt,
   dateKindSchema,
   isOverdue,
   isoPlainDateSchema,
   isoPlainTimeSchema,
   meSchema,
+  offsetReminderInputSchema,
   parseIsoPlainDate,
   parseIsoPlainTime,
   regionTimeZoneSchema,
@@ -366,6 +368,34 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
       }),
       ['unknown_field'],
     );
+  });
+
+  it('directly exported reminder schemas emit stable error codes without leaking English Zod defaults', () => {
+    expectErrorCodes(
+      offsetReminderInputSchema.safeParse({ kind: 'allday', offsetMinutes: 10 }),
+      ['invalid_reminder_kind'],
+    );
+    expectErrorCodes(
+      allDayReminderInputSchema.safeParse({ kind: 'offset', daysBefore: 1 }),
+      ['invalid_reminder_kind'],
+    );
+    expectErrorCodes(offsetReminderInputSchema.safeParse(null), ['invalid_reminder']);
+    expectErrorCodes(allDayReminderInputSchema.safeParse('bad'), ['invalid_reminder']);
+    expectErrorCodes(
+      offsetReminderInputSchema.safeParse({ kind: 'offset', offsetMinutes: Number.NaN }),
+      ['invalid_offset_minutes'],
+    );
+    expectErrorCodes(
+      offsetReminderInputSchema.safeParse({ kind: 'offset', offsetMinutes: 1.5 }),
+      ['invalid_offset_minutes'],
+    );
+    expectErrorCodes(
+      allDayReminderInputSchema.safeParse({ kind: 'allday', daysBefore: 1.5 }),
+      ['invalid_days_before'],
+    );
+    expectErrorCodes(taskDateInputSchema.safeParse(null), ['invalid_date_kind']);
+    expectErrorCodes(taskRecurrenceInputSchema.safeParse(null), ['invalid_recurrence']);
+    expectErrorCodes(remindersListInputSchema.safeParse('not-an-array'), ['invalid_reminders']);
   });
 
   it('works without touching globalThis.Temporal for date, time, and time zone schemas', () => {

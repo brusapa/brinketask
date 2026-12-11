@@ -67,7 +67,7 @@ export const taskDateInputSchema = z.discriminatedUnion(
   [
     z.strictObject(
       {
-        dateKind: z.literal('none'),
+        dateKind: z.literal('none', { error: 'invalid_date_kind' }),
         dueDate: z.null({ error: 'unexpected_due_date' }).optional().default(null),
         dueTime: z.null({ error: 'unexpected_due_time' }).optional().default(null),
         timeZone: z.null({ error: 'unexpected_time_zone' }).optional().default(null),
@@ -76,7 +76,7 @@ export const taskDateInputSchema = z.discriminatedUnion(
     ),
     z.strictObject(
       {
-        dateKind: z.literal('allday'),
+        dateKind: z.literal('allday', { error: 'invalid_date_kind' }),
         dueDate: isoPlainDateSchema,
         dueTime: z.null({ error: 'unexpected_due_time' }).optional().default(null),
         timeZone: z.null({ error: 'unexpected_time_zone' }).optional().default(null),
@@ -85,7 +85,7 @@ export const taskDateInputSchema = z.discriminatedUnion(
     ),
     z.strictObject(
       {
-        dateKind: z.literal('datetime'),
+        dateKind: z.literal('datetime', { error: 'invalid_date_kind' }),
         dueDate: isoPlainDateSchema,
         dueTime: isoPlainTimeSchema,
         timeZone: regionTimeZoneSchema.nullable().optional().default(null),
@@ -165,7 +165,7 @@ export type TaskRecurrenceInput = z.infer<typeof taskRecurrenceInputSchema>;
 /** Zod schema for datetime task reminders (`offsetMinutes >= 0`). */
 export const offsetReminderInputSchema = z.strictObject(
   {
-    kind: z.literal('offset'),
+    kind: z.literal('offset', { error: 'invalid_reminder_kind' }),
     offsetMinutes: z
       .number({ error: 'invalid_offset_minutes' })
       .int({ error: 'invalid_offset_minutes' })
@@ -178,7 +178,7 @@ export const offsetReminderInputSchema = z.strictObject(
 /** Zod schema for all-day task reminders (`daysBefore >= 0`, optional `atTime`). */
 export const allDayReminderInputSchema = z.strictObject(
   {
-    kind: z.literal('allday'),
+    kind: z.literal('allday', { error: 'invalid_reminder_kind' }),
     daysBefore: z
       .number({ error: 'invalid_days_before' })
       .int({ error: 'invalid_days_before' })
