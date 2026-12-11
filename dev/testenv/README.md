@@ -60,8 +60,9 @@ anything, and names the file: the database volume needs `postgres-password`; the
 needs `pocket-id-encryption-key`, `pocket-id-api-key` and `oidc-client-secret`. Restore the file,
 or run `reset.sh --yes`. A Podman error while checking whether a volume (or pod, container or
 image) exists is never taken to mean "absent": `podman ... exists` exits 1 only for a missing
-object, so any other status stops the scripts with an error naming the object and the status,
-before anything is written. `up.sh` also records in `.state/app-image` the path of the image archive
+object, so any other status stops the scripts with an error naming the object and the status.
+The volume checks run before `up.sh` generates or rewrites any state; later pod, container and
+image checks can stop it after state files were created. `up.sh` also records in `.state/app-image` the path of the image archive
 it loaded and the resulting image id; it skips `podman load` only when both still match.
 
 No secret is ever passed as a process argument (visible to every local user through `ps`): the
