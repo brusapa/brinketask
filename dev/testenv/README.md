@@ -58,7 +58,10 @@ environment files of the containers (`db.env`, `pocket-id.env`, `app.env`). `see
 it depends on is missing or empty, `up.sh` refuses to start before generating or rewriting
 anything, and names the file: the database volume needs `postgres-password`; the Pocket ID volume
 needs `pocket-id-encryption-key`, `pocket-id-api-key` and `oidc-client-secret`. Restore the file,
-or run `reset.sh --yes`. `up.sh` also records in `.state/app-image` the path of the image archive
+or run `reset.sh --yes`. A Podman error while checking whether a volume (or pod, container or
+image) exists is never taken to mean "absent": `podman ... exists` exits 1 only for a missing
+object, so any other status stops the scripts with an error naming the object and the status,
+before anything is written. `up.sh` also records in `.state/app-image` the path of the image archive
 it loaded and the resulting image id; it skips `podman load` only when both still match.
 
 No secret is ever passed as a process argument (visible to every local user through `ps`): the
@@ -162,7 +165,10 @@ bob in no group (also in the ID token claims preview); the client exists with th
 URI, PKCE and secret; ports 8080 and 1411 only listen on `127.0.0.1` (`ss -ltn`); and a second
 `seed.sh` run changes nothing. Finally, with the volumes present, it hides each volume secret in
 turn and checks that `up.sh` fails, names the file and changes nothing, and that it starts again
-once the secret is restored. One-time login codes are redacted from its output. It exits non-zero
+once the secret is restored. It then puts a `podman` wrapper first on `PATH` that makes volume
+lookups fail with status 125, and checks that `up.sh` stops, names the volume and the status, and
+changes nothing even with a secret missing. If the test exits while a secret is hidden and cannot
+put it back, it keeps the backup, prints where it is and exits non-zero. One-time login codes are redacted from its output. It exits non-zero
 on any failure.
 
 ## Troubleshooting
