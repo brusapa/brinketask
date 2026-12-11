@@ -429,6 +429,17 @@ let
             "brinketask.service journal has no /auth/callback request log entry"
         )
 
+        # Verify bob's 403 came from the allowed-group check, not another 403 source.
+        group_denial_msg = "login denied: the user is not in the allowed group"
+        denial_entries = [
+            rec for rec in brinketask_records if rec.get("msg") == group_denial_msg
+        ]
+        raw_denial_count = journals["brinketask.service"].count(group_denial_msg)
+        assert len(denial_entries) == 1 and raw_denial_count == 1, (
+            f"expected {group_denial_msg!r} exactly once in brinketask.service journal, "
+            f"got parsed={len(denial_entries)} raw={raw_denial_count}"
+        )
+
         client_secret = read_secret(CLIENT_SECRET_FILE)
         api_key = read_secret(API_KEY_FILE)
         encryption_key = read_secret(ENCRYPTION_KEY_FILE)
@@ -461,6 +472,7 @@ let
         print(
             f"journals ok: token_entries={len(pocket_id_token_entries)} "
             f"callback_entries={len(callback_entries)} "
+            f"group_denials={len(denial_entries)} "
             "0 secret occurrences in brinketask.service and pocket-id.service"
         )
 
