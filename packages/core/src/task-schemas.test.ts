@@ -11,11 +11,14 @@ import {
   updateChecklistItemInputSchema,
   updateReminderInputSchema,
   updateTaskInputSchema,
+  uuidSchema,
+  uuidv7Schema,
 } from './task-schemas.js';
 
 const LIST_ID = '01950000-0000-7000-8000-000000000001';
 const TASK_ID = '01950000-0000-7000-8000-000000000002';
 const ITEM_ID = '01950000-0000-7000-8000-000000000003';
+const UUID_V4 = '550e8400-e29b-41d4-a716-446655440000';
 
 describe('task API schemas', () => {
   it('validates minimal createTaskInputSchema and sets defaults', () => {
@@ -126,5 +129,51 @@ describe('task API schemas', () => {
     if (!res.success) {
       expect(res.error.issues[0]?.message).toBe('empty_patch');
     }
+  });
+
+  it('requires UUIDv7 for client-generated create IDs while accepting any UUID for references', () => {
+    expect(uuidv7Schema.safeParse(TASK_ID).success).toBe(true);
+    expect(uuidv7Schema.safeParse(UUID_V4).success).toBe(false);
+    expect(uuidSchema.safeParse(UUID_V4).success).toBe(true);
+
+    // Reject UUIDv4 on client-generated primary keys
+    for (const [schema, payload] of [
+      [createTaskInputSchema, { id: UUID_V4, listId: LIST_ID, title: 'v4 task' }],
+      [
+        createTaskInputSchema,
+        { listId: LIST_ID, title: 'v4 inline checklist', checklist: [{ id: UUID_V4, text: 'a' }] },
+      ],
+      [createChecklistItemInputSchema, { id: UUID_V4, text: 'a' }],
+      [createReminderInputSchema, { id: UUID_V4, kind: 'offset', offsetMinutes: 10 }],
+      [createReminderInputSchema, { id: UUID_V4, kind: 'allday', daysBefore: 0 }],
+    ] as const) {
+      const res = schema.safeParse(payload);
+      expect(res.success).toBe(false);
+      if (!res.success) {
+        expect(res.error.issues[0]?.message).toBe('invalid_uuid');
+      }
+    }
+
+    // Accept UUIDv7 on client-generated primary keys
+    expect(
+      createTaskInputSchema.safeParse({
+        id: TASK_ID,
+        listId: LIST_ID,
+        title: 'v7 task',
+        checklist: [{ id: ITEM_ID, text: 'a' }],
+      }).success,
+    ).toBe(true);
+    expect(createChecklistItemInputSchema.safeParse({ id: ITEM_ID, text: 'a' }).success).toBe(true);
+    expect(
+      createReminderInputSchema.safeParse({ id: ITEM_ID, kind: 'offset', offsetMinutes: 5 })
+        .success,
+    ).toBe(true);
+
+    // Still accept UUIDv4 for reference/lookup fields
+    expect(createTaskInputSchema.safeParse({ listId: UUID_V4, title: 'ref v4 list' }).success).toBe(
+      true,
+    );
+    expect(undoTaskInputSchema.safeParse({ completionId: UUID_V4 }).success).toBe(true);
+    expect(reorderChecklistInputSchema.safeParse({ itemIds: [UUID_V4] }).success).toBe(true);
   });
 });

@@ -142,6 +142,7 @@ export {
   updateReminderInputSchema,
   updateTaskInputSchema,
   uuidSchema,
+  uuidv7Schema,
   versionSchema,
   type ChecklistItemDto,
   type CompleteTaskInput,

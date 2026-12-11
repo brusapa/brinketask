@@ -1224,4 +1224,54 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(noOrigin.status).toBe(403);
     expect(await noOrigin.json()).toEqual({ error: 'invalid_origin' });
   });
+
+  it('requires UUIDv7 for client-supplied create IDs while keeping path lookups accepting any UUID', async () => {
+    const uuidV4 = '550e8400-e29b-41d4-a716-446655440000';
+
+    const taskV4 = await apiRequest(alice, 'POST', '/tasks', {
+      id: uuidV4,
+      listId: alice.inboxId,
+      title: 'v4 task',
+    });
+    expect(taskV4.status).toBe(400);
+    expect(await taskV4.json()).toEqual({ error: 'invalid_uuid' });
+
+    const inlineChecklistV4 = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'inline v4',
+      checklist: [{ id: uuidV4, text: 'item' }],
+    });
+    expect(inlineChecklistV4.status).toBe(400);
+    expect(await inlineChecklistV4.json()).toEqual({ error: 'invalid_uuid' });
+
+    const created = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Valid host task',
+        dateKind: 'datetime',
+        dueDate: '2026-06-10',
+        dueTime: '09:00',
+      })
+    ).json()) as TaskDto;
+
+    const checklistV4 = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist`, {
+      id: uuidV4,
+      text: 'bad id',
+    });
+    expect(checklistV4.status).toBe(400);
+    expect(await checklistV4.json()).toEqual({ error: 'invalid_uuid' });
+
+    const reminderV4 = await apiRequest(alice, 'POST', `/tasks/${created.id}/reminders`, {
+      id: uuidV4,
+      kind: 'offset',
+      offsetMinutes: 10,
+    });
+    expect(reminderV4.status).toBe(400);
+    expect(await reminderV4.json()).toEqual({ error: 'invalid_uuid' });
+
+    // Path parameters / lookups still accept UUIDv4 (returns 404, not 400).
+    const lookupV4 = await apiRequest(alice, 'GET', `/tasks/${uuidV4}`);
+    expect(lookupV4.status).toBe(404);
+    expect(await lookupV4.json()).toEqual({ error: 'not_found' });
+  });
 });
