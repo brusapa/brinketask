@@ -38,6 +38,10 @@ services:
     environment:
       DATABASE_URL: postgres://brinketask:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/brinketask
       BRINKETASK_PUBLIC_URL: ${PUBLIC_URL:-}
+      # Login (OIDC); see docs/deployment.md. Without an issuer nobody can log in.
+      BRINKETASK_OIDC_ISSUER: ${OIDC_ISSUER:-}
+      BRINKETASK_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      BRINKETASK_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
     ports:
       - '127.0.0.1:8080:8080'
     # The app writes nothing to disk: read-only root, no capabilities, no privilege escalation.

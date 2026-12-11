@@ -10,7 +10,75 @@ Two supported ways to run it:
 - [NixOS module](#nixos) that runs the native package as a hardened systemd service.
 
 Both are built from the same Nix flake. Configuration is only through environment variables; see
-the table in the [README](../README.md#configuration).
+the table in the [README](../README.md#configuration). Login needs an OpenID Connect identity
+provider: see [Login (OIDC)](#login-oidc).
+
+## Login (OIDC)
+
+BrinkeTask has no passwords or local accounts: users log in through an OpenID Connect identity
+provider (tested with [Pocket ID](https://pocket-id.org) 2.19.3, the version in nixpkgs
+nixos-26.11; see DECISIONS.md) with the Authorization Code flow and
+PKCE (S256). Only members of one group get in.
+
+### Identity provider client
+
+Create a **confidential** client (with a client secret) at the identity provider:
+
+- **Redirect (callback) URI:** `https://tasks.example.com/auth/callback`, i.e. the public URL
+  followed by `/auth/callback` (or the value of `BRINKETASK_OIDC_REDIRECT_URI`). It must be on
+  the same origin as `BRINKETASK_PUBLIC_URL`.
+- **PKCE:** enabled (BrinkeTask always sends an S256 code challenge).
+- **Scopes:** `openid profile email groups`.
+- **Client authentication:** `client_secret_basic` (HTTP Basic at the token endpoint).
+- **Group:** create a group (default name `brinketask`) and add the users who may log in. The
+  identity provider must put the user's groups in a `groups` claim. BrinkeTask reads it from the
+  **ID token**; if the ID token has no `groups` claim at all, it reads it from the **userinfo**
+  endpoint instead. Pocket ID puts it in both.
+
+In Pocket ID: *OIDC Clients → Add OIDC Client*, set the callback URL, enable *PKCE*, leave
+*Public client* off, then create the client secret. Create the group under *User Groups*. You
+may leave the client unrestricted to groups: BrinkeTask itself answers 403 to users outside the
+group (and creates nothing for them), and checks the group again at every login.
+
+### Settings
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BRINKETASK_PUBLIC_URL` | — | Required for login. Cookies, the default redirect URI and the CSRF check derive from it |
+| `BRINKETASK_OIDC_ISSUER` | — | Issuer URL; discovery reads `<issuer>/.well-known/openid-configuration`. Must be `https://`, except `http://` on `localhost`/`127.0.0.1`/`[::1]` for local tests |
+| `BRINKETASK_OIDC_CLIENT_ID` | — | Client id |
+| `BRINKETASK_OIDC_CLIENT_SECRET` or `BRINKETASK_OIDC_CLIENT_SECRET_FILE` | — | Client secret, or a file holding it. Never logged |
+| `BRINKETASK_OIDC_REDIRECT_URI` | `${BRINKETASK_PUBLIC_URL}/auth/callback` | Must match the URI registered at the identity provider |
+| `BRINKETASK_OIDC_ALLOWED_GROUP` | `brinketask` | Group required in the `groups` claim |
+| `BRINKETASK_DEFAULT_TIME_ZONE` | `Europe/Madrid` | Time zone given to users on their first login; must be an IANA zone of a region (`Europe/Madrid`, `UTC`), not a fixed offset (`+01:00`, `Etc/GMT-1`) |
+| `BRINKETASK_TRUST_PROXY` | — | IPs or CIDR ranges of the reverse proxies in front of BrinkeTask (e.g. `127.0.0.1`, or `192.0.2.0/24,::1` for a range and IPv6 loopback). `X-Forwarded-For` is only honoured when the direct peer is one of them; it is used for the client IP stored with each session |
+
+Without `BRINKETASK_OIDC_ISSUER` the server still starts (health checks, the SPA), logs a warning
+and answers 503 on `/auth/login`: nobody can log in. There is no other way in. When the issuer is
+set, the client id, the secret and the public URL are required; startup fails otherwise.
+
+The identity provider may be down when BrinkeTask starts: discovery is retried on the next login
+(which answers 503 with a "try again" page meanwhile) and cached once it succeeds.
+
+### Sessions and cookies
+
+- The session is stored in PostgreSQL; the browser only holds a random 256-bit token in the
+  cookie `__Host-brinketask-session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`). Only
+  its SHA-256 hash is stored.
+- A session lasts 30 days from the login at most (absolute expiry), whatever the activity; then
+  the user logs in again and the group is checked again. The sliding expiry (30 days after the
+  last activity, never beyond the absolute one) and `last_seen_at` are updated at most once every
+  5 minutes.
+- Logging in replaces any previous session of that browser. `POST /auth/logout` deletes the
+  session (logout at the identity provider is not part of the MVP).
+- During a login, the transient cookie `__Host-brinketask-login` (10 minutes) binds the OIDC
+  `state` to the browser that started it.
+- Every request other than GET/HEAD must carry an `Origin` header equal to the origin of
+  `BRINKETASK_PUBLIC_URL`, or it is rejected with 403 (CSRF protection).
+- Expired sessions and login states are deleted every 15 minutes.
+
+`Secure` cookies work because browsers reach BrinkeTask over HTTPS through the reverse proxy
+(or on `http://localhost`, which browsers treat as a secure context).
 
 ## Health and operations
 
@@ -48,6 +116,10 @@ debug from the host or with a sidecar container instead.
 docker run --rm -p 127.0.0.1:8080:8080 \
   -e DATABASE_URL=postgres://brinketask:secret@db-host:5432/brinketask \
   -e BRINKETASK_PUBLIC_URL=https://tasks.example.com \
+  -e BRINKETASK_OIDC_ISSUER=https://id.example.com \
+  -e BRINKETASK_OIDC_CLIENT_ID=brinketask \
+  -e BRINKETASK_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret \
+  -v ./oidc_client_secret:/run/secrets/oidc_client_secret:ro \
   brinketask:dev
 ```
 
@@ -62,6 +134,7 @@ on `127.0.0.1:8080` only:
 ```sh
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"   # keep it: the database is initialised with it
 export PUBLIC_URL=https://tasks.example.com          # passed as BRINKETASK_PUBLIC_URL
+export OIDC_ISSUER=https://id.example.com OIDC_CLIENT_ID=brinketask OIDC_CLIENT_SECRET=...
 docker compose up -d     # or: podman compose up -d
 curl http://127.0.0.1:8080/healthz
 ```
@@ -105,10 +178,16 @@ sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, no capabilities, system call
             # through the Unix socket with peer authentication (no password needed).
             database.createLocally = true;
             # Non-secret settings; booleans become "true"/"false".
-            settings.BRINKETASK_LOG_LEVEL = "info";
-            # Secrets (later: OIDC client secret, VAPID keys) go in a file outside the Nix store,
-            # e.g. managed by sops-nix or agenix:
-            # environmentFile = "/run/secrets/brinketask.env";
+            settings = {
+              BRINKETASK_LOG_LEVEL = "info";
+              BRINKETASK_OIDC_ISSUER = "https://id.example.com";
+              BRINKETASK_OIDC_CLIENT_ID = "brinketask";
+              # nginx below runs on the same host.
+              BRINKETASK_TRUST_PROXY = "127.0.0.1";
+            };
+            # Secrets go in a file outside the Nix store, e.g. managed by sops-nix or agenix,
+            # with a line BRINKETASK_OIDC_CLIENT_SECRET=... (later also the VAPID keys):
+            environmentFile = "/run/secrets/brinketask.env";
           };
 
           services.nginx = {
@@ -142,7 +221,7 @@ new pnpm dependency hash if your nixpkgs ships a different pnpm version.
 | `port` | `8080` | Listen port. |
 | `publicUrl` | `null` | Public URL (sets `BRINKETASK_PUBLIC_URL`). |
 | `environmentFile` | `null` | systemd `EnvironmentFile` for secrets, e.g. `DATABASE_URL=...`. An absolute path string outside the Nix store (`"/run/secrets/brinketask.env"`); path literals such as `./secrets.env` are rejected because Nix would copy them into the store. |
-| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). `HOST`, `PORT`, `BRINKETASK_PUBLIC_URL` and `DATABASE_URL` are rejected; use the options above or `environmentFile`. |
+| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). `HOST`, `PORT` and `BRINKETASK_PUBLIC_URL` are rejected (use the options above), and so is every secret variable the server knows (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`; the list is `apps/server/src/secret-variables.json`): put them in `environmentFile`, or set the `<NAME>_FILE` variant to a runtime path such as `/run/secrets/oidc-client-secret`. |
 | `database.createLocally` | `false` | Provision a local PostgreSQL database and role (peer auth over the Unix socket). |
 | `database.name` / `database.user` | `"brinketask"` | Database name; `user` is always the service's (dynamic) system user and, with `createLocally`, also the database role (both names must then be equal). |
 | `openFirewall` | `false` | Open `port` in the firewall (not needed behind a local reverse proxy). |
@@ -160,6 +239,8 @@ DATABASE_URL=postgres://brinketask:secret@db.example.com:5432/brinketask
 
 `nix flake check` boots a NixOS VM with the module (`database.createLocally = true`) behind nginx
 with a self-signed certificate and checks `/livez`, `/healthz`, the API and the SPA over HTTPS,
+that `/auth/login` redirects to the configured issuer (a static discovery document served by
+nginx) with the expected login cookie, that `/api/v1/me` answers 401 and the `Origin` check,
 that a variable from a root-owned `environmentFile` reaches the service, and the sanitized 503
 health response when PostgreSQL refuses connections. An evaluation-only check
 (`checks.module-eval`) proves that `environmentFile` accepts runtime path strings and rejects path

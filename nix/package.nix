@@ -38,7 +38,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     fetcherVersion = 5;
     # Update after every pnpm-lock.yaml change: set to lib.fakeHash, build, copy the "got:" hash.
-    hash = "sha256-oYK3bl3Wbph4RYRpjX+L2S4iEFRuV6xcwKG+yY3zPgc=";
+    hash = "sha256-iPMzZxseATigtL+ynKup0KY0k64gYiBUEGOsSeK7i1w=";
   };
 
   nativeBuildInputs = [

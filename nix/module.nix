@@ -24,6 +24,11 @@ let
     else
       toString value;
 
+  # Environment variables holding secrets: the server's own list (it also accepts `<NAME>_FILE`).
+  # Set through `settings`, they would be written to the world-readable Nix store.
+  secretVariables = builtins.fromJSON (builtins.readFile ../apps/server/src/secret-variables.json);
+  secretSettings = builtins.filter (name: cfg.settings ? ${name}) secretVariables;
+
   # Environment variables owned by dedicated, typed options.
   reservedSettings = builtins.filter (name: cfg.settings ? ${name}) [
     "HOST"
@@ -104,7 +109,9 @@ in
       description = ''
         Extra environment variables for the service (see the configuration reference in the
         README). Do not put secrets here: they would end up in the world-readable Nix store; use
-        {option}`services.brinketask.environmentFile` instead. Booleans become `true`/`false`.
+        {option}`services.brinketask.environmentFile` instead. The secret variables (`DATABASE_URL`,
+        `BRINKETASK_OIDC_CLIENT_SECRET`) are rejected; a `<NAME>_FILE` variable pointing to a
+        runtime path is accepted. Booleans become `true`/`false`.
         `HOST`, `PORT` and `BRINKETASK_PUBLIC_URL` are rejected: use the
         {option}`services.brinketask.host`, {option}`services.brinketask.port` and
         {option}`services.brinketask.publicUrl` options.
@@ -157,8 +164,8 @@ in
         message = "services.brinketask.database: name and user must be equal when createLocally is true (ensureDBOwnership).";
       }
       {
-        assertion = !(cfg.settings ? DATABASE_URL);
-        message = "services.brinketask.settings.DATABASE_URL would leak credentials to the Nix store; use environmentFile.";
+        assertion = secretSettings == [ ];
+        message = "services.brinketask.settings must not set ${lib.concatStringsSep ", " secretSettings}: secrets would leak to the Nix store; use environmentFile (or the matching _FILE variable).";
       }
     ];
 

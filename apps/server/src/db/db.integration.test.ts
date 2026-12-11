@@ -27,7 +27,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     const rows = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
     `;
-    expect(rows[0]?.count).toBe(1);
+    expect(rows[0]?.count).toBe(2);
   });
 
   it('answers the health ping', async () => {

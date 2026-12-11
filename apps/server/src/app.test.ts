@@ -95,4 +95,60 @@ describe('server routes', () => {
       expect(await response.text()).toContain('<title>BrinkeTask</title>');
     }
   });
+
+  it('GET /api/v1/me answers 401 without a session', async () => {
+    const response = await healthyApp.request('/api/v1/me');
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthenticated' });
+  });
+
+  it('GET /auth/login answers 503 when login is not set up', async () => {
+    const response = await healthyApp.request('/auth/login');
+    expect(response.status).toBe(503);
+  });
+});
+
+describe('CSRF (Origin check)', () => {
+  const app = createApp({
+    logger,
+    staticDir,
+    checkDatabase: () => Promise.resolve(),
+    publicUrl: 'https://tasks.example.com',
+  });
+
+  it('rejects mutating requests without an Origin header', async () => {
+    const response = await app.request('/auth/logout', { method: 'POST' });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'invalid_origin' });
+  });
+
+  it('rejects mutating requests from another origin', async () => {
+    for (const origin of ['https://evil.example', 'http://tasks.example.com', 'null']) {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+        const response = await app.request('/api/v1/meta', { method, headers: { origin } });
+        expect(response.status).toBe(403);
+      }
+    }
+  });
+
+  it('lets same-origin mutating requests through', async () => {
+    const response = await app.request('/api/v1/unknown', {
+      method: 'POST',
+      headers: { origin: 'https://tasks.example.com' },
+    });
+    expect(response.status).toBe(404);
+  });
+
+  it('does not check GET and HEAD', async () => {
+    expect((await app.request('/api/v1/meta')).status).toBe(200);
+    expect((await app.request('/api/v1/meta', { method: 'HEAD' })).status).toBe(200);
+  });
+
+  it('rejects every mutating request when no public URL is configured', async () => {
+    const response = await healthyApp.request('/auth/logout', {
+      method: 'POST',
+      headers: { origin: 'http://localhost' },
+    });
+    expect(response.status).toBe(403);
+  });
 });

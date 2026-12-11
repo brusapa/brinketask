@@ -1,13 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { normalizeRegionTimeZone } from '@brinketask/core';
 import { z } from 'zod';
+import secretVariables from './secret-variables.json' with { type: 'json' };
+import { parseTrustedProxies } from './http/client-ip.js';
+import { isSecureOrLoopback } from './http/secure-url.js';
 
 /**
  * Environment variables that hold secrets. Each one may instead be provided through a
  * `<NAME>_FILE` variable pointing to a file with the value (Docker/Podman secrets,
- * systemd credentials, sops/agenix...).
+ * systemd credentials, sops/agenix...). The list lives in `secret-variables.json` because the
+ * NixOS module reads it too: none of these may be set through `services.brinketask.settings`.
  */
-export const SECRET_VARIABLES = ['DATABASE_URL'] as const;
+export const SECRET_VARIABLES: readonly string[] = secretVariables;
 
 const booleanFlag = (defaultValue: boolean) =>
   z
@@ -32,7 +37,46 @@ const envSchema = z.object({
   BRINKETASK_LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
+  BRINKETASK_OIDC_ISSUER: z.url({ protocol: /^https?$/ }).optional(),
+  BRINKETASK_OIDC_CLIENT_ID: z.string().min(1).optional(),
+  BRINKETASK_OIDC_CLIENT_SECRET: z.string().min(1).optional(),
+  BRINKETASK_OIDC_REDIRECT_URI: z.url({ protocol: /^https?$/ }).optional(),
+  BRINKETASK_OIDC_ALLOWED_GROUP: z.string().min(1).default('brinketask'),
+  BRINKETASK_DEFAULT_TIME_ZONE: z
+    .string()
+    .default('Europe/Madrid')
+    .transform((value, ctx) => {
+      const zone = normalizeRegionTimeZone(value);
+      if (zone === null) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'must be an IANA time zone of a region (e.g. Europe/Madrid), not a fixed offset',
+        });
+        return z.NEVER;
+      }
+      return zone;
+    }),
+  BRINKETASK_TRUST_PROXY: z
+    .string()
+    .default('')
+    .transform((value, ctx) => {
+      const result = parseTrustedProxies(value);
+      if ('error' in result) {
+        ctx.addIssue({ code: 'custom', message: result.error });
+        return z.NEVER;
+      }
+      return result.entries;
+    }),
 });
+
+/** Settings of the OpenID Connect relying party (see docs/deployment.md). */
+export interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  allowedGroup: string;
+}
 
 export interface Config {
   host: string;
@@ -42,6 +86,12 @@ export interface Config {
   migrate: boolean;
   staticDir: string;
   logLevel: z.infer<typeof envSchema>['BRINKETASK_LOG_LEVEL'];
+  /** OIDC login settings; `undefined` when `BRINKETASK_OIDC_ISSUER` is not set (nobody can log in). */
+  oidc: OidcConfig | undefined;
+  /** Time zone given to new users on their first login. */
+  defaultTimeZone: string;
+  /** IPs/CIDRs of reverse proxies whose `X-Forwarded-For` header is trusted. */
+  trustProxy: string[];
 }
 
 export class ConfigError extends Error {
@@ -99,13 +149,74 @@ export function loadConfig(env: Env = process.env): Config {
   if (issues.length > 0 || !result.success) throw new ConfigError(issues);
 
   const data = result.data;
+  const publicUrl = data.BRINKETASK_PUBLIC_URL?.replace(/\/+$/, '');
+  const oidc = oidcConfig(data, publicUrl, issues);
+  if (issues.length > 0) throw new ConfigError(issues);
   return {
     host: data.HOST,
     port: data.PORT,
     databaseUrl: data.DATABASE_URL,
-    publicUrl: data.BRINKETASK_PUBLIC_URL?.replace(/\/+$/, ''),
+    publicUrl,
     migrate: data.BRINKETASK_MIGRATE,
     staticDir: resolve(data.BRINKETASK_STATIC_DIR ?? defaultStaticDir),
     logLevel: data.BRINKETASK_LOG_LEVEL,
+    oidc,
+    defaultTimeZone: data.BRINKETASK_DEFAULT_TIME_ZONE,
+    trustProxy: data.BRINKETASK_TRUST_PROXY,
+  };
+}
+
+function oidcConfig(
+  data: z.infer<typeof envSchema>,
+  publicUrl: string | undefined,
+  issues: string[],
+): OidcConfig | undefined {
+  const issuer = data.BRINKETASK_OIDC_ISSUER;
+  const clientId = data.BRINKETASK_OIDC_CLIENT_ID;
+  const clientSecret = data.BRINKETASK_OIDC_CLIENT_SECRET;
+  if (issuer === undefined) {
+    if (clientId !== undefined || clientSecret !== undefined) {
+      issues.push('BRINKETASK_OIDC_ISSUER: is required when the other OIDC variables are set');
+    }
+    return undefined;
+  }
+  const before = issues.length;
+  if (clientId === undefined) issues.push('BRINKETASK_OIDC_CLIENT_ID: is required');
+  if (clientSecret === undefined) {
+    issues.push(
+      'BRINKETASK_OIDC_CLIENT_SECRET: is required (or BRINKETASK_OIDC_CLIENT_SECRET_FILE)',
+    );
+  }
+  if (publicUrl === undefined) {
+    issues.push('BRINKETASK_PUBLIC_URL: is required when BRINKETASK_OIDC_ISSUER is set');
+  }
+  if (!isSecureOrLoopback(new URL(issuer))) {
+    issues.push('BRINKETASK_OIDC_ISSUER: must be an https:// URL (http:// only on localhost)');
+  }
+  const redirectUri =
+    data.BRINKETASK_OIDC_REDIRECT_URI ??
+    (publicUrl === undefined ? undefined : `${publicUrl}/auth/callback`);
+  if (
+    redirectUri !== undefined &&
+    publicUrl !== undefined &&
+    new URL(redirectUri).origin !== new URL(publicUrl).origin
+  ) {
+    // The browser-binding cookie set by /auth/login is only sent back to the same origin.
+    issues.push('BRINKETASK_OIDC_REDIRECT_URI: must be on the origin of BRINKETASK_PUBLIC_URL');
+  }
+  if (
+    issues.length > before ||
+    clientId === undefined ||
+    clientSecret === undefined ||
+    redirectUri === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    issuer,
+    clientId,
+    clientSecret,
+    redirectUri,
+    allowedGroup: data.BRINKETASK_OIDC_ALLOWED_GROUP,
   };
 }

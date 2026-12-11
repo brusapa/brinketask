@@ -78,6 +78,23 @@ let
       failedAssertions (evalWith {
         settings.DATABASE_URL = "postgres://u:p@h/db";
       }) != [ ];
+
+    "settings must not contain BRINKETASK_OIDC_CLIENT_SECRET" =
+      failedAssertions (evalWith {
+        settings.BRINKETASK_OIDC_CLIENT_SECRET = "not-a-real-secret";
+      }) != [ ];
+
+    "every secret variable of the server is rejected in settings" = lib.all (
+      name:
+      failedAssertions (evalWith {
+        settings.${name} = "x";
+      }) != [ ]
+    ) (builtins.fromJSON (builtins.readFile ../../apps/server/src/secret-variables.json));
+
+    "the _FILE variant of a secret is accepted in settings" =
+      failedAssertions (evalWith {
+        settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/run/secrets/oidc-client-secret";
+      }) == [ ];
   };
 
   failures = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);

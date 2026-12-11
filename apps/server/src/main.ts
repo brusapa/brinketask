@@ -1,7 +1,11 @@
 import { serve } from '@hono/node-server';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { createApp } from './app.js';
+import { OidcProvider } from './auth/oidc.js';
+import { startPurge } from './auth/purge.js';
 import { ConfigError, loadConfig, migrationsFolder, type Config } from './config.js';
-import { createDatabasePing, createSql } from './db/client.js';
+import { createDatabasePing, createDb, createSql } from './db/client.js';
+import { createClientIpResolver } from './http/client-ip.js';
 import { runMigrations } from './db/migrate.js';
 import { createLogger } from './logger.js';
 
@@ -37,11 +41,34 @@ try {
 }
 
 const sql = createSql(config.databaseUrl, { max: 10 });
+const db = createDb(sql);
+
+// Discovery runs in the background: an unreachable identity provider must not stop the server
+// from starting; the next login retries it.
+const oidc = config.oidc ? new OidcProvider(config.oidc, logger) : undefined;
+if (oidc) {
+  oidc.warmUp();
+} else {
+  logger.warn('BRINKETASK_OIDC_ISSUER is not set: login is disabled');
+}
+
+const resolveClientIp = createClientIpResolver(config.trustProxy);
 const app = createApp({
   logger,
   staticDir: config.staticDir,
   checkDatabase: createDatabasePing(sql),
+  publicUrl: config.publicUrl,
+  auth: {
+    db,
+    oidc,
+    defaultTimeZone: config.defaultTimeZone,
+    clientIp: (c) =>
+      resolveClientIp(getConnInfo(c).remote.address, c.req.header('x-forwarded-for')),
+    now: () => new Date(),
+  },
 });
+
+const stopPurge = startPurge(db, logger);
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
   logger.info(
@@ -55,6 +82,7 @@ function shutdown(signal: NodeJS.Signals): void {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'shutting down');
+  stopPurge();
   const forceExit = setTimeout(() => {
     logger.error('graceful shutdown timed out; exiting');
     process.exit(1);

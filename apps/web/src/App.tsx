@@ -1,24 +1,44 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Meta } from '@brinketask/core';
-import { fetchMeta } from '@/api';
+import type { Me } from '@brinketask/core';
+import { fetchMe, loginUrl, logout } from '@/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
-type MetaState = { status: 'loading' } | { status: 'ok'; meta: Meta } | { status: 'error' };
+type SessionState =
+  | { status: 'loading' }
+  | { status: 'signedIn'; me: Me }
+  | { status: 'signedOut' }
+  | { status: 'error' };
+
+const buttonClass =
+  'inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50';
 
 export function App() {
   const { t } = useTranslation();
-  const [state, setState] = useState<MetaState>({ status: 'loading' });
+  const [state, setState] = useState<SessionState>({ status: 'loading' });
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchMeta(controller.signal)
-      .then((meta) => setState({ status: 'ok', meta }))
+    fetchMe(controller.signal)
+      .then((me) => setState(me ? { status: 'signedIn', me } : { status: 'signedOut' }))
       .catch(() => {
         if (!controller.signal.aborted) setState({ status: 'error' });
       });
     return () => controller.abort();
   }, []);
+
+  const signOut = () => {
+    setSigningOut(true);
+    setSignOutFailed(false);
+    logout()
+      .then(() => setState({ status: 'signedOut' }))
+      .catch(() => setSignOutFailed(true))
+      .finally(() => setSigningOut(false));
+  };
+
+  const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
   return (
     <main className="flex min-h-svh items-center justify-center p-6">
@@ -29,12 +49,50 @@ export function App() {
           </CardTitle>
           <CardDescription>{t('app.tagline')}</CardDescription>
         </CardHeader>
-        <CardContent>
-          <p className="text-muted-foreground text-sm" role="status">
-            {state.status === 'loading' && t('meta.loading')}
-            {state.status === 'ok' && t('meta.version', { version: state.meta.version })}
-            {state.status === 'error' && t('meta.error')}
-          </p>
+        <CardContent className="flex flex-col gap-4">
+          {state.status === 'loading' && (
+            <p className="text-muted-foreground text-sm" role="status">
+              {t('session.loading')}
+            </p>
+          )}
+          {state.status === 'error' && (
+            <p className="text-destructive text-sm" role="alert">
+              {t('session.error')}
+            </p>
+          )}
+          {state.status === 'signedOut' && (
+            <>
+              <p className="text-sm">{t('session.signInPrompt')}</p>
+              <a
+                className={`${buttonClass} bg-primary text-primary-foreground`}
+                href={loginUrl(here)}
+              >
+                {t('session.signIn')}
+              </a>
+            </>
+          )}
+          {state.status === 'signedIn' && (
+            <>
+              <p className="text-sm" data-testid="signed-in-as">
+                {t('session.signedInAs', {
+                  name: state.me.displayName ?? state.me.email ?? t('session.unnamed'),
+                })}
+              </p>
+              <button
+                type="button"
+                className={`${buttonClass} border bg-secondary text-secondary-foreground`}
+                onClick={signOut}
+                disabled={signingOut}
+              >
+                {t('session.signOut')}
+              </button>
+              {signOutFailed && (
+                <p className="text-destructive text-sm" role="alert">
+                  {t('session.signOutError')}
+                </p>
+              )}
+            </>
+          )}
         </CardContent>
       </Card>
     </main>

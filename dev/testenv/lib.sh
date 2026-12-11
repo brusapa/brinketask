@@ -13,10 +13,13 @@ readonly DB_VOLUME=brinketask-test-db-data
 readonly POCKET_ID_VOLUME=brinketask-test-pocket-id-data
 readonly VOLUMES=("$DB_VOLUME" "$POCKET_ID_VOLUME")
 
-# Images. Pocket ID is pinned by version tag and by the digest of its multi-arch index.
+# Images. Pocket ID is pinned by version tag and by the digest of its multi-arch index. The version
+# is the one of the `pocket-id` package in the targeted nixpkgs release (nixos-26.11: 2.19.3),
+# which is what production runs (see DECISIONS.md). up.sh refuses to switch an existing data
+# volume to another version; changing it here needs reset.sh.
 readonly POSTGRES_IMAGE=docker.io/library/postgres:18-alpine
-readonly POCKET_ID_VERSION=v3.0.0
-readonly POCKET_ID_DIGEST=sha256:1245337d448f53626d7dad60babd8971360ffc1feef7950a49664b6ba69d7002
+readonly POCKET_ID_VERSION=v2.19.3
+readonly POCKET_ID_DIGEST=sha256:189e03bb73bb86d7108fe81cbe2237c408cff2176b14cd7a39cc12a2ee8b2762
 readonly POCKET_ID_IMAGE="ghcr.io/pocket-id/pocket-id:${POCKET_ID_VERSION}@${POCKET_ID_DIGEST}"
 readonly APP_IMAGE=localhost/brinketask:dev
 
@@ -35,6 +38,8 @@ readonly OIDC_CLIENT_ID=brinketask-test
 readonly OIDC_CLIENT_NAME="BrinkeTask (test)"
 readonly OIDC_REDIRECT_URI="${APP_URL}/auth/callback"
 readonly ALLOWED_GROUP=brinketask
+# Id of the admin user Pocket ID creates for the static API key (listed among the users in v2).
+readonly STATIC_API_KEY_USER_ID=00000000-0000-0000-0000-000000000000
 
 # Paths.
 TESTENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

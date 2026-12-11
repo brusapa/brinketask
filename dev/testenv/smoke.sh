@@ -11,7 +11,9 @@
 #   - a second seed.sh run changes nothing;
 #   - with the volumes present, up.sh refuses to start when any secret a volume depends on is
 #     missing (naming the file and changing nothing), and starts again once it is restored;
-#   - up.sh stops without changing anything when a volume lookup fails with a Podman error.
+#   - up.sh stops without changing anything when a volume lookup fails with a Podman error;
+#   - Pocket ID runs the pinned version, and up.sh refuses (changing nothing, pointing to reset.sh)
+#     to start it on a volume recorded for another version or without a recorded version.
 # Exits non-zero on any failure. One-time login codes are redacted from the output.
 #
 # Usage: smoke.sh [--skip-build]   (--skip-build is passed to up.sh)
@@ -63,12 +65,12 @@ http_status() {
 # A summary of everything seed.sh manages; identical before and after a second seed.sh run means
 # the run changed nothing (ids included, so nothing was deleted and recreated).
 snapshot() {
-  jq -n \
-    --argjson users "$(api GET '/api/admin/users?pagination[limit]=100')" \
-    --argjson groups "$(api GET '/api/admin/user-groups?pagination[limit]=100')" \
-    --argjson clients "$(api GET '/api/admin/clients?pagination[limit]=100')" \
-    --argjson secrets "$(api GET "/api/admin/clients/$OIDC_CLIENT_ID/secrets")" '{
-      users: [$users.data[] | {id, username, groups: ([.userGroups[]?.name] | sort)}] | sort_by(.username),
+  jq -n --arg static "$STATIC_API_KEY_USER_ID" \
+    --argjson users "$(api GET '/api/users?pagination[limit]=100')" \
+    --argjson groups "$(api GET '/api/user-groups?pagination[limit]=100')" \
+    --argjson clients "$(api GET '/api/oidc/clients?pagination[limit]=100')" \
+    --argjson secrets "$(api GET "/api/oidc/clients/$OIDC_CLIENT_ID/secrets")" '{
+      users: [$users.data[] | select(.id != $static) | {id, username, groups: ([.userGroups[]?.name] | sort)}] | sort_by(.username),
       groups: [$groups.data[] | {id, name, userCount}] | sort_by(.name),
       clients: [$clients.data[] | {id, name}] | sort_by(.id),
       secrets: [$secrets[] | {id, prefix}] | sort_by(.id)
@@ -124,35 +126,44 @@ trap on_exit EXIT
 
 printf '\n### Assertions\n'
 
+# Podman names an image pulled by tag and digest by its digest only.
+expect "Pocket ID runs the pinned image digest" "${POCKET_ID_IMAGE%%:*}@$POCKET_ID_DIGEST" \
+  "$(podman container inspect --format '{{.ImageName}}' "$POCKET_ID_CONTAINER")"
+expect "the Pocket ID image is version ${POCKET_ID_VERSION#v}" "${POCKET_ID_VERSION#v}" \
+  "$(podman image inspect --format '{{index .Labels "org.opencontainers.image.version"}}' "$POCKET_ID_IMAGE")"
+expect ".state/pocket-id-version records $POCKET_ID_VERSION" "$POCKET_ID_VERSION" \
+  "$(cat "$STATE_DIR/pocket-id-version")"
 expect "BrinkeTask /livez answers 200" 200 "$(http_status "$APP_LOCAL/livez")"
 expect "BrinkeTask /healthz answers 200" 200 "$(http_status "$APP_LOCAL/healthz")"
 
 issuer=$(curl -s --max-time 10 "$POCKET_ID_LOCAL/.well-known/openid-configuration" | jq -r .issuer)
 expect "OIDC discovery issuer is $POCKET_ID_URL" "$POCKET_ID_URL" "$issuer"
 
-users=$(api GET '/api/admin/users?pagination[limit]=100')
-expect "Pocket ID has exactly 2 users" 2 "$(jq '.pagination.totalItems' <<<"$users")"
+# Pocket ID v2 lists the user behind the static API key (a fixed all-zero id) among the users.
+users=$(api GET '/api/users?pagination[limit]=100' |
+  jq --arg static "$STATIC_API_KEY_USER_ID" '.data |= map(select(.id != $static))')
+expect "Pocket ID has exactly 2 users (besides the static API key user)" 2 "$(jq '.data | length' <<<"$users")"
 expect "the users are alice and bob" '["alice","bob"]' "$(jq -c '[.data[].username] | sort' <<<"$users")"
 alice_id=$(jq -r '.data[] | select(.username == "alice") | .id' <<<"$users")
 bob_id=$(jq -r '.data[] | select(.username == "bob") | .id' <<<"$users")
 
 expect "alice's groups are [$ALLOWED_GROUP]" "[\"$ALLOWED_GROUP\"]" \
-  "$(api GET "/api/admin/users/$alice_id/groups" | jq -c '[.[].name] | sort')"
-expect "bob is in no group" '[]' "$(api GET "/api/admin/users/$bob_id/groups" | jq -c '[.[].name]')"
+  "$(api GET "/api/users/$alice_id/groups" | jq -c '[.[].name] | sort')"
+expect "bob is in no group" '[]' "$(api GET "/api/users/$bob_id/groups" | jq -c '[.[].name]')"
 
-group_id=$(api GET "/api/admin/user-groups?pagination[limit]=100" |
+group_id=$(api GET "/api/user-groups?pagination[limit]=100" |
   jq -r --arg g "$ALLOWED_GROUP" '.data[] | select(.name == $g) | .id')
 expect "group $ALLOWED_GROUP has exactly the member alice" '["alice"]' \
-  "$(api GET "/api/admin/user-groups/$group_id" | jq -c '[.users[].username] | sort')"
+  "$(api GET "/api/user-groups/$group_id" | jq -c '[.users[].username] | sort')"
 
 scopes='openid%20profile%20email%20groups'
 expect "alice's ID token carries groups=[$ALLOWED_GROUP]" "[\"$ALLOWED_GROUP\"]" \
-  "$(api GET "/api/admin/clients/$OIDC_CLIENT_ID/preview/$alice_id?scopes=$scopes" | jq -c '.idToken.groups')"
+  "$(api GET "/api/oidc/clients/$OIDC_CLIENT_ID/preview/$alice_id?scopes=$scopes" | jq -c '.idToken.groups')"
 expect "bob's ID token does not carry $ALLOWED_GROUP" false \
-  "$(api GET "/api/admin/clients/$OIDC_CLIENT_ID/preview/$bob_id?scopes=$scopes" |
+  "$(api GET "/api/oidc/clients/$OIDC_CLIENT_ID/preview/$bob_id?scopes=$scopes" |
     jq --arg g "$ALLOWED_GROUP" '.idToken.groups // [] | index($g) != null')"
 
-client=$(api_get_optional "/api/admin/clients/$OIDC_CLIENT_ID")
+client=$(api_get_optional "/api/oidc/clients/$OIDC_CLIENT_ID")
 if [[ -z $client ]]; then
   fail "client $OIDC_CLIENT_ID exists"
 else
@@ -163,7 +174,7 @@ else
   expect "client is confidential" false "$(jq '.isPublic' <<<"$client")"
 fi
 expect "Pocket ID has exactly 1 client" 1 \
-  "$(api GET '/api/admin/clients?pagination[limit]=100' | jq '.pagination.totalItems')"
+  "$(api GET '/api/oidc/clients?pagination[limit]=100' | jq '.pagination.totalItems')"
 
 # Client authentication at the introspection endpoint: 200 with the right secret, 401 otherwise.
 secret_header="$work/client-auth"
@@ -265,6 +276,34 @@ expect "up.sh names the volume and the status" 1 \
 expect "up.sh with a failed volume lookup generated nothing" 0 \
   "$(grep -c 'generating' "$work/guard.log" || true)"
 expect "up.sh with a failed volume lookup changed nothing" "$before" "$after"
+
+# Pocket ID version guard: a volume recorded for another version, or with no recorded version
+# (created before up.sh recorded it), must make up.sh stop before changing anything.
+printf '\n### Pocket ID version guard\n'
+cp -p -- "$STATE_DIR/pocket-id-version" "$work/hidden/pocket-id-version"
+for recorded in v0.0.0-smoke ""; do
+  if [[ -n $recorded ]]; then
+    printf '%s\n' "$recorded" >"$STATE_DIR/pocket-id-version"
+  else
+    rm -f -- "$STATE_DIR/pocket-id-version"
+  fi
+  before=$(state_fingerprint)
+  status=0
+  "$TESTENV_DIR/up.sh" --skip-build >"$work/guard.log" 2>&1 || status=$?
+  after=$(state_fingerprint)
+  sed 's/^/      | /' "$work/guard.log"
+  label=${recorded:-"no recorded version"}
+  expect "up.sh fails on a Pocket ID volume with $label" 1 "$status"
+  expect "up.sh names the version change and reset.sh ($label)" 2 \
+    "$(grep -cE "Pocket ID version changed|reset\.sh --yes" "$work/guard.log" || true)"
+  expect "up.sh with $label changed nothing" "$before" "$after"
+done
+cp -p -- "$work/hidden/pocket-id-version" "$STATE_DIR/pocket-id-version"
+rm -f -- "$work/hidden/pocket-id-version"
+status=0
+"$TESTENV_DIR/up.sh" --skip-build >"$work/guard.log" 2>&1 || status=$?
+expect "up.sh succeeds again with the recorded version restored" 0 "$status"
+expect "BrinkeTask /healthz answers 200 after the version guard checks" 200 "$(http_status "$APP_LOCAL/healthz")"
 
 echo
 if ((failures > 0)); then
