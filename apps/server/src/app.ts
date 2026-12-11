@@ -1,9 +1,13 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { version, type Meta } from '@brinketask/core';
+import { version, type Me, type Meta } from '@brinketask/core';
 import { Hono } from 'hono';
+import { sessionMiddleware } from './auth/middleware.js';
+import { createAuthRoutes, type AuthDeps } from './auth/routes.js';
 import { DatabaseTimeoutError } from './db/client.js';
+import type { AppEnv } from './http/env.js';
+import { requireSameOrigin } from './http/origin.js';
 import type { Logger } from './logger.js';
 
 export interface AppOptions {
@@ -15,10 +19,14 @@ export interface AppOptions {
    * in time.
    */
   checkDatabase: () => Promise<void>;
+  /** `BRINKETASK_PUBLIC_URL`; every non-GET/HEAD request must come from its origin. */
+  publicUrl?: string | undefined;
+  /** Login and sessions. Without it every request is anonymous and login is unavailable. */
+  auth?: Omit<AuthDeps, 'logger'> | undefined;
 }
 
-export function createApp({ logger, staticDir, checkDatabase }: AppOptions) {
-  const app = new Hono();
+export function createApp({ logger, staticDir, checkDatabase, publicUrl, auth }: AppOptions) {
+  const app = new Hono<AppEnv>();
 
   app.use(async (c, next) => {
     const start = performance.now();
@@ -39,6 +47,9 @@ export function createApp({ logger, staticDir, checkDatabase }: AppOptions) {
     return c.json({ error: 'internal_error' }, 500);
   });
 
+  // CSRF: applies to every route, including /auth/logout.
+  app.use(requireSameOrigin(publicUrl, logger));
+
   app.get('/livez', (c) => c.json({ status: 'ok' }));
 
   app.get('/healthz', async (c) => {
@@ -57,8 +68,35 @@ export function createApp({ logger, staticDir, checkDatabase }: AppOptions) {
     }
   });
 
-  const api = new Hono();
+  const resolveSession = sessionMiddleware(
+    auth?.db,
+    auth?.now ?? (() => new Date()),
+    auth?.sessionPolicy,
+  );
+  app.use('/auth/*', resolveSession);
+  app.use('/api/*', resolveSession);
+
+  if (auth) {
+    app.route('/auth', createAuthRoutes({ ...auth, logger }));
+  } else {
+    app.all('/auth/*', (c) => c.json({ error: 'login_unavailable' }, 503));
+  }
+
+  const api = new Hono<AppEnv>();
   api.get('/meta', (c) => c.json({ name: 'BrinkeTask', version } satisfies Meta));
+  api.get('/me', (c) => {
+    c.header('Cache-Control', 'no-store');
+    const session = c.get('session');
+    if (!session) return c.json({ error: 'unauthenticated' }, 401);
+    const { user } = session;
+    return c.json({
+      id: user.id,
+      displayName: user.displayName,
+      email: user.email,
+      timeZone: user.timeZone,
+      locale: user.locale,
+    } satisfies Me);
+  });
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
   app.route('/api/v1', api);
   app.all('/api/*', (c) => c.json({ error: 'not_found' }, 404));

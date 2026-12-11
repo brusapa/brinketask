@@ -118,7 +118,9 @@ export const lists = pgTable(
     ...domainColumns(),
   },
   (t) => [
-    uniqueIndex('lists_one_inbox_per_owner_key').on(t.ownerId).where(sql`${t.kind} = 'inbox'`),
+    uniqueIndex('lists_one_inbox_per_owner_key')
+      .on(t.ownerId)
+      .where(sql`${t.kind} = 'inbox'`),
     check('lists_kind_check', sql`${t.kind} IN ('normal', 'inbox')`),
     check('lists_inbox_not_in_folder_check', sql`${t.kind} <> 'inbox' OR ${t.folderId} IS NULL`),
   ],
