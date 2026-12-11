@@ -6,6 +6,8 @@ import {
   isOverdue,
   isoPlainDateSchema,
   isoPlainTimeSchema,
+  meInputSchema,
+  meResponseSchema,
   meSchema,
   offsetReminderInputSchema,
   parseIsoPlainDate,
@@ -47,24 +49,49 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
     expectErrorCodes(regionTimeZoneSchema.safeParse(123), ['invalid_time_zone']);
   });
 
-  it('meSchema validates user profile timeZone with the shared region validator', () => {
-    const parsed = meSchema.parse({
+  it('meResponseSchema accepts timeZone as a plain non-empty string while meInputSchema validates via regionTimeZoneSchema', () => {
+    const parsedResponse = meResponseSchema.parse({
       id: '01950000-0000-7000-8000-000000000001',
       displayName: 'Bruno',
       email: 'bruno@example.test',
-      timeZone: 'US/Eastern',
+      timeZone: 'Future/New_Zone',
       locale: 'en',
     });
-    expect(parsed.timeZone).toBe('America/New_York');
+    expect(parsedResponse.timeZone).toBe('Future/New_Zone');
+    expect(meSchema).toBe(meResponseSchema);
+
+    // Does not rewrite server-returned zone identifiers
     expect(
-      meSchema.safeParse({
+      meResponseSchema.parse({
         id: '01950000-0000-7000-8000-000000000001',
         displayName: null,
         email: null,
-        timeZone: '+01:00',
+        timeZone: 'Asia/Calcutta',
+        locale: 'en',
+      }).timeZone,
+    ).toBe('Asia/Calcutta');
+
+    // Empty string is still rejected
+    expect(
+      meResponseSchema.safeParse({
+        id: '01950000-0000-7000-8000-000000000001',
+        displayName: null,
+        email: null,
+        timeZone: '',
         locale: 'en',
       }).success,
     ).toBe(false);
+
+    // Input schema validates and canonicalizes timeZone with regionTimeZoneSchema
+    expect(meInputSchema.parse({ timeZone: 'Asia/Calcutta', locale: 'es' })).toEqual({
+      timeZone: 'Asia/Kolkata',
+      locale: 'es',
+    });
+    expectErrorCodes(meInputSchema.safeParse({ timeZone: '+01:00' }), ['invalid_time_zone']);
+    expectErrorCodes(meInputSchema.safeParse({ timeZone: 'SystemV/EST5' }), ['invalid_time_zone']);
+    expectErrorCodes(meInputSchema.safeParse({ locale: '' }), ['invalid_locale']);
+    expectErrorCodes(meInputSchema.safeParse({ timezone: 'Europe/Madrid' }), ['unknown_field']);
+    expectErrorCodes(meInputSchema.safeParse(null), ['invalid_me_input']);
   });
 
   it('isoPlainDateSchema and isoPlainTimeSchema validate civil dates and wall-clock times', () => {
@@ -371,28 +398,24 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
   });
 
   it('directly exported reminder schemas emit stable error codes without leaking English Zod defaults', () => {
-    expectErrorCodes(
-      offsetReminderInputSchema.safeParse({ kind: 'allday', offsetMinutes: 10 }),
-      ['invalid_reminder_kind'],
-    );
-    expectErrorCodes(
-      allDayReminderInputSchema.safeParse({ kind: 'offset', daysBefore: 1 }),
-      ['invalid_reminder_kind'],
-    );
+    expectErrorCodes(offsetReminderInputSchema.safeParse({ kind: 'allday', offsetMinutes: 10 }), [
+      'invalid_reminder_kind',
+    ]);
+    expectErrorCodes(allDayReminderInputSchema.safeParse({ kind: 'offset', daysBefore: 1 }), [
+      'invalid_reminder_kind',
+    ]);
     expectErrorCodes(offsetReminderInputSchema.safeParse(null), ['invalid_reminder']);
     expectErrorCodes(allDayReminderInputSchema.safeParse('bad'), ['invalid_reminder']);
     expectErrorCodes(
       offsetReminderInputSchema.safeParse({ kind: 'offset', offsetMinutes: Number.NaN }),
       ['invalid_offset_minutes'],
     );
-    expectErrorCodes(
-      offsetReminderInputSchema.safeParse({ kind: 'offset', offsetMinutes: 1.5 }),
-      ['invalid_offset_minutes'],
-    );
-    expectErrorCodes(
-      allDayReminderInputSchema.safeParse({ kind: 'allday', daysBefore: 1.5 }),
-      ['invalid_days_before'],
-    );
+    expectErrorCodes(offsetReminderInputSchema.safeParse({ kind: 'offset', offsetMinutes: 1.5 }), [
+      'invalid_offset_minutes',
+    ]);
+    expectErrorCodes(allDayReminderInputSchema.safeParse({ kind: 'allday', daysBefore: 1.5 }), [
+      'invalid_days_before',
+    ]);
     expectErrorCodes(taskDateInputSchema.safeParse(null), ['invalid_date_kind']);
     expectErrorCodes(taskRecurrenceInputSchema.safeParse(null), ['invalid_recurrence']);
     expectErrorCodes(remindersListInputSchema.safeParse('not-an-array'), ['invalid_reminders']);

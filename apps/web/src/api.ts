@@ -1,4 +1,4 @@
-import { meSchema, metaSchema, type Me, type Meta } from '@brinketask/core';
+import { meResponseSchema, metaSchema, type Me, type Meta } from '@brinketask/core';
 
 export async function fetchMeta(signal?: AbortSignal): Promise<Meta> {
   const response = await fetch('/api/v1/meta', {
@@ -18,7 +18,7 @@ export async function fetchMe(signal?: AbortSignal): Promise<Me | null> {
   });
   if (response.status === 401) return null;
   if (!response.ok) throw new Error(`GET /api/v1/me failed with ${response.status}`);
-  return meSchema.parse(await response.json());
+  return meResponseSchema.parse(await response.json());
 }
 
 /** Ends the session. The browser sends the Origin header the server checks (CSRF). */

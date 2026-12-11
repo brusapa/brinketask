@@ -202,3 +202,17 @@ export type ReminderInput = z.infer<typeof reminderInputSchema>;
 export const remindersListInputSchema = z
   .array(reminderInputSchema, { error: 'invalid_reminders' })
   .max(MAX_REMINDERS_PER_TASK, { error: 'too_many_reminders' });
+
+/**
+ * Zod schema for `/api/v1/me` profile update inputs.
+ * Validates and canonicalizes `timeZone` through {@link regionTimeZoneSchema}.
+ */
+export const meInputSchema = z.strictObject(
+  {
+    timeZone: regionTimeZoneSchema.optional(),
+    locale: z.string({ error: 'invalid_locale' }).min(1, { error: 'invalid_locale' }).optional(),
+  },
+  { error: strictObjectError('invalid_me_input') },
+);
+
+export type MeInput = z.infer<typeof meInputSchema>;

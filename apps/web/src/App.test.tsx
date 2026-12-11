@@ -68,6 +68,15 @@ describe('App', () => {
     expect(await screen.findByText('Signed in as alice@example.com')).toBeInTheDocument();
   });
 
+  it('accepts a server-returned timeZone string without browser ICU re-validation', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(Response.json({ ...alice, timeZone: 'Future/New_Zone' }))),
+    );
+    await renderApp();
+    expect(await screen.findByText('Signed in as Alice Test')).toBeInTheDocument();
+  });
+
   it('shows an error when the server is unreachable', async () => {
     vi.stubGlobal(
       'fetch',

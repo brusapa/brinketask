@@ -1,6 +1,6 @@
 export { version } from './version.js';
 export { metaSchema, type Meta } from './meta.js';
-export { meSchema, type Me } from './me.js';
+export { meResponseSchema, meSchema, type Me } from './me.js';
 export {
   RecurrenceExhaustedError,
   RecurrenceValidationError,
@@ -93,6 +93,7 @@ export {
   dateKindSchema,
   isoPlainDateSchema,
   isoPlainTimeSchema,
+  meInputSchema,
   offsetReminderInputSchema,
   regionTimeZoneSchema,
   reminderInputSchema,
@@ -101,6 +102,7 @@ export {
   rruleStringSchema,
   taskDateInputSchema,
   taskRecurrenceInputSchema,
+  type MeInput,
   type ReminderInput,
   type TaskDateInput,
   type TaskRecurrenceInput,

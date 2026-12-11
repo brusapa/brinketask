@@ -8,7 +8,7 @@ Binding product and edge-case semantics live in [DECISIONS.md](../../DECISIONS.m
 
 - `@brinketask/core` never imports a Temporal polyfill and never touches `globalThis.Temporal` at module load time.
 - Target server runtime is Node >= 26 (native `Temporal`). For Node 24 LTS (including the current Nix package) and Vitest runs, a guarded `await import('temporal-polyfill/global')` runs once at startup (`apps/server/src/ensure-temporal.ts` imported first in `apps/server/src/main.ts`, and in the core/server Vitest setups).
-- Pure string validators (`normalizeRegionTimeZone`, `isValidIsoPlainDateString`, `isValidIsoPlainTimeString`, `regionTimeZoneSchema`, `meSchema`, `taskDateInputSchema`) do not require `Temporal`.
+- Pure string validators (`isValidIsoPlainDateString`, `isValidIsoPlainTimeString`, `meResponseSchema`, `meSchema`) do not require `Temporal`; `normalizeRegionTimeZone` runs a lazy `Temporal` resolution check only when `globalThis.Temporal` is defined (never at module top level).
 
 ## Module Map & Public API
 
@@ -16,7 +16,7 @@ All symbols are exported from `@brinketask/core` (`packages/core/src/index.ts`).
 
 ### Time Zones (`time-zone.ts`)
 
-- `normalizeRegionTimeZone(value)` — single shared validator used by configuration, `/api/v1/me`, Zod schemas, and recurrence. Case-normalizes IANA ids, maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, etc.) to `UTC`, resolves IANA links to the runtime's primary id where supported (e.g. `US/Eastern` → `America/New_York`), and rejects fixed offsets (`+01:00`, `-0530`, `Z`) and `Etc/GMT±N` / `GMT±N` with `null`.
+- `normalizeRegionTimeZone(value)` — single shared validator used by configuration, `/api/v1/me` inputs, Zod input schemas, and recurrence. Case-normalizes IANA ids, maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, etc.) to `UTC`, resolves IANA links and CLDR legacy aliases to their IANA primary id (`US/Eastern` → `America/New_York`, `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`), rejects fixed offsets (`+01:00`, `-0530`, `Z`), `Etc/GMT±N` / `GMT±N`, and identifiers outside the supported primary set or unsupported by `Temporal` (e.g. `SystemV/EST5`) with `null`, and memoizes validated zones in a bounded `Map`.
 - `validateIanaTimeZone(timeZone)` — throwing wrapper (`RecurrenceValidationError`, `code: 'invalid_time_zone'`).
 - `resolveEffectiveZone(taskTimeZone, userTimeZone)` — returns pinned zone if set, else profile zone (both normalized).
 
@@ -64,7 +64,8 @@ All helpers take an explicit `now: Temporal.Instant` and never read the system c
 ### Typed Errors (`errors.ts`) & Zod Input Schemas (`schemas.ts`)
 
 - Errors for API 400 mapping: `RecurrenceValidationError` (base, with `.code`), `RRuleParseError` (subclass), `RecurrenceExhaustedError`, `ReminderValidationError` (`.code`: `'incompatible_reminder_kind' | 'invalid_offset_minutes' | 'invalid_days_before'`).
-- Zod schemas emit stable snake_case error codes (no English UI strings):
-  - `regionTimeZoneSchema`, `isoPlainDateSchema`, `isoPlainTimeSchema`, `dateKindSchema`, `taskDateInputSchema`
+- Zod input schemas are strict (`unknown_field` / `invalid_reminder_shape`) and emit stable snake_case error codes (no English UI strings):
+  - `regionTimeZoneSchema`, `isoPlainDateSchema`, `isoPlainTimeSchema`, `dateKindSchema`, `taskDateInputSchema`, `meInputSchema`
   - `repeatFromSchema`, `rruleStringSchema`, `taskRecurrenceInputSchema`
   - `offsetReminderInputSchema`, `allDayReminderInputSchema`, `reminderInputSchema`, `remindersListInputSchema`
+- Response schemas (`meResponseSchema` / `meSchema`, `metaSchema`) accept `timeZone` as a plain non-empty string so browsers do not re-validate server-accepted zones against client ICU data.
