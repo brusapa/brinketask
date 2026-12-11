@@ -568,28 +568,73 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
 
     it('writes activity once when two eligible requests race', async () => {
       const { sessionToken } = await login(alice);
+      const sessionId = hashToken(sessionToken ?? '');
       const [{ created_at: createdAt } = {}] = await sql`SELECT created_at FROM sessions`;
       const loginAt = (createdAt as Date).getTime();
-      // Count the writes, and hold each one long enough for the other request to read the old
-      // row and queue its own UPDATE behind the row lock.
+
+      const waitForBlockedUpdates = async (lockPid: number, expected: number): Promise<void> => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const [row] = await sql<{ count: number }[]>`
+            WITH RECURSIVE blocked(pid) AS (
+              SELECT a.pid
+              FROM pg_stat_activity a
+              WHERE a.datname = current_database()
+                AND ${lockPid}::int = ANY(pg_blocking_pids(a.pid))
+              UNION
+              SELECT a.pid
+              FROM pg_stat_activity a
+              JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+              WHERE a.datname = current_database()
+            )
+            SELECT count(*)::int AS count
+            FROM blocked b
+            JOIN pg_stat_activity a ON a.pid = b.pid
+            WHERE a.state = 'active'
+              AND a.wait_event_type = 'Lock'
+              AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = b.pid AND NOT l.granted)
+          `;
+          if ((row?.count ?? 0) >= expected) return;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        throw new Error(`timed out waiting for ${expected} blocked session UPDATE(s)`);
+      };
+
+      // Count actual UPDATE writes without relying on sleeps to overlap the two requests.
       await sql.unsafe(`
         CREATE TABLE IF NOT EXISTS brinketask_test_bumps (at timestamptz);
         TRUNCATE brinketask_test_bumps;
-        CREATE OR REPLACE FUNCTION brinketask_test_slow_bump() RETURNS trigger AS $$
-        BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$ LANGUAGE plpgsql;
         CREATE OR REPLACE FUNCTION brinketask_test_count_bump() RETURNS trigger AS $$
         BEGIN INSERT INTO brinketask_test_bumps VALUES (NEW.last_seen_at); RETURN NULL; END
         $$ LANGUAGE plpgsql;
-        CREATE TRIGGER brinketask_test_slow_bump BEFORE UPDATE ON sessions
-          FOR EACH ROW EXECUTE FUNCTION brinketask_test_slow_bump();
         CREATE TRIGGER brinketask_test_count_bump AFTER UPDATE ON sessions
           FOR EACH ROW EXECUTE FUNCTION brinketask_test_count_bump();
       `);
       try {
-        // Both requests are due for a bump; the later one runs second.
-        const first = resolveSession(db, sessionToken, new Date(loginAt + 6 * MINUTE));
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        const second = resolveSession(db, sessionToken, new Date(loginAt + 7 * MINUTE));
+        let first: ReturnType<typeof resolveSession> | undefined;
+        let second: ReturnType<typeof resolveSession> | undefined;
+        // Hold a row lock on the session so both requests read the stale last_seen_at and block
+        // at their UPDATE statements before we release them to race on the SQL cutoff predicate.
+        try {
+          await sql.begin(async (tx) => {
+            const [locked] = await tx<{ pid: number }[]>`
+              SELECT pg_backend_pid() AS pid FROM sessions WHERE id = ${sessionId} FOR UPDATE
+            `;
+            const lockPid = locked?.pid;
+            if (lockPid === undefined) throw new Error('session row not found for locking');
+
+            first = resolveSession(db, sessionToken, new Date(loginAt + 6 * MINUTE));
+            await waitForBlockedUpdates(lockPid, 1);
+
+            second = resolveSession(db, sessionToken, new Date(loginAt + 7 * MINUTE));
+            await waitForBlockedUpdates(lockPid, 2);
+          });
+        } catch (error) {
+          // sql.begin has rolled back and released the row lock, so started calls settle cleanly.
+          await Promise.allSettled([first, second]);
+          throw error;
+        }
+
         const results = await Promise.all([first, second]);
         expect(results.every((result) => result !== null)).toBe(true);
         const bumps = await sql`SELECT at FROM brinketask_test_bumps`;
@@ -597,8 +642,8 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
         expect((bumps[0]?.at as Date).getTime()).toBe(loginAt + 6 * MINUTE);
       } finally {
         await sql.unsafe(`
-          DROP TRIGGER IF EXISTS brinketask_test_slow_bump ON sessions;
           DROP TRIGGER IF EXISTS brinketask_test_count_bump ON sessions;
+          DROP FUNCTION IF EXISTS brinketask_test_count_bump();
           DROP TABLE IF EXISTS brinketask_test_bumps;
         `);
       }
