@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Temporal as PolyfillTemporal } from 'temporal-polyfill/implementation';
+import { Temporal as JsTemporalPolyfill } from '@js-temporal/polyfill';
+import { classifyExistingTemporal, temporalSource } from '../src/ensure-temporal.ts';
 import {
+  assertHasOccurrence,
   buildEditorRRule,
   computeReminderFireAt,
   nextOccurrence,
@@ -235,11 +238,18 @@ describe('Day 29-31 clamping (RFC 7529 SKIP=BACKWARD) vs RFC 5545 SKIP=OMIT', ()
       ],
     },
     {
-      name: 'non-leap year 2026 implicit FREQ=MONTHLY with SKIP=BACKWARD anchored on Jan 31 (no drift)',
-      rrule: buildEditorRRule({ preset: 'monthly', anchorDay: 31 }),
+      name: 'non-leap year 2026 implicit monthly preset (unconditional SKIP=BACKWARD) anchored on Jan 31 -> Feb 28 (no drift)',
+      rrule: buildEditorRRule({ preset: 'monthly' }),
       seriesStart: '2026-01-31',
       steps: 4,
       expected: ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31'],
+    },
+    {
+      name: 'implicit yearly preset (unconditional SKIP=BACKWARD) anchored on Feb 29 2028 -> Feb 28 2029 -> Feb 29 2032',
+      rrule: buildEditorRRule({ preset: 'yearly' }),
+      seriesStart: '2028-02-29',
+      steps: 4,
+      expected: ['2028-02-29', '2029-02-28', '2030-02-28', '2031-02-28', '2032-02-29'],
     },
     {
       name: 'leap year 2024 explicit BYMONTHDAY=31 with SKIP=BACKWARD -> Feb 29 -> Mar 31',
@@ -547,12 +557,12 @@ describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressio
   });
 
   it('UNTIL-bounded series ends cleanly when final period has no match (GPT-I1 regression)', () => {
-    // Feb 2026 has no 5th Monday; INTERVAL=400 jumps to 2426 (> UNTIL=20260228).
+    // Feb 2026 has no 5th Monday; INTERVAL=200 jumps to 2226 (> UNTIL=20260228).
     const res = nextOccurrence(
       {
         dateKind: 'allday',
         dueDate: pd('2026-02-01'),
-        rrule: 'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;UNTIL=20260228',
+        rrule: 'FREQ=YEARLY;INTERVAL=200;BYMONTH=2;BYDAY=5MO;UNTIL=20260228',
         repeatFrom: 'due',
         seriesStart: pd('2026-02-01'),
         occurrenceCount: 0,
@@ -586,20 +596,180 @@ describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressio
     });
   });
 
-  it('unsatisfiable rule without UNTIL raises typed RecurrenceExhaustedError in nextOccurrence (Claude-M2)', () => {
+  it('on complete/skip, exhaustion ENDS the series (reason=count when COUNT is set, else exhausted) instead of throwing (GPT-1 + Claude-M2)', () => {
+    // COUNT-bounded with no remaining match within horizon (in-bounds counterpart of GPT-1: Feb 2026 & Feb 2226 have no 5th Monday, 2426 > horizon)
+    const countExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-02-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=200;BYMONTH=2;BYDAY=5MO;COUNT=2',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-02-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(countExhausted).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    // COUNT-bounded unsatisfiable rule from 2027 ends with reason='count'
+    const countUnsatisfiable = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2027-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU;COUNT=2',
+        repeatFrom: 'due',
+        seriesStart: pd('2027-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2027-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(countUnsatisfiable).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    // Unbounded unsatisfiable rule ends with reason='exhausted' on completion (never throws)
+    const unboundedExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2027-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU',
+        repeatFrom: 'due',
+        seriesStart: pd('2027-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2027-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(unboundedExhausted).toEqual({
+      status: 'ended',
+      reason: 'exhausted',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    // Create/update-time validation still rejects unsatisfiable rules with RecurrenceExhaustedError
     expect(() =>
-      nextOccurrence(
-        {
-          dateKind: 'allday',
-          dueDate: pd('2027-01-01'),
-          rrule: 'FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU',
-          repeatFrom: 'due',
-          seriesStart: pd('2027-01-01'),
-          occurrenceCount: 0,
-        },
-        { completedAt: inst('2027-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
-      ),
+      assertHasOccurrence('FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU', pd('2027-01-01')),
     ).toThrow(RecurrenceExhaustedError);
+
+    // Multi-step YEARLY;INTERVAL=150;COUNT=5 hits 200-year horizon on 2nd completion -> ended/count (and unbounded -> ended/exhausted)
+    const step1 = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150;COUNT=5',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    ) as NextOccurrenceActive;
+    expect(step1.status).toBe('next');
+    expect(step1.dueDate.toString()).toBe('2176-01-01');
+
+    const step2Count = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2176-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150;COUNT=5',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 1,
+      },
+      { completedAt: inst('2176-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(step2Count).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 2,
+      skippedOverdueCount: 0,
+    });
+
+    const step2Unbounded = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2176-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 1,
+      },
+      { completedAt: inst('2176-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(step2Unbounded).toEqual({
+      status: 'ended',
+      reason: 'exhausted',
+      occurrenceCount: 2,
+      skippedOverdueCount: 0,
+    });
+
+    // Completion-mode horizon exhaustion ends cleanly instead of throwing
+    const completionCountExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150;COUNT=5',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      { horizonYears: 100 },
+    );
+    expect(completionCountExhausted).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    const completionUnboundedExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      { horizonYears: 100 },
+    );
+    expect(completionUnboundedExhausted).toEqual({
+      status: 'ended',
+      reason: 'exhausted',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    // Rules whose YEARLY INTERVAL exceeds the 200-year horizon are rejected up front at parse time
+    for (const rrule of [
+      'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2',
+      'FREQ=YEARLY;INTERVAL=300;COUNT=5',
+    ]) {
+      for (const repeatFrom of ['due', 'completion'] as const) {
+        expect(() =>
+          nextOccurrence(
+            {
+              dateKind: 'allday',
+              dueDate: pd('2026-02-01'),
+              rrule,
+              repeatFrom,
+              seriesStart: pd('2026-02-01'),
+              occurrenceCount: 0,
+            },
+            { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+          ),
+        ).toThrow(RRuleParseError);
+      }
+    }
   });
 
   it('overdue jump past UNTIL ends series with reason=until', () => {
@@ -868,6 +1038,11 @@ describe('repeat_from=completion', () => {
 
   const invalidCompletionRules: ReadonlyArray<{ readonly name: string; readonly rrule: string }> = [
     { name: 'WEEKLY with BYDAY', rrule: 'FREQ=WEEKLY;BYDAY=MO' },
+    { name: 'WEEKLY with explicit WKST=SU', rrule: 'FREQ=WEEKLY;WKST=SU' },
+    { name: 'WEEKLY with explicit default WKST=MO', rrule: 'FREQ=WEEKLY;WKST=MO' },
+    { name: 'MONTHLY with RSCALE=GREGORIAN;SKIP=OMIT', rrule: 'RSCALE=GREGORIAN;SKIP=OMIT;FREQ=MONTHLY' },
+    { name: 'MONTHLY with RSCALE=GREGORIAN;SKIP=BACKWARD', rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY' },
+    { name: 'MONTHLY with RSCALE=GREGORIAN only', rrule: 'RSCALE=GREGORIAN;FREQ=MONTHLY' },
     { name: 'MONTHLY with BYMONTHDAY', rrule: 'FREQ=MONTHLY;BYMONTHDAY=15' },
     { name: 'MONTHLY with INTERVAL and BYMONTHDAY', rrule: 'FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=15' },
     { name: 'MONTHLY with ordinal BYDAY', rrule: 'FREQ=MONTHLY;BYDAY=-1FR' },
@@ -935,16 +1110,52 @@ describe('repeat_from=completion', () => {
   });
 });
 
-describe('IANA time zone validation (rejects fixed offsets)', () => {
-  it('accepts named IANA time zones and UTC', () => {
+describe('IANA time zone validation (canonicalization & rejects fixed offsets / Etc/GMT±N)', () => {
+  it('accepts regional IANA time zones and UTC and returns canonical timeZoneId (case-folding)', () => {
     expect(validateIanaTimeZone('UTC')).toBe('UTC');
+    expect(validateIanaTimeZone('utc')).toBe('UTC');
     expect(validateIanaTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
-    expect(validateIanaTimeZone('America/New_York')).toBe('America/New_York');
-    expect(resolveEffectiveZone(null, 'UTC')).toBe('UTC');
-    expect(resolveEffectiveZone('Europe/Madrid', 'UTC')).toBe('Europe/Madrid');
+    expect(validateIanaTimeZone('europe/madrid')).toBe('Europe/Madrid');
+    expect(validateIanaTimeZone('AMERICA/NEW_YORK')).toBe('America/New_York');
+    expect(resolveEffectiveZone(null, 'utc')).toBe('UTC');
+    expect(resolveEffectiveZone(null, 'europe/madrid')).toBe('Europe/Madrid');
+    expect(resolveEffectiveZone('america/new_york', 'utc')).toBe('America/New_York');
+
+    const res = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('2026-01-10'),
+        dueTime: pt('09:00'),
+        timeZone: 'america/new_york',
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-10'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-10T15:00:00Z'), userTimeZone: 'europe/madrid' },
+    ) as NextOccurrenceActive;
+    expect(res.status).toBe('next');
+    expect(res.timeZone).toBe('America/New_York');
+    expect(res.resolvedZdt?.timeZoneId).toBe('America/New_York');
   });
 
-  const rejectedZones = ['+01:00', '-05:00', '+00:00', '+0100', 'Z', 'Invalid/Zone', ''];
+  const rejectedZones = [
+    '+01:00',
+    '-05:00',
+    '+00:00',
+    '+0100',
+    'Z',
+    'Etc/GMT+5',
+    'Etc/GMT-5',
+    'Etc/GMT+0',
+    'Etc/GMT-0',
+    'Etc/GMT+12',
+    'etc/gmt+5',
+    'GMT+0',
+    'GMT-0',
+    'Invalid/Zone',
+    '',
+  ];
 
   it.each(rejectedZones)('rejects invalid or fixed-offset zone: "%s"', (tz) => {
     expect(() => validateIanaTimeZone(tz)).toThrow(RecurrenceValidationError);
@@ -1225,6 +1436,24 @@ describe('reminder fire_at computation', () => {
       userTimeZone: 'Europe/Madrid',
       offsetMinutes: 1440,
       expectedFireAt: '2026-10-24T07:00:00Z',
+    },
+    {
+      name: 'Europe/Madrid spring-forward: 1 day before (1440 min) due 2026-03-29 02:30 (in DST gap) uses civil parts -> 2026-03-28 02:30+01:00 (01:30Z)',
+      dueDate: '2026-03-29',
+      dueTime: '02:30',
+      taskTimeZone: null,
+      userTimeZone: 'Europe/Madrid',
+      offsetMinutes: 1440,
+      expectedFireAt: '2026-03-28T01:30:00Z',
+    },
+    {
+      name: 'Europe/Madrid spring-forward: 1 day + 30 min before (1470 min) due 2026-03-29 02:30 -> 2026-03-28 02:00+01:00 (01:00Z)',
+      dueDate: '2026-03-29',
+      dueTime: '02:30',
+      taskTimeZone: null,
+      userTimeZone: 'Europe/Madrid',
+      offsetMinutes: 1470,
+      expectedFireAt: '2026-03-28T01:00:00Z',
     },
     {
       name: 'Europe/Madrid spring-forward: 1 day before 2026-03-30 02:30 lands in gap -> 2026-03-29 03:30+02:00 (01:30Z)',
@@ -1509,6 +1738,28 @@ describe('temporal-polyfill parity (simulating Node 24 / Safari without native T
       dayBeforeDstFireAt: '2026-03-28T08:00:00Z',
       allDayDefaultFireAt: '2026-03-29T04:00:00Z',
     });
+  });
+
+  it('classifies native Temporal vs known polyfills vs custom pre-existing implementations (GPT-4)', () => {
+    expect(classifyExistingTemporal(PolyfillTemporal)).toBe('polyfill');
+    expect(classifyExistingTemporal(JsTemporalPolyfill)).toBe('polyfill');
+    expect(
+      classifyExistingTemporal({
+        PlainDate: class FakePlainDate {
+          static from() {
+            return {};
+          }
+        },
+        ZonedDateTime: class FakeZonedDateTime {},
+        Instant: class FakeInstant {},
+      }),
+    ).toBe('pre-existing');
+
+    // Runtime temporalSource matches whether globalThis.Temporal is genuinely native or a polyfill
+    const isActuallyNative = Function.prototype.toString
+      .call(globalThis.Temporal.PlainDate)
+      .includes('[native code]');
+    expect(temporalSource).toBe(isActuallyNative ? 'native' : 'polyfill');
   });
 
   it('rejects BYMONTHDAY=-2 with RRuleParseError', () => {

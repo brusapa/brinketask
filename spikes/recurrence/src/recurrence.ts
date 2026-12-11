@@ -5,6 +5,7 @@ import {
   RecurrenceExhaustedError,
   RecurrenceValidationError,
   type ParsedRRule,
+  type RRulePartKey,
 } from './rrule.ts';
 
 export type RepeatFrom = 'due' | 'completion';
@@ -62,10 +63,15 @@ export interface NextOccurrenceActive {
 
 export interface NextOccurrenceEnded {
   readonly status: 'ended';
-  readonly reason: 'count' | 'until';
+  readonly reason: 'count' | 'until' | 'exhausted';
   /** Final total consumed occurrences including the completed one and any omitted overdue ones. */
   readonly occurrenceCount: number;
   readonly skippedOverdueCount: number;
+}
+
+export interface NextOccurrenceOptions {
+  /** Override calendar horizon cap in years (defaults to `DEFAULT_HORIZON_YEARS` = 200). */
+  readonly horizonYears?: number;
 }
 
 export type NextOccurrenceResult = NextOccurrenceActive | NextOccurrenceEnded;
@@ -111,78 +117,114 @@ const MINUTES_PER_DAY = 1440;
 
 /**
  * Matches named IANA time zone identifiers (e.g. `Europe/Madrid`, `America/New_York`,
- * `Etc/GMT+5`, `UTC`) and rejects fixed numeric offsets (`+01:00`, `-05:00`),
- * ISO datetime strings with bracketed annotations, and whitespace.
+ * `UTC`) and rejects fixed numeric offsets (`+01:00`, `-05:00`), ISO datetime strings
+ * with bracketed annotations, and whitespace.
  */
 const IANA_TIME_ZONE_RE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
 
 /**
- * Validates that `timeZone` is a recognized named IANA time zone (or `UTC`),
- * rejecting fixed-offset identifiers like `+01:00` or `-05:00` and unknown names.
+ * Matches fixed-offset aliases like `Etc/GMT+5`, `Etc/GMT-2`, `Etc/GMT+0`, `GMT+0`.
+ * Rejected so users pick real regional IANA time zones (or `UTC`).
+ */
+const FIXED_OFFSET_ALIAS_RE = /^(?:Etc\/)?GMT[+-]\d+$/i;
+
+const COMPLETION_MODE_ALLOWED_PARTS: ReadonlySet<RRulePartKey> = new Set<RRulePartKey>([
+  'FREQ',
+  'INTERVAL',
+  'COUNT',
+  'UNTIL',
+]);
+
+/**
+ * Validates that `timeZone` is a recognized regional IANA time zone (or `UTC`),
+ * rejecting fixed-offset identifiers (`+01:00`, `-05:00`, `Z`, `Etc/GMT±N`) and
+ * unknown names. Returns the canonical IANA `timeZoneId` (e.g. `"europe/madrid"` →
+ * `"Europe/Madrid"`, `"utc"` → `"UTC"`).
  */
 export function validateIanaTimeZone(timeZone: string): string {
   if (
     timeZone.length === 0 ||
     timeZone === 'Z' ||
     timeZone === 'z' ||
-    !IANA_TIME_ZONE_RE.test(timeZone)
+    !IANA_TIME_ZONE_RE.test(timeZone) ||
+    FIXED_OFFSET_ALIAS_RE.test(timeZone)
   ) {
     throw new RecurrenceValidationError(
-      `Time zone must be a named IANA identifier or "UTC" (fixed offsets are not allowed), got "${timeZone}"`,
+      `Time zone must be a regional IANA identifier or "UTC" (fixed offsets and Etc/GMT±N aliases are not allowed), got "${timeZone}"`,
     );
   }
 
+  let canonicalId: string;
   try {
     const resolved = Temporal.Instant.fromEpochNanoseconds(0n).toZonedDateTimeISO(timeZone);
-    if (resolved.timeZoneId.startsWith('+') || resolved.timeZoneId.startsWith('-')) {
-      throw new RecurrenceValidationError(
-        `Fixed-offset time zone is not allowed, got "${timeZone}"`,
-      );
-    }
+    canonicalId = resolved.timeZoneId;
   } catch (err) {
-    if (err instanceof RecurrenceValidationError) {
-      throw err;
-    }
     if (err instanceof RangeError) {
       throw new RecurrenceValidationError(`Unknown IANA time zone: "${timeZone}"`);
     }
     throw err;
   }
 
-  return timeZone;
+  if (
+    canonicalId.startsWith('+') ||
+    canonicalId.startsWith('-') ||
+    FIXED_OFFSET_ALIAS_RE.test(canonicalId)
+  ) {
+    throw new RecurrenceValidationError(
+      `Fixed-offset time zone is not allowed, got "${timeZone}"`,
+    );
+  }
+
+  return canonicalId;
 }
 
 /**
  * Validates that a parsed RRULE is compatible with `repeatFrom`.
  *
- * `repeat_from=completion` is only valid for plain interval rules (FREQ + INTERVAL,
- * optional COUNT/UNTIL, no BYDAY / BYMONTHDAY / BYMONTH).
+ * `repeat_from=completion` allows ONLY `FREQ`, `INTERVAL`, `COUNT`, and `UNTIL`
+ * (rejecting `WKST`, `RSCALE`, `SKIP`, `BYDAY`, `BYMONTHDAY`, and `BYMONTH`,
+ * even when given default values like `WKST=MO` or `RSCALE=GREGORIAN;SKIP=OMIT`).
  */
 export function validateRepeatFromRule(rule: ParsedRRule, repeatFrom: RepeatFrom): void {
-  if (
-    repeatFrom === 'completion' &&
-    (rule.byDay !== undefined || rule.byMonthDay !== undefined || rule.byMonth !== undefined)
-  ) {
+  if (repeatFrom !== 'completion') {
+    return;
+  }
+
+  const disallowed = new Set<string>();
+  if (rule.presentParts !== undefined) {
+    for (const key of rule.presentParts) {
+      if (!COMPLETION_MODE_ALLOWED_PARTS.has(key)) {
+        disallowed.add(key);
+      }
+    }
+  }
+  if (rule.rscale !== undefined) disallowed.add('RSCALE');
+  if (rule.skip !== 'OMIT') disallowed.add('SKIP');
+  if (rule.wkst !== 'MO') disallowed.add('WKST');
+  if (rule.byDay !== undefined) disallowed.add('BYDAY');
+  if (rule.byMonthDay !== undefined) disallowed.add('BYMONTHDAY');
+  if (rule.byMonth !== undefined) disallowed.add('BYMONTH');
+
+  if (disallowed.size > 0) {
     throw new RecurrenceValidationError(
-      'repeat_from=completion is only valid for plain interval rules (no BYDAY, BYMONTHDAY, or BYMONTH)',
+      `repeat_from=completion only allows FREQ, INTERVAL, COUNT, and UNTIL; disallowed part(s): ${[...disallowed].join(', ')}`,
     );
   }
 }
 
 /**
- * Resolves the effective IANA time zone for a task (pinned zone if set, else user's profile zone).
- * Validates both zones as named IANA identifiers (or `UTC`).
+ * Resolves the effective canonical IANA time zone for a task (pinned zone if set,
+ * else user's profile zone). Validates both zones as regional IANA identifiers (or `UTC`).
  */
 export function resolveEffectiveZone(
   taskTimeZone: string | null | undefined,
   userTimeZone: string,
 ): string {
-  validateIanaTimeZone(userTimeZone);
+  const canonicalUserZone = validateIanaTimeZone(userTimeZone);
   if (taskTimeZone !== null && taskTimeZone !== undefined) {
-    validateIanaTimeZone(taskTimeZone);
-    return taskTimeZone;
+    return validateIanaTimeZone(taskTimeZone);
   }
-  return userTimeZone;
+  return canonicalUserZone;
 }
 
 /**
@@ -195,7 +237,7 @@ export function resolveWallClock(
   time: Temporal.PlainTime,
   timeZone: string,
 ): Temporal.ZonedDateTime {
-  validateIanaTimeZone(timeZone);
+  const canonicalZone = validateIanaTimeZone(timeZone);
   return Temporal.ZonedDateTime.from(
     {
       year: date.year,
@@ -207,7 +249,7 @@ export function resolveWallClock(
       millisecond: time.millisecond,
       microsecond: time.microsecond,
       nanosecond: time.nanosecond,
-      timeZone,
+      timeZone: canonicalZone,
     },
     { disambiguation: 'compatible' },
   );
@@ -233,6 +275,7 @@ function addPlainInterval(date: Temporal.PlainDate, rule: ParsedRRule): Temporal
 export function nextOccurrence(
   task: RecurringTask,
   completion: CompletionContext,
+  options: NextOccurrenceOptions = {},
 ): NextOccurrenceResult {
   if (!Number.isSafeInteger(task.occurrenceCount) || task.occurrenceCount < 0) {
     throw new RangeError(
@@ -240,13 +283,16 @@ export function nextOccurrence(
     );
   }
 
+  const horizonYears = options.horizonYears ?? DEFAULT_HORIZON_YEARS;
   const rule = parseRRule(task.rrule);
   validateRepeatFromRule(rule, task.repeatFrom);
 
-  const effectiveZone = resolveEffectiveZone(
-    task.dateKind === 'datetime' ? task.timeZone : null,
-    completion.userTimeZone,
-  );
+  const canonicalUserZone = validateIanaTimeZone(completion.userTimeZone);
+  const canonicalTaskZone =
+    task.dateKind === 'datetime' && task.timeZone !== null
+      ? validateIanaTimeZone(task.timeZone)
+      : null;
+  const effectiveZone = canonicalTaskZone ?? canonicalUserZone;
 
   // Completing/skipping the current occurrence always consumes 1 position.
   let consumed = task.occurrenceCount + 1;
@@ -285,8 +331,8 @@ export function nextOccurrence(
       dateKind: 'datetime',
       dueDate: nextDate,
       dueTime: task.dueTime,
-      timeZone: task.timeZone,
-      dueAt: task.timeZone !== null ? resolvedZdt.toInstant() : null,
+      timeZone: canonicalTaskZone,
+      dueAt: canonicalTaskZone !== null ? resolvedZdt.toInstant() : null,
       resolvedZdt,
       occurrenceCount: consumed,
       skippedOverdueCount,
@@ -297,9 +343,10 @@ export function nextOccurrence(
   if (task.repeatFrom === 'completion') {
     // Civil day of completion is always taken in the user's profile zone (SPEC §5.3),
     // even for pinned tasks; the resulting civil date then gets the task's wall-clock
-    // time in its effective zone.
+    // time in its effective zone. Month/year arithmetic uses Temporal `constrain`
+    // (e.g. Jan 31 + 1 month -> Feb 28), independent of RFC 7529 SKIP.
     const completionDate = completion.completedAt
-      .toZonedDateTimeISO(completion.userTimeZone)
+      .toZonedDateTimeISO(canonicalUserZone)
       .toPlainDate();
 
     const nextDate = addPlainInterval(completionDate, rule);
@@ -313,11 +360,14 @@ export function nextOccurrence(
       };
     }
 
-    const horizonEnd = completionDate.add({ years: DEFAULT_HORIZON_YEARS });
+    const horizonEnd = completionDate.add({ years: horizonYears });
     if (Temporal.PlainDate.compare(nextDate, horizonEnd) > 0) {
-      throw new RecurrenceExhaustedError(
-        `Completion-based recurrence exceeded calendar horizon of ${DEFAULT_HORIZON_YEARS} years from ${completionDate.toString()}`,
-      );
+      return {
+        status: 'ended',
+        reason: rule.count !== undefined ? 'count' : 'exhausted',
+        occurrenceCount: consumed,
+        skippedOverdueCount: 0,
+      };
     }
 
     return buildActiveResult(nextDate);
@@ -326,55 +376,70 @@ export function nextOccurrence(
   // repeat_from = 'due': advance from the scheduled rule anchored at seriesStart,
   // skipping any overdue/non-future occurrences (each skipped position consumes COUNT).
   const userToday = completion.completedAt
-    .toZonedDateTimeISO(completion.userTimeZone)
+    .toZonedDateTimeISO(canonicalUserZone)
     .toPlainDate();
 
-  for (const candidateDate of iterateCivilDates(rule, task.seriesStart, {
-    after: task.dueDate,
-    ...(rule.until !== undefined ? { until: rule.until } : {}),
-  })) {
-    if (rule.until !== undefined && Temporal.PlainDate.compare(candidateDate, rule.until) > 0) {
+  try {
+    for (const candidateDate of iterateCivilDates(rule, task.seriesStart, {
+      after: task.dueDate,
+      ...(rule.until !== undefined ? { until: rule.until } : {}),
+      horizonYears,
+    })) {
+      if (rule.until !== undefined && Temporal.PlainDate.compare(candidateDate, rule.until) > 0) {
+        return {
+          status: 'ended',
+          reason: 'until',
+          occurrenceCount: consumed,
+          skippedOverdueCount,
+        };
+      }
+
+      if (rule.count !== undefined && consumed >= rule.count) {
+        return {
+          status: 'ended',
+          reason: 'count',
+          occurrenceCount: consumed,
+          skippedOverdueCount,
+        };
+      }
+
+      const isStrictlyFuture =
+        task.dateKind === 'allday'
+          ? Temporal.PlainDate.compare(candidateDate, userToday) > 0
+          : Temporal.Instant.compare(
+              resolveWallClock(candidateDate, task.dueTime, effectiveZone).toInstant(),
+              completion.completedAt,
+            ) > 0;
+
+      if (isStrictlyFuture) {
+        return buildActiveResult(candidateDate);
+      }
+
+      // Overdue (or same-day for all-day / <= now for timed) occurrence is omitted and consumes COUNT.
+      consumed += 1;
+      skippedOverdueCount += 1;
+
+      if (rule.count !== undefined && consumed >= rule.count) {
+        return {
+          status: 'ended',
+          reason: 'count',
+          occurrenceCount: consumed,
+          skippedOverdueCount,
+        };
+      }
+    }
+  } catch (err) {
+    if (err instanceof RecurrenceExhaustedError) {
+      // On complete/skip, horizon exhaustion ends the series cleanly instead of throwing
+      // so an existing task can never become permanently uncompletable.
       return {
         status: 'ended',
-        reason: 'until',
+        reason: rule.count !== undefined ? 'count' : 'exhausted',
         occurrenceCount: consumed,
         skippedOverdueCount,
       };
     }
-
-    if (rule.count !== undefined && consumed >= rule.count) {
-      return {
-        status: 'ended',
-        reason: 'count',
-        occurrenceCount: consumed,
-        skippedOverdueCount,
-      };
-    }
-
-    const isStrictlyFuture =
-      task.dateKind === 'allday'
-        ? Temporal.PlainDate.compare(candidateDate, userToday) > 0
-        : Temporal.Instant.compare(
-            resolveWallClock(candidateDate, task.dueTime, effectiveZone).toInstant(),
-            completion.completedAt,
-          ) > 0;
-
-    if (isStrictlyFuture) {
-      return buildActiveResult(candidateDate);
-    }
-
-    // Overdue (or same-day for all-day / <= now for timed) occurrence is omitted and consumes COUNT.
-    consumed += 1;
-    skippedOverdueCount += 1;
-
-    if (rule.count !== undefined && consumed >= rule.count) {
-      return {
-        status: 'ended',
-        reason: 'count',
-        occurrenceCount: consumed,
-        skippedOverdueCount,
-      };
-    }
+    throw err;
   }
 
   // Generator terminated cleanly when bounded by UNTIL (e.g. a final period with no matching date).
@@ -395,7 +460,12 @@ export function nextOccurrence(
     };
   }
 
-  throw new RecurrenceExhaustedError('Recurrence sequence terminated without producing a next occurrence');
+  return {
+    status: 'ended',
+    reason: 'exhausted',
+    occurrenceCount: consumed,
+    skippedOverdueCount,
+  };
 }
 
 /**
@@ -407,7 +477,7 @@ export function computeReminderFireAt(
   reminder: ReminderDefinition,
   context: ReminderContext,
 ): Temporal.Instant {
-  validateIanaTimeZone(context.userTimeZone);
+  const canonicalUserZone = validateIanaTimeZone(context.userTimeZone);
 
   if (occurrence.dateKind === 'datetime') {
     if (reminder.kind !== 'offset') {
@@ -418,16 +488,17 @@ export function computeReminderFireAt(
         `offsetMinutes must be a non-negative integer, got ${reminder.offsetMinutes}`,
       );
     }
-    const effectiveZone = resolveEffectiveZone(occurrence.timeZone, context.userTimeZone);
-    const resolved = resolveWallClock(occurrence.dueDate, occurrence.dueTime, effectiveZone);
+    const effectiveZone = resolveEffectiveZone(occurrence.timeZone, canonicalUserZone);
 
-    // Timed reminders "N days before" use civil-day arithmetic on the zoned wall-clock
-    // (preserving wall-clock time across DST with compatible disambiguation),
-    // then subtract remaining minutes as exact elapsed time.
+    // Timed reminders "N days before" build the day-shifted target directly from
+    // civil parts (so a DST-gap shift on dueDate does not carry into the earlier day),
+    // resolve it with compatible DST disambiguation, then subtract remaining minutes
+    // as exact elapsed time.
     const days = Math.floor(reminder.offsetMinutes / MINUTES_PER_DAY);
     const rest = reminder.offsetMinutes % MINUTES_PER_DAY;
-    const shifted = days > 0 ? resolved.subtract({ days }) : resolved;
-    return rest > 0 ? shifted.toInstant().subtract({ minutes: rest }) : shifted.toInstant();
+    const targetDate = days > 0 ? occurrence.dueDate.subtract({ days }) : occurrence.dueDate;
+    const targetZdt = resolveWallClock(targetDate, occurrence.dueTime, effectiveZone);
+    return rest > 0 ? targetZdt.toInstant().subtract({ minutes: rest }) : targetZdt.toInstant();
   }
 
   if (reminder.kind !== 'allday') {
@@ -443,5 +514,5 @@ export function computeReminderFireAt(
     reminder.atTime ??
     context.defaultAllDayReminderTime ??
     Temporal.PlainTime.from(DEFAULT_ALLDAY_REMINDER_TIME_STR);
-  return resolveWallClock(reminderDate, reminderTime, context.userTimeZone).toInstant();
+  return resolveWallClock(reminderDate, reminderTime, canonicalUserZone).toInstant();
 }
