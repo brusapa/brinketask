@@ -15,6 +15,13 @@
       "when": 1796970011715,
       "tag": "0001_identity_and_lists",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797005636005,
+      "tag": "0002_tasks_and_reminders",
+      "breakpoints": true
     }
   ]
 }
