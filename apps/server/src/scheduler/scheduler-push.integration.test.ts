@@ -1612,4 +1612,172 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
       },
     ]);
   });
+
+  it('snoozed notification durably marks source job handled: delayed sibling retry does not send or mint tokens, and earlier/unused tokens return already_handled', async () => {
+    const devA = await subscribeDevice(alice, 'snooze-handled-a');
+    const devB = await subscribeDevice(alice, 'snooze-handled-b');
+
+    const devBPath = new URL(devB.endpoint).pathname;
+    let devBRequests = 0;
+    pushServer.setHandler((req, res) => {
+      if (req.path === devBPath) {
+        devBRequests += 1;
+        res.writeHead(devBRequests === 1 ? 503 : 201);
+        res.end();
+        return;
+      }
+      res.writeHead(201);
+      res.end();
+    });
+
+    // 1. Create task and fire at 07:00Z: devA accepted, devB gets 503 -> pending retry at 07:00:30Z.
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Snooze closes sibling retries',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await taskRes.json()) as TaskDto;
+
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await scheduler.tick();
+    expect(devBRequests).toBe(1);
+    const tokenA = decryptCapturedPayloads(devA)[0]!.token!;
+    const tokenB1 = decryptCapturedPayloads(devB)[0]!.token!;
+
+    const [sourceJob] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${task.id}`;
+
+    // 2. Device A snoozes at 07:00:05Z.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:05Z');
+    const snoozeRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: tokenA, action: 'snooze_10m' },
+      { origin: null },
+    );
+    expect(snoozeRes.status).toBe(200);
+    expect(((await snoozeRes.json()) as NotificationActionResponse).status).toBe('handled');
+
+    // 3. Advance clock past devB's retry backoff: scheduler MUST NOT send to devB or mint a new token.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:35Z');
+    const retryTick = await scheduler.tick();
+    expect(retryTick.sentDeliveries).toBe(0);
+    expect(devBRequests).toBe(1);
+
+    const [devBDelivery] = await sql<{ status: string; error: string | null }[]>`
+      SELECT status, error FROM notification_deliveries
+      WHERE job_id = ${sourceJob!.id} AND subscription_id = ${devB.id}
+    `;
+    expect(devBDelivery).toEqual({ status: 'failed', error: 'job_handled' });
+
+    const tokensForSource = await sql<{ used_at: Date | null }[]>`
+      SELECT used_at FROM notification_action_tokens WHERE job_id = ${sourceJob!.id}
+    `;
+    expect(tokensForSource).toHaveLength(2);
+    expect(tokensForSource.every((t) => t.used_at !== null)).toBe(true);
+
+    // 4. Attempting to complete with devB's earlier token has zero task effects (already_handled).
+    const completeWithOldB = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: tokenB1, action: 'complete' },
+      { origin: null },
+    );
+    expect(completeWithOldB.status).toBe(200);
+    expect(await completeWithOldB.json()).toEqual({ status: 'already_handled' });
+
+    const [taskAfter] = await sql<{ status: string; version: number }[]>`
+      SELECT status, version FROM tasks WHERE id = ${task.id}
+    `;
+    expect(taskAfter).toEqual({ status: 'open', version: 1 });
+
+    // 5. App snooze also marks source job handled; a later pending retry is closed without sending,
+    // and token consume re-checks the handled state even for an unused token row.
+    pushServer.reset();
+    devBRequests = 0;
+    pushServer.setHandler((req, res) => {
+      if (req.path === devBPath) {
+        devBRequests += 1;
+        res.writeHead(devBRequests === 1 ? 503 : 201);
+        res.end();
+        return;
+      }
+      res.writeHead(201);
+      res.end();
+    });
+    const taskRes2 = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'App snooze closes delayed retry',
+      dateKind: 'datetime',
+      dueDate: '2026-06-02',
+      dueTime: '10:00', // 08:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task2 = (await taskRes2.json()) as TaskDto;
+
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:00Z');
+    await scheduler.tick();
+    expect(devBRequests).toBe(1);
+    const [sourceJob2] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${task2.id}`;
+
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:05Z');
+    const appSnoozeRes = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task2.id}/reminders/${task2.reminders[0]!.id}/snooze`,
+      { preset: '10m', jobId: sourceJob2!.id },
+    );
+    expect(appSnoozeRes.status).toBe(200);
+
+    // Simulate a delivery that was in-flight during snooze and transitioned back to pending retry.
+    await sql`
+      UPDATE reminder_jobs SET status = 'dispatching', claim_expires_at = '2026-06-02T08:02:00Z'
+      WHERE id = ${sourceJob2!.id}
+    `;
+    await sql`
+      UPDATE notification_deliveries
+      SET status = 'pending', error = 'http_503', next_retry_at = '2026-06-02T08:00:30Z'
+      WHERE job_id = ${sourceJob2!.id} AND subscription_id = ${devB.id}
+    `;
+
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:35Z');
+    await scheduler.tick();
+    expect(devBRequests).toBe(1);
+
+    const [devBDel2] = await sql<{ status: string; error: string | null }[]>`
+      SELECT status, error FROM notification_deliveries
+      WHERE job_id = ${sourceJob2!.id} AND subscription_id = ${devB.id}
+    `;
+    expect(devBDel2).toEqual({ status: 'failed', error: 'job_handled' });
+
+    // Re-open one token's used_at to verify token consume independently re-checks source job handled state.
+    const tokenA2 = decryptCapturedPayloads(devA)[0]!.token!;
+    await sql`
+      UPDATE notification_action_tokens
+      SET used_at = NULL
+      WHERE job_id = ${sourceJob2!.id}
+    `;
+    const consumeHandledRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: tokenA2, action: 'complete' },
+      { origin: null },
+    );
+    expect(consumeHandledRes.status).toBe(200);
+    expect(await consumeHandledRes.json()).toEqual({ status: 'already_handled' });
+
+    const [task2After] = await sql<{ status: string; version: number }[]>`
+      SELECT status, version FROM tasks WHERE id = ${task2.id}
+    `;
+    expect(task2After).toEqual({ status: 'open', version: 1 });
+  });
 });

@@ -335,6 +335,7 @@ export const reminderJobs = pgTable(
     status: text('status').notNull().default('pending'),
     claimedAt: timestamptz('claimed_at'),
     claimExpiresAt: timestamptz('claim_expires_at'),
+    handledAt: timestamptz('handled_at'),
     generation: integer('generation').notNull(),
     snoozedFromJobId: uuid('snoozed_from_job_id').references((): AnyPgColumn => reminderJobs.id),
     idempotencyKey: text('idempotency_key').notNull(),

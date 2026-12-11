@@ -217,7 +217,21 @@ export async function executeNotificationAction(
           .where(eq(notificationDeliveries.id, consumed.deliveryId));
       };
 
-      // 4. Verify generation equals current tasks.version (and task/job are still live & open).
+      // 4. Re-check durable handled state under the job lock before applying any effects.
+      if (lockedJob && lockedJob.handledAt !== null) {
+        await tx
+          .update(notificationActionTokens)
+          .set({ usedAt: nowTs })
+          .where(
+            and(
+              eq(notificationActionTokens.jobId, consumed.jobId),
+              isNull(notificationActionTokens.usedAt),
+            ),
+          );
+        return { status: 'already_handled' };
+      }
+
+      // 5. Verify generation equals current tasks.version (and task/job are still live & open).
       if (
         !lockedJob ||
         lockedJob.userId !== consumed.userId ||
@@ -232,7 +246,7 @@ export async function executeNotificationAction(
 
       const action = params.action as NotificationAction;
 
-      // 5. Apply effect inside the SAME transaction.
+      // 6. Apply effect inside the SAME transaction.
       if (action === 'complete') {
         await advanceOrCompleteTaskInTx(
           tx,
@@ -246,6 +260,10 @@ export async function executeNotificationAction(
           },
           now,
         );
+        await tx
+          .update(reminderJobs)
+          .set({ handledAt: nowTs })
+          .where(eq(reminderJobs.id, lockedJob.id));
         await markSiblingsAndDelivery();
         return { status: 'handled', action: 'complete', taskId: lockedTask.id };
       }

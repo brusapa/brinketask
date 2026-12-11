@@ -255,8 +255,9 @@ export class ReminderScheduler {
         user_id: string;
         fire_at: Date;
         status: string;
+        handled_at: Date | null;
       }>(sql`
-        SELECT id, task_id, user_id, fire_at, status
+        SELECT id, task_id, user_id, fire_at, status, handled_at
         FROM reminder_jobs
         WHERE (status = 'pending' AND fire_at <= ${nowIso}::timestamptz)
            OR (status = 'dispatching' AND claim_expires_at <= ${nowIso}::timestamptz)
@@ -269,6 +270,33 @@ export class ReminderScheduler {
       let expired = 0;
 
       for (const job of dueJobs) {
+        if (job.handled_at !== null) {
+          await tx
+            .update(notificationDeliveries)
+            .set({
+              status: 'failed',
+              error: 'job_handled',
+              claimExpiresAt: null,
+              nextRetryAt: null,
+            })
+            .where(
+              and(
+                eq(notificationDeliveries.jobId, job.id),
+                sql`(${notificationDeliveries.status} = 'pending' OR (${notificationDeliveries.status} = 'sending' AND (${notificationDeliveries.claimExpiresAt} IS NULL OR ${notificationDeliveries.claimExpiresAt} <= ${nowIso}::timestamptz)))`,
+              ),
+            );
+          await tx
+            .update(reminderJobs)
+            .set({ status: 'done', claimExpiresAt: null })
+            .where(
+              and(
+                eq(reminderJobs.id, job.id),
+                sql`${reminderJobs.status} IN ('pending', 'dispatching')`,
+              ),
+            );
+          continue;
+        }
+
         const fireAtInstant = dbTimestampToInstant(new Date(job.fire_at));
         const isOverdueExpired = Temporal.Instant.compare(fireAtInstant, expiryCutoff) < 0;
 
@@ -500,6 +528,20 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
+        return null;
+      }
+
+      if (job.handledAt !== null) {
+        await tx
+          .update(notificationDeliveries)
+          .set({
+            status: 'failed',
+            error: 'job_handled',
+            claimExpiresAt: null,
+            nextRetryAt: null,
+          })
+          .where(eq(notificationDeliveries.id, delivery.id));
+        await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
         return null;
       }
 

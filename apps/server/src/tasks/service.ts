@@ -53,6 +53,7 @@ import {
   listMembers,
   lists,
   notificationActionTokens,
+  notificationDeliveries,
   reminderJobs,
   reminders,
   taskCompletions,
@@ -1981,12 +1982,17 @@ export async function snoozeFromJobInTx(
   }
 
   const nowTs = instantToDbTimestamp(now);
-  if (sourceJob.status === 'pending') {
-    await tx
-      .update(reminderJobs)
-      .set({ status: 'cancelled', claimExpiresAt: null })
-      .where(eq(reminderJobs.id, sourceJob.id));
-  }
+  await tx
+    .update(reminderJobs)
+    .set({
+      handledAt: nowTs,
+      ...(sourceJob.status === 'pending'
+        ? { status: 'cancelled' as const, claimExpiresAt: null }
+        : sourceJob.status === 'dispatching'
+          ? { status: 'done' as const, claimExpiresAt: null }
+          : {}),
+    })
+    .where(eq(reminderJobs.id, sourceJob.id));
 
   await tx
     .update(notificationActionTokens)
@@ -1995,6 +2001,23 @@ export async function snoozeFromJobInTx(
       and(
         eq(notificationActionTokens.jobId, sourceJob.id),
         isNull(notificationActionTokens.usedAt),
+      ),
+    );
+
+  // Close any remaining non-terminal deliveries of the handled source job so no sibling retries
+  // mint fresh action tokens or send notifications after the user already snoozed it.
+  await tx
+    .update(notificationDeliveries)
+    .set({
+      status: 'failed',
+      error: 'job_handled',
+      claimExpiresAt: null,
+      nextRetryAt: null,
+    })
+    .where(
+      and(
+        eq(notificationDeliveries.jobId, sourceJob.id),
+        inArray(notificationDeliveries.status, ['pending', 'sending']),
       ),
     );
 

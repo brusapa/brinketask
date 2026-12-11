@@ -1,5 +1,5 @@
 {
-  "id": "fe06187f-958e-486b-9d18-bc1806178a35",
+  "id": "e7cbaf06-ab8a-491f-b7bc-8429931b428b",
   "prevId": "d4ec81da-448f-413a-8740-1da424f25624",
   "version": "7",
   "dialect": "postgresql",
@@ -994,6 +994,12 @@
         },
         "claim_expires_at": {
           "name": "claim_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "handled_at": {
+          "name": "handled_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
