@@ -21,6 +21,17 @@ const FIXED_OFFSET_PATTERN = /^(?:[+-]\d{2}(?::?\d{2}){0,2}(?:\.\d+)?|z|(?:etc\/
 const SYSTEM_V_PATTERN = /^systemv\//i;
 const IDENTIFIER_KEY_PATTERN = /^[a-z][a-z0-9_]*$/i;
 
+/**
+ * Product-level POSIX-to-regional aliases emitted unconditionally regardless of tzdata version,
+ * so future IANA releases dropping or altering these backward links cannot break normalization.
+ */
+const PRODUCT_ALIASES = Object.freeze({
+  est5edt: 'America/New_York',
+  cst6cdt: 'America/Chicago',
+  mst7mdt: 'America/Denver',
+  pst8pdt: 'America/Los_Angeles',
+});
+
 function parseArgs(argv) {
   let backwardPath = null;
   let version = null;
@@ -177,6 +188,10 @@ function main() {
     applyBackzoneOverrides(rawLinks, readFileSync(backzonePath, 'utf8'), zoneTabPrimaries);
   }
 
+  for (const [alias, target] of Object.entries(PRODUCT_ALIASES)) {
+    rawLinks.set(alias, target);
+  }
+
   /** @type {Array<[string, string]>} */
   const entries = [];
   for (const lowerLink of rawLinks.keys()) {
@@ -207,6 +222,15 @@ function main() {
     }
   }
 
+  const inputsDescription =
+    backzonePath && zoneTabPath
+      ? 'using `backward` with `PACKRATDATA=backzone PACKRATLIST=zone.tab` (ECMA-402 primary zones).'
+      : zoneTabPath
+        ? 'using `backward` with `zone.tab` primary zones (without `backzone`).'
+        : backzonePath
+          ? 'using `backward` with `backzone` (without `zone.tab`).'
+          : 'using `backward` only (without `backzone` or `zone.tab`).';
+
   const tarballUrl = `https://data.iana.org/time-zones/releases/tzdata${version}.tar.gz`;
   const lines = [
     '/**',
@@ -214,14 +238,18 @@ function main() {
     ' *',
     ` * Complete IANA backward-link -> primary-id mapping derived from IANA tzdata ${version}`,
     ` * (${tarballUrl}),`,
-    ' * using `backward` with `PACKRATDATA=backzone PACKRATLIST=zone.tab` (ECMA-402 primary zones).',
+    ` * ${inputsDescription}`,
     ' *',
     ' * Links targeting `Etc/*` are excluded: UTC aliases map to `UTC` via `UTC_ALIASES` in',
     ' * `time-zone.ts`, while fixed-offset zones (`Etc/GMT±N`, `GMT±N`) and `SystemV/*` stay rejected.',
+    ' * Product-level POSIX aliases (`EST5EDT`, `CST6CDT`, `MST7MDT`, `PST8PDT`) are emitted',
+    ' * unconditionally via `PRODUCT_ALIASES` in `gen-zone-links.mjs`.',
     ' *',
     ' * To regenerate:',
-    ` *   curl -fsSL ${tarballUrl} | tar -xz -C /tmp/tzdata`,
-    ` *   node packages/core/scripts/gen-zone-links.mjs /tmp/tzdata/backward --version ${version}`,
+    ' *   TZDATA_DIR="$(mktemp -d)"',
+    ` *   curl -fsSL ${tarballUrl} | tar -xz -C "$TZDATA_DIR"`,
+    ` *   node packages/core/scripts/gen-zone-links.mjs "$TZDATA_DIR/backward" --version ${version}`,
+    ' *   rm -rf "$TZDATA_DIR"',
     ' */',
     '',
     `export const IANA_TZDATA_VERSION = '${version}';`,
