@@ -55,19 +55,32 @@ for (const engine of [chromium, firefox]) {
       return snapshot
     })
     console.log('Same-tag notifications:', JSON.stringify(visible))
+    const replacement = [{body: 'second', actions: ['complete', 'snooze'], renotify: true}]
+    if (engine === chromium) {
+      assert.ok(await page.evaluate(() => Notification.maxActions >= 2))
+      assert.deepEqual(visible, replacement)
+    } else {
+      await t.test('same-tag notification display', t => {
+        if (visible.permission === 'granted' && visible.error?.includes('NS_ERROR_FAILURE')) {
+          t.todo('Headless Firefox cannot display the native notification')
+          return
+        }
+        assert.deepEqual(visible, replacement)
+      })
+    }
     await page.click('#subscribe')
     try {
       await page.waitForFunction(() => document.querySelector('#status').textContent, null, {timeout: 30000})
     } catch (error) {
       if (error.name !== 'TimeoutError') throw error
-      console.log('Subscription unresolved after 30s')
-      return
+      if (process.env.ALLOW_OFFLINE_SKIP === '1') return t.skip('Subscription unresolved after 30s')
+      throw error
     }
     const status = await page.locator('#status').innerText()
     console.log('Subscription:', status)
     if (status !== 'Subscribed') {
-      assert.match(status, /AbortError|NotAllowedError|NotSupportedError|NetworkError|InvalidStateError/)
-      return
+      if (process.env.ALLOW_OFFLINE_SKIP === '1') return t.skip(status)
+      assert.fail(status)
     }
     await page.click('#send')
     await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Queued'))
@@ -79,6 +92,7 @@ for (const engine of [chromium, firefox]) {
     const received = await reopened.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map(n => n.body))
     const observed = await reopened.evaluate(async () => (await caches.match('/last-push'))?.text())
     console.log('After tab closure: push event', observed === tag, 'notifications', received)
-    if (!received.includes('Test delivery 1')) t.diagnostic('Native notification not confirmed. See provider and worker observations.')
+    assert.equal(observed, tag)
+    if (engine === chromium) assert.ok(received.includes('Test delivery 1'))
   })
 }
