@@ -150,7 +150,8 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
             aria-label={t('shell.add')}
             placeholder={t('shell.add')}
             value={title}
-            disabled={!loaded || busy}
+            readOnly={!loaded || busy}
+            aria-busy={busy}
             maxLength={500}
             onChange={(e) => setTitle(e.target.value)}
           />
