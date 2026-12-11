@@ -1,0 +1,1674 @@
+import { describe, expect, it } from 'vitest';
+import { Temporal as PolyfillTemporal } from 'temporal-polyfill/implementation';
+import {
+  assertHasOccurrence,
+  buildEditorRRule,
+  computeReminderFireAt,
+  nextOccurrence,
+  parseRRule,
+  RecurrenceExhaustedError,
+  RecurrenceValidationError,
+  ReminderValidationError,
+  resolveEffectiveZone,
+  resolveWallClock,
+  RRuleParseError,
+  validateIanaTimeZone,
+  type AllDayRecurringTask,
+  type DateTimeRecurringTask,
+  type NextOccurrenceActive,
+  type RecurringTask,
+  type ReminderDefinition,
+} from './index.js';
+
+const pd = (s: string) => Temporal.PlainDate.from(s);
+const pt = (s: string) => Temporal.PlainTime.from(s);
+const inst = (s: string) => Temporal.Instant.from(s);
+
+/**
+ * Helper to step a recurring all-day task through N on-time completions
+ * using a fixed clock (10:00 in userTimeZone on each due date).
+ */
+function stepAllDaySeries(
+  rrule: string,
+  seriesStart: string,
+  steps: number,
+  userTimeZone = 'Europe/Madrid',
+): string[] {
+  const dates: string[] = [seriesStart];
+  let current = pd(seriesStart);
+  let occurrenceCount = 0;
+
+  for (let i = 0; i < steps; i++) {
+    const completedAt = resolveWallClock(current, pt('10:00'), userTimeZone).toInstant();
+    const res = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: current,
+        rrule,
+        repeatFrom: 'due',
+        seriesStart: pd(seriesStart),
+        occurrenceCount,
+      },
+      { completedAt, userTimeZone },
+    );
+    if (res.status === 'ended') {
+      break;
+    }
+    dates.push(res.dueDate.toString());
+    current = res.dueDate;
+    occurrenceCount = res.occurrenceCount;
+  }
+  return dates;
+}
+
+describe('Phase 1a scenario: weekly task with 2 reminders', () => {
+  it('completes weekly task, advances to next week, and computes both reminders fire_at', () => {
+    const task: DateTimeRecurringTask = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-03-23'), // Monday (CET +01:00)
+      dueTime: pt('09:00'),
+      timeZone: null, // floating
+      rrule: buildEditorRRule({ preset: 'weekly', byDay: ['MO'] }),
+      repeatFrom: 'due',
+      seriesStart: pd('2026-03-23'),
+      occurrenceCount: 0,
+    };
+
+    const reminders: readonly ReminderDefinition[] = [
+      { kind: 'offset', offsetMinutes: 0 }, // at time
+      { kind: 'offset', offsetMinutes: 1440 }, // 1 day before (crosses EU spring-forward on Mar 29!)
+    ];
+
+    const completedAt = inst('2026-03-23T08:05:00Z'); // 09:05 Europe/Madrid
+    const result = nextOccurrence(task, { completedAt, userTimeZone: 'Europe/Madrid' });
+    expect(result.status).toBe('next');
+    const next = result as NextOccurrenceActive;
+
+    expect(next.dueDate.toString()).toBe('2026-03-30'); // Monday after EU DST spring-forward (CEST +02:00)
+    expect(next.dueTime?.toString()).toBe('09:00:00');
+    expect(next.timeZone).toBeNull();
+    expect(next.dueAt).toBeNull();
+    expect(next.resolvedZdt?.toString()).toBe('2026-03-30T09:00:00+02:00[Europe/Madrid]');
+    expect(next.occurrenceCount).toBe(1);
+    expect(next.skippedOverdueCount).toBe(0);
+    expect(next.civilDayDelta).toBe(7);
+
+    const nextOccurrenceForReminder = {
+      dateKind: 'datetime' as const,
+      dueDate: next.dueDate,
+      dueTime: next.dueTime!,
+      timeZone: next.timeZone,
+    };
+
+    const fireAts = reminders.map((rem) =>
+      computeReminderFireAt(nextOccurrenceForReminder, rem, { userTimeZone: 'Europe/Madrid' }),
+    );
+    expect(fireAts.map((i) => i.toString())).toEqual([
+      '2026-03-30T07:00:00Z', // 09:00+02:00
+      '2026-03-29T07:00:00Z', // 1 civil day before: 2026-03-29 09:00+02:00
+    ]);
+  });
+});
+
+describe('recurrence patterns (table-driven)', () => {
+  const patternCases: ReadonlyArray<{
+    readonly name: string;
+    readonly rrule: string;
+    readonly seriesStart: string;
+    readonly steps: number;
+    readonly expected: readonly string[];
+  }> = [
+    {
+      name: 'daily interval 1',
+      rrule: 'FREQ=DAILY',
+      seriesStart: '2026-01-30',
+      steps: 3,
+      expected: ['2026-01-30', '2026-01-31', '2026-02-01', '2026-02-02'],
+    },
+    {
+      name: 'daily interval 3',
+      rrule: 'FREQ=DAILY;INTERVAL=3',
+      seriesStart: '2026-01-01',
+      steps: 4,
+      expected: ['2026-01-01', '2026-01-04', '2026-01-07', '2026-01-10', '2026-01-13'],
+    },
+    {
+      name: 'weekly implicit weekday',
+      rrule: 'FREQ=WEEKLY',
+      seriesStart: '2026-01-05',
+      steps: 3,
+      expected: ['2026-01-05', '2026-01-12', '2026-01-19', '2026-01-26'],
+    },
+    {
+      name: 'weekly specific weekdays (MO,WE,FR)',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,WE,FR',
+      seriesStart: '2026-01-05',
+      steps: 5,
+      expected: [
+        '2026-01-05',
+        '2026-01-07',
+        '2026-01-09',
+        '2026-01-12',
+        '2026-01-14',
+        '2026-01-16',
+      ],
+    },
+    {
+      name: 'weekly weekdays preset (MO-FR) crosses weekend',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+      seriesStart: '2026-01-08',
+      steps: 3,
+      expected: ['2026-01-08', '2026-01-09', '2026-01-12', '2026-01-13'],
+    },
+    {
+      name: 'weekly interval 2 with specific weekdays (WKST=MO)',
+      rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR',
+      seriesStart: '2026-01-07',
+      steps: 4,
+      expected: ['2026-01-07', '2026-01-09', '2026-01-19', '2026-01-23', '2026-02-02'],
+    },
+    {
+      name: 'weekly interval 2 respects WKST=SU vs WKST=MO',
+      rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO;WKST=SU',
+      seriesStart: '2026-01-11',
+      steps: 4,
+      expected: ['2026-01-11', '2026-01-12', '2026-01-25', '2026-01-26', '2026-02-08'],
+    },
+    {
+      name: 'monthly by day N (15th) with interval 2',
+      rrule: 'FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15',
+      seriesStart: '2026-01-15',
+      steps: 3,
+      expected: ['2026-01-15', '2026-03-15', '2026-05-15', '2026-07-15'],
+    },
+    {
+      name: 'monthly last day (BYMONTHDAY=-1)',
+      rrule: 'FREQ=MONTHLY;BYMONTHDAY=-1',
+      seriesStart: '2026-01-31',
+      steps: 4,
+      expected: ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31'],
+    },
+    {
+      name: 'monthly 1st Monday (BYDAY=1MO)',
+      rrule: 'FREQ=MONTHLY;BYDAY=1MO',
+      seriesStart: '2026-01-05',
+      steps: 3,
+      expected: ['2026-01-05', '2026-02-02', '2026-03-02', '2026-04-06'],
+    },
+    {
+      name: 'monthly 3rd Wednesday with interval 2 (BYDAY=3WE)',
+      rrule: 'FREQ=MONTHLY;INTERVAL=2;BYDAY=3WE',
+      seriesStart: '2026-01-21',
+      steps: 3,
+      expected: ['2026-01-21', '2026-03-18', '2026-05-20', '2026-07-15'],
+    },
+    {
+      name: 'monthly last Friday (BYDAY=-1FR)',
+      rrule: 'FREQ=MONTHLY;BYDAY=-1FR',
+      seriesStart: '2026-01-30',
+      steps: 4,
+      expected: ['2026-01-30', '2026-02-27', '2026-03-27', '2026-04-24', '2026-05-29'],
+    },
+    {
+      name: 'monthly second-to-last Monday (BYDAY=-2MO)',
+      rrule: 'FREQ=MONTHLY;BYDAY=-2MO',
+      seriesStart: '2026-01-19',
+      steps: 3,
+      expected: ['2026-01-19', '2026-02-16', '2026-03-23', '2026-04-20'],
+    },
+    {
+      name: 'monthly 5th Friday skips months with only 4 Fridays',
+      rrule: 'FREQ=MONTHLY;BYDAY=5FR',
+      seriesStart: '2026-01-30',
+      steps: 3,
+      expected: ['2026-01-30', '2026-05-29', '2026-07-31', '2026-10-30'],
+    },
+    {
+      name: 'yearly with interval 2',
+      rrule: 'FREQ=YEARLY;INTERVAL=2',
+      seriesStart: '2026-06-15',
+      steps: 3,
+      expected: ['2026-06-15', '2028-06-15', '2030-06-15', '2032-06-15'],
+    },
+    {
+      name: 'yearly Nth weekday (4th Thursday of November)',
+      rrule: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH',
+      seriesStart: '2026-11-26',
+      steps: 3,
+      expected: ['2026-11-26', '2027-11-25', '2028-11-23', '2029-11-22'],
+    },
+    {
+      name: 'yearly last Sunday of March (EU DST transition)',
+      rrule: 'FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU',
+      seriesStart: '2026-03-29',
+      steps: 3,
+      expected: ['2026-03-29', '2027-03-28', '2028-03-26', '2029-03-25'],
+    },
+    {
+      name: 'yearly BYMONTHDAY=1 without BYMONTH expands across all 12 months (RFC 5545)',
+      rrule: 'FREQ=YEARLY;BYMONTHDAY=1',
+      seriesStart: '2026-01-01',
+      steps: 4,
+      expected: ['2026-01-01', '2026-02-01', '2026-03-01', '2026-04-01', '2026-05-01'],
+    },
+    {
+      name: 'yearly INTERVAL=2 with BYMONTHDAY=15 without BYMONTH expands all 12 months of every 2nd year',
+      rrule: 'FREQ=YEARLY;INTERVAL=2;BYMONTHDAY=15',
+      seriesStart: '2026-11-15',
+      steps: 3,
+      expected: ['2026-11-15', '2026-12-15', '2028-01-15', '2028-02-15'],
+    },
+  ];
+
+  it.each(patternCases)('$name', ({ rrule, seriesStart, steps, expected }) => {
+    expect(stepAllDaySeries(rrule, seriesStart, steps)).toEqual(expected);
+  });
+});
+
+describe('Day 29-31 clamping (RFC 7529 SKIP=BACKWARD) vs RFC 5545 SKIP=OMIT', () => {
+  const skipBackwardCases: ReadonlyArray<{
+    readonly name: string;
+    readonly rrule: string;
+    readonly seriesStart: string;
+    readonly steps: number;
+    readonly expected: readonly string[];
+  }> = [
+    {
+      name: 'non-leap year 2026 explicit BYMONTHDAY=31 with SKIP=BACKWARD',
+      rrule: buildEditorRRule({ preset: 'monthly_on_day', day: 31 }),
+      seriesStart: '2026-01-31',
+      steps: 5,
+      expected: [
+        '2026-01-31',
+        '2026-02-28',
+        '2026-03-31',
+        '2026-04-30',
+        '2026-05-31',
+        '2026-06-30',
+      ],
+    },
+    {
+      name: 'non-leap year 2026 implicit monthly preset (unconditional SKIP=BACKWARD) anchored on Jan 31 -> Feb 28 (no drift)',
+      rrule: buildEditorRRule({ preset: 'monthly' }),
+      seriesStart: '2026-01-31',
+      steps: 4,
+      expected: ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31'],
+    },
+    {
+      name: 'implicit yearly preset (unconditional SKIP=BACKWARD) anchored on Feb 29 2028 -> Feb 28 2029 -> Feb 29 2032',
+      rrule: buildEditorRRule({ preset: 'yearly' }),
+      seriesStart: '2028-02-29',
+      steps: 4,
+      expected: ['2028-02-29', '2029-02-28', '2030-02-28', '2031-02-28', '2032-02-29'],
+    },
+    {
+      name: 'leap year 2024 explicit BYMONTHDAY=31 with SKIP=BACKWARD -> Feb 29 -> Mar 31',
+      rrule: buildEditorRRule({ preset: 'monthly_on_day', day: 31 }),
+      seriesStart: '2024-01-31',
+      steps: 4,
+      expected: ['2024-01-31', '2024-02-29', '2024-03-31', '2024-04-30', '2024-05-31'],
+    },
+    {
+      name: 'day 30 rule in non-leap year 2026 with SKIP=BACKWARD -> Feb 28 -> Mar 30',
+      rrule: buildEditorRRule({ preset: 'monthly_on_day', day: 30 }),
+      seriesStart: '2026-01-30',
+      steps: 3,
+      expected: ['2026-01-30', '2026-02-28', '2026-03-30', '2026-04-30'],
+    },
+    {
+      name: 'day 30 rule in leap year 2024 with SKIP=BACKWARD -> Feb 29 -> Mar 30',
+      rrule: buildEditorRRule({ preset: 'monthly_on_day', day: 30 }),
+      seriesStart: '2024-01-30',
+      steps: 3,
+      expected: ['2024-01-30', '2024-02-29', '2024-03-30', '2024-04-30'],
+    },
+    {
+      name: 'day 29 rule in non-leap year 2026 with SKIP=BACKWARD -> Feb 28 -> Mar 29',
+      rrule: buildEditorRRule({ preset: 'monthly_on_day', day: 29 }),
+      seriesStart: '2026-01-29',
+      steps: 2,
+      expected: ['2026-01-29', '2026-02-28', '2026-03-29'],
+    },
+    {
+      name: 'yearly Feb 29 with SKIP=BACKWARD clamps to Feb 28 in non-leap years and returns to Feb 29 in 2028',
+      rrule: buildEditorRRule({ preset: 'yearly_on_date', month: 2, day: 29 }),
+      seriesStart: '2024-02-29',
+      steps: 4,
+      expected: ['2024-02-29', '2025-02-28', '2026-02-28', '2027-02-28', '2028-02-29'],
+    },
+    {
+      name: 'multiple BYMONTHDAY=29,30,31 with SKIP=BACKWARD deduplicates in February',
+      rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=29,30,31',
+      seriesStart: '2026-01-31',
+      steps: 4,
+      expected: ['2026-01-31', '2026-02-28', '2026-03-29', '2026-03-30', '2026-03-31'],
+    },
+  ];
+
+  it.each(skipBackwardCases)('SKIP=BACKWARD: $name', ({ rrule, seriesStart, steps, expected }) => {
+    expect(stepAllDaySeries(rrule, seriesStart, steps)).toEqual(expected);
+  });
+
+  const skipOmitCases: ReadonlyArray<{
+    readonly name: string;
+    readonly rrule: string;
+    readonly seriesStart: string;
+    readonly steps: number;
+    readonly expected: readonly string[];
+  }> = [
+    {
+      name: 'FREQ=MONTHLY;BYMONTHDAY=31 without SKIP=BACKWARD omits Feb and Apr (RFC 5545)',
+      rrule: 'FREQ=MONTHLY;BYMONTHDAY=31',
+      seriesStart: '2026-01-31',
+      steps: 3,
+      expected: ['2026-01-31', '2026-03-31', '2026-05-31', '2026-07-31'],
+    },
+    {
+      name: 'explicit RSCALE=GREGORIAN;SKIP=OMIT omits missing days',
+      rrule: 'RSCALE=GREGORIAN;SKIP=OMIT;FREQ=MONTHLY;BYMONTHDAY=31',
+      seriesStart: '2026-01-31',
+      steps: 3,
+      expected: ['2026-01-31', '2026-03-31', '2026-05-31', '2026-07-31'],
+    },
+    {
+      name: 'implicit FREQ=MONTHLY anchored on Jan 31 without SKIP=BACKWARD omits Feb and Apr',
+      rrule: 'FREQ=MONTHLY',
+      seriesStart: '2026-01-31',
+      steps: 2,
+      expected: ['2026-01-31', '2026-03-31', '2026-05-31'],
+    },
+    {
+      name: 'yearly Feb 29 without SKIP=BACKWARD skips non-leap years (2024 -> 2028)',
+      rrule: 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29',
+      seriesStart: '2024-02-29',
+      steps: 2,
+      expected: ['2024-02-29', '2028-02-29', '2032-02-29'],
+    },
+  ];
+
+  it.each(skipOmitCases)('RFC 5545 OMIT: $name', ({ rrule, seriesStart, steps, expected }) => {
+    expect(stepAllDaySeries(rrule, seriesStart, steps)).toEqual(expected);
+  });
+
+  it('COUNT is not consumed by omitted/nonexistent dates under SKIP=OMIT or BYMONTHDAY=-1', () => {
+    const dates = stepAllDaySeries('FREQ=MONTHLY;BYMONTHDAY=31;COUNT=3', '2026-01-31', 5);
+    expect(dates).toEqual(['2026-01-31', '2026-03-31', '2026-05-31']);
+
+    const ended = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-05-31'),
+        rrule: 'FREQ=MONTHLY;BYMONTHDAY=31;COUNT=3',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-31'),
+        occurrenceCount: 2,
+      },
+      { completedAt: inst('2026-05-31T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(ended).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 3,
+      skippedOverdueCount: 0,
+    });
+
+    expect(stepAllDaySeries('FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3', '2026-01-31', 5)).toEqual([
+      '2026-01-31',
+      '2026-02-28',
+      '2026-03-31',
+    ]);
+  });
+});
+
+describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressions', () => {
+  it('all-day overdue jumps to first date strictly > today and skipped positions consume COUNT', () => {
+    const task: AllDayRecurringTask = {
+      dateKind: 'allday',
+      dueDate: pd('2026-01-01'),
+      rrule: 'FREQ=DAILY;COUNT=5',
+      repeatFrom: 'due',
+      seriesStart: pd('2026-01-01'),
+      occurrenceCount: 0,
+    };
+
+    const res = nextOccurrence(task, {
+      completedAt: inst('2026-01-03T13:00:00Z'),
+      userTimeZone: 'Europe/Madrid',
+    });
+
+    expect(res.status).toBe('next');
+    const next = res as NextOccurrenceActive;
+    expect(next.dueDate.toString()).toBe('2026-01-04');
+    expect(next.occurrenceCount).toBe(3);
+    expect(next.skippedOverdueCount).toBe(2);
+    expect(next.civilDayDelta).toBe(3);
+
+    const res2 = nextOccurrence(
+      { ...task, dueDate: next.dueDate, occurrenceCount: next.occurrenceCount },
+      { completedAt: inst('2026-01-04T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(res2.status).toBe('next');
+    expect((res2 as NextOccurrenceActive).dueDate.toString()).toBe('2026-01-05');
+    expect((res2 as NextOccurrenceActive).occurrenceCount).toBe(4);
+
+    const res3 = nextOccurrence(
+      { ...task, dueDate: pd('2026-01-05'), occurrenceCount: 4 },
+      { completedAt: inst('2026-01-05T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(res3).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 5,
+      skippedOverdueCount: 0,
+    });
+  });
+
+  it('all-day overdue jump that exhausts COUNT ends the series', () => {
+    const task: AllDayRecurringTask = {
+      dateKind: 'allday',
+      dueDate: pd('2026-01-01'),
+      rrule: 'FREQ=DAILY;COUNT=3',
+      repeatFrom: 'due',
+      seriesStart: pd('2026-01-01'),
+      occurrenceCount: 0,
+    };
+
+    const res = nextOccurrence(task, {
+      completedAt: inst('2026-01-03T12:00:00Z'),
+      userTimeZone: 'Europe/Madrid',
+    });
+
+    expect(res).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 3,
+      skippedOverdueCount: 2,
+    });
+  });
+
+  const timedOverdueCases: ReadonlyArray<{
+    readonly name: string;
+    readonly dueTime: string;
+    readonly nowIso: string;
+    readonly expectedDueDate: string;
+    readonly expectedCount: number;
+    readonly expectedSkipped: number;
+  }> = [
+    {
+      name: 'today 18:00 is still in future at 10:00 -> selects today 18:00',
+      dueTime: '18:00',
+      nowIso: '2026-01-03T09:00:00Z',
+      expectedDueDate: '2026-01-03',
+      expectedCount: 2,
+      expectedSkipped: 1,
+    },
+    {
+      name: 'today 09:00 already passed at 10:00 -> jumps to tomorrow 09:00',
+      dueTime: '09:00',
+      nowIso: '2026-01-03T09:00:00Z',
+      expectedDueDate: '2026-01-04',
+      expectedCount: 3,
+      expectedSkipped: 2,
+    },
+    {
+      name: 'exact equality instant == now is NOT strictly future -> jumps to tomorrow',
+      dueTime: '10:00',
+      nowIso: '2026-01-03T09:00:00Z',
+      expectedDueDate: '2026-01-04',
+      expectedCount: 3,
+      expectedSkipped: 2,
+    },
+  ];
+
+  it.each(timedOverdueCases)(
+    'timed overdue: $name',
+    ({ dueTime, nowIso, expectedDueDate, expectedCount, expectedSkipped }) => {
+      const task: DateTimeRecurringTask = {
+        dateKind: 'datetime',
+        dueDate: pd('2026-01-01'),
+        dueTime: pt(dueTime),
+        timeZone: null,
+        rrule: 'FREQ=DAILY;COUNT=10',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      };
+      const res = nextOccurrence(task, {
+        completedAt: inst(nowIso),
+        userTimeZone: 'Europe/Madrid',
+      });
+      expect(res.status).toBe('next');
+      const next = res as NextOccurrenceActive;
+      expect(next.dueDate.toString()).toBe(expectedDueDate);
+      expect(next.dueTime?.toString()).toBe(pt(dueTime).toString());
+      expect(next.occurrenceCount).toBe(expectedCount);
+      expect(next.skippedOverdueCount).toBe(expectedSkipped);
+    },
+  );
+
+  it('COUNT=1 ends immediately on first completion', () => {
+    const res = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=DAILY;COUNT=1',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T08:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(res).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+  });
+
+  it('UNTIL is inclusive (civil date YYYYMMDD without Z) and completing the last occurrence ends series', () => {
+    const baseTask: DateTimeRecurringTask = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-03-02'),
+      dueTime: pt('23:59'),
+      timeZone: null,
+      rrule: 'FREQ=DAILY;UNTIL=20260303',
+      repeatFrom: 'due',
+      seriesStart: pd('2026-03-01'),
+      occurrenceCount: 1,
+    };
+
+    const onMar2 = nextOccurrence(baseTask, {
+      completedAt: inst('2026-03-02T20:00:00Z'),
+      userTimeZone: 'Europe/Madrid',
+    });
+    expect(onMar2.status).toBe('next');
+    expect((onMar2 as NextOccurrenceActive).dueDate.toString()).toBe('2026-03-03');
+
+    const onMar3 = nextOccurrence(
+      { ...baseTask, dueDate: pd('2026-03-03'), occurrenceCount: 2 },
+      { completedAt: inst('2026-03-03T20:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(onMar3).toEqual({
+      status: 'ended',
+      reason: 'until',
+      occurrenceCount: 3,
+      skippedOverdueCount: 0,
+    });
+  });
+
+  it('UNTIL-bounded series ends cleanly when final period has no match', () => {
+    for (const rrule of [
+      'FREQ=YEARLY;INTERVAL=200;BYMONTH=2;BYDAY=5MO;UNTIL=20260228',
+      'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;UNTIL=20260228',
+    ]) {
+      const res = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule,
+          repeatFrom: 'due',
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      );
+      expect(res).toEqual({
+        status: 'ended',
+        reason: 'until',
+        occurrenceCount: 1,
+        skippedOverdueCount: 0,
+      });
+    }
+
+    const shortMonthEnd = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-31'),
+        rrule: 'FREQ=MONTHLY;BYMONTHDAY=31;UNTIL=20260228',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-31'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-31T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(shortMonthEnd).toEqual({
+      status: 'ended',
+      reason: 'until',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+  });
+
+  it('on complete/skip, exhaustion ends the series cleanly (reason=count when COUNT is set, else exhausted)', () => {
+    const countExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-02-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=200;BYMONTH=2;BYDAY=5MO;COUNT=2',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-02-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(countExhausted).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    const countUnsatisfiable = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2027-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU;COUNT=2',
+        repeatFrom: 'due',
+        seriesStart: pd('2027-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2027-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(countUnsatisfiable).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    const unboundedExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2027-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU',
+        repeatFrom: 'due',
+        seriesStart: pd('2027-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2027-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(unboundedExhausted).toEqual({
+      status: 'ended',
+      reason: 'exhausted',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    expect(() =>
+      assertHasOccurrence('FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU', pd('2027-01-01')),
+    ).toThrow(RecurrenceExhaustedError);
+
+    const step1 = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150;COUNT=5',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    ) as NextOccurrenceActive;
+    expect(step1.status).toBe('next');
+    expect(step1.dueDate.toString()).toBe('2176-01-01');
+
+    const step2Count = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2176-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150;COUNT=5',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 1,
+      },
+      { completedAt: inst('2176-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(step2Count).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 2,
+      skippedOverdueCount: 0,
+    });
+
+    const step2Unbounded = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2176-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 1,
+      },
+      { completedAt: inst('2176-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(step2Unbounded).toEqual({
+      status: 'ended',
+      reason: 'exhausted',
+      occurrenceCount: 2,
+      skippedOverdueCount: 0,
+    });
+
+    const completionCountExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150;COUNT=5',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      { horizonYears: 100 },
+    );
+    expect(completionCountExhausted).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    const completionUnboundedExhausted = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=150',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      { horizonYears: 100 },
+    );
+    expect(completionUnboundedExhausted).toEqual({
+      status: 'ended',
+      reason: 'exhausted',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    const stored400Due = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-02-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-02-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(stored400Due).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    for (const repeatFrom of ['due', 'completion'] as const) {
+      const stored300Count = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule: 'FREQ=YEARLY;INTERVAL=300;COUNT=5',
+          repeatFrom,
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      );
+      expect(stored300Count).toEqual({
+        status: 'ended',
+        reason: 'count',
+        occurrenceCount: 1,
+        skippedOverdueCount: 0,
+      });
+
+      const stored300Unbounded = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule: 'FREQ=YEARLY;INTERVAL=300',
+          repeatFrom,
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      );
+      expect(stored300Unbounded).toEqual({
+        status: 'ended',
+        reason: 'exhausted',
+        occurrenceCount: 1,
+        skippedOverdueCount: 0,
+      });
+    }
+
+    for (const rrule of [
+      'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2',
+      'FREQ=YEARLY;INTERVAL=300;COUNT=5',
+    ]) {
+      expect(() => parseRRule(rrule)).toThrow(RRuleParseError);
+      expect(() => assertHasOccurrence(rrule, pd('2026-02-01'))).toThrow(RRuleParseError);
+      expect(() =>
+        assertHasOccurrence(parseRRule(rrule, { mode: 'stored' }), pd('2026-02-01')),
+      ).toThrow(RRuleParseError);
+    }
+
+    for (const badRrule of [
+      'NOT_AN_RRULE',
+      'FREQ=YEARLY;INTERVAL=abc',
+      'FREQ=YEARLY;INTERVAL=1000',
+    ]) {
+      expect(() =>
+        nextOccurrence(
+          {
+            dateKind: 'allday',
+            dueDate: pd('2026-02-01'),
+            rrule: badRrule,
+            repeatFrom: 'due',
+            seriesStart: pd('2026-02-01'),
+            occurrenceCount: 0,
+          },
+          { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+        ),
+      ).toThrow(RRuleParseError);
+    }
+  });
+
+  it('validates horizonYears in 1..1000 and non-negative occurrenceCount before consuming a position', () => {
+    const invalidHorizons = [
+      -1,
+      0,
+      1.5,
+      1001,
+      300_000,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ];
+    for (const repeatFrom of ['due', 'completion'] as const) {
+      for (const rrule of ['FREQ=DAILY', 'FREQ=DAILY;COUNT=1']) {
+        for (const horizonYears of invalidHorizons) {
+          expect(() =>
+            nextOccurrence(
+              {
+                dateKind: 'allday',
+                dueDate: pd('2026-02-01'),
+                rrule,
+                repeatFrom,
+                seriesStart: pd('2026-02-01'),
+                occurrenceCount: 0,
+              },
+              { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+              { horizonYears },
+            ),
+          ).toThrow(RecurrenceValidationError);
+        }
+      }
+
+      const validMax = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule: 'FREQ=DAILY',
+          repeatFrom,
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+        { horizonYears: 1000 },
+      );
+      expect(validMax.status).toBe('next');
+      expect((validMax as NextOccurrenceActive).dueDate.toString()).toBe('2026-02-02');
+    }
+
+    expect(() =>
+      nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule: 'FREQ=DAILY',
+          repeatFrom: 'due',
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: -1,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      ),
+    ).toThrow(RecurrenceValidationError);
+  });
+
+  it('overdue jump past UNTIL ends series with reason=until', () => {
+    const res = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-03-01'),
+        rrule: 'FREQ=DAILY;UNTIL=20260303',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-03-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-03-05T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(res).toEqual({
+      status: 'ended',
+      reason: 'until',
+      occurrenceCount: 3,
+      skippedOverdueCount: 2,
+    });
+  });
+
+  it('early completion before due date advances normally without skipping', () => {
+    const res = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-10'),
+        rrule: 'FREQ=WEEKLY',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-10'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-08T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(res.status).toBe('next');
+    const next = res as NextOccurrenceActive;
+    expect(next.dueDate.toString()).toBe('2026-01-17');
+    expect(next.skippedOverdueCount).toBe(0);
+    expect(next.occurrenceCount).toBe(1);
+    expect(next.civilDayDelta).toBe(7);
+  });
+
+  it('overdue jump across February preserves Day 31 rule (SKIP=BACKWARD) without drift', () => {
+    const res = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-31'),
+        rrule: buildEditorRRule({ preset: 'monthly_on_day', day: 31, count: 5 }),
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-31'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-03-10T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    ) as NextOccurrenceActive;
+    expect(res.status).toBe('next');
+    expect(res.dueDate.toString()).toBe('2026-03-31');
+    expect(res.occurrenceCount).toBe(2);
+    expect(res.skippedOverdueCount).toBe(1);
+  });
+
+  it('fast-forwards multi-year series while preserving INTERVAL phase from seriesStart', () => {
+    const res = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2025-12-30'),
+        rrule: 'FREQ=DAILY;INTERVAL=3',
+        repeatFrom: 'due',
+        seriesStart: pd('2020-01-01'),
+        occurrenceCount: 730,
+      },
+      { completedAt: inst('2025-12-30T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    ) as NextOccurrenceActive;
+    expect(res.status).toBe('next');
+    expect(res.dueDate.toString()).toBe('2026-01-02');
+    expect(res.occurrenceCount).toBe(731);
+  });
+
+  it('timed overdue inside fall-back ambiguous hour compares against first instant', () => {
+    const task: DateTimeRecurringTask = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-10-24'),
+      dueTime: pt('02:30'),
+      timeZone: 'Europe/Madrid',
+      rrule: 'FREQ=DAILY',
+      repeatFrom: 'due',
+      seriesStart: pd('2026-10-24'),
+      occurrenceCount: 0,
+    };
+
+    const beforeFirst = nextOccurrence(task, {
+      completedAt: inst('2026-10-25T00:15:00Z'),
+      userTimeZone: 'Europe/Madrid',
+    }) as NextOccurrenceActive;
+    expect(beforeFirst.dueDate.toString()).toBe('2026-10-25');
+    expect(beforeFirst.dueAt?.toString()).toBe('2026-10-25T00:30:00Z');
+    expect(beforeFirst.skippedOverdueCount).toBe(0);
+
+    const afterFirst = nextOccurrence(task, {
+      completedAt: inst('2026-10-25T01:00:00Z'),
+      userTimeZone: 'Europe/Madrid',
+    }) as NextOccurrenceActive;
+    expect(afterFirst.dueDate.toString()).toBe('2026-10-26');
+    expect(afterFirst.dueAt?.toString()).toBe('2026-10-26T01:30:00Z');
+    expect(afterFirst.skippedOverdueCount).toBe(1);
+  });
+});
+
+describe('repeat_from=completion', () => {
+  const completionCases: ReadonlyArray<{
+    readonly name: string;
+    readonly task: RecurringTask;
+    readonly completedAt: string;
+    readonly userTimeZone: string;
+    readonly expectedDate: string;
+    readonly expectedTime: string | null;
+    readonly expectedZdt?: string;
+    readonly expectedDelta?: number;
+  }> = [
+    {
+      name: 'daily interval 3 completed late keeps original wall-clock time',
+      task: {
+        dateKind: 'datetime',
+        dueDate: pd('2026-01-01'),
+        dueTime: pt('09:00'),
+        timeZone: null,
+        rrule: 'FREQ=DAILY;INTERVAL=3',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      completedAt: '2026-01-05T16:45:00Z',
+      userTimeZone: 'Europe/Madrid',
+      expectedDate: '2026-01-08',
+      expectedTime: '09:00:00',
+      expectedZdt: '2026-01-08T09:00:00+01:00[Europe/Madrid]',
+    },
+    {
+      name: 'daily interval 1 completed early in the morning advances from civil completion date keeping 20:00',
+      task: {
+        dateKind: 'datetime',
+        dueDate: pd('2026-01-10'),
+        dueTime: pt('20:00'),
+        timeZone: null,
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-10'),
+        occurrenceCount: 0,
+      },
+      completedAt: '2026-01-10T07:15:00Z',
+      userTimeZone: 'Europe/Madrid',
+      expectedDate: '2026-01-11',
+      expectedTime: '20:00:00',
+      expectedZdt: '2026-01-11T20:00:00+01:00[Europe/Madrid]',
+    },
+    {
+      name: 'completing early moves due date backwards (intended TickTick behavior)',
+      task: {
+        dateKind: 'allday',
+        dueDate: pd('2026-12-20'),
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-12-20'),
+        occurrenceCount: 0,
+      },
+      completedAt: '2026-12-11T10:00:00Z',
+      userTimeZone: 'Europe/Madrid',
+      expectedDate: '2026-12-12',
+      expectedTime: null,
+      expectedDelta: -8,
+    },
+    {
+      name: 'weekly interval 2 (no BYDAY) shifts to 14 days from civil completion date',
+      task: {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-05'),
+        rrule: 'FREQ=WEEKLY;INTERVAL=2',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-05'),
+        occurrenceCount: 0,
+      },
+      completedAt: '2026-01-08T12:00:00Z',
+      userTimeZone: 'Europe/Madrid',
+      expectedDate: '2026-01-22',
+      expectedTime: null,
+    },
+    {
+      name: 'monthly (plain interval) from completion on Jan 31 constrains to Feb 28',
+      task: {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-20'),
+        rrule: 'FREQ=MONTHLY',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-20'),
+        occurrenceCount: 0,
+      },
+      completedAt: '2026-01-31T10:00:00Z',
+      userTimeZone: 'Europe/Madrid',
+      expectedDate: '2026-02-28',
+      expectedTime: null,
+    },
+    {
+      name: 'yearly (plain interval) from completion on leap day 2024-02-29 constrains to 2025-02-28',
+      task: {
+        dateKind: 'allday',
+        dueDate: pd('2024-02-29'),
+        rrule: 'FREQ=YEARLY',
+        repeatFrom: 'completion',
+        seriesStart: pd('2024-02-29'),
+        occurrenceCount: 0,
+      },
+      completedAt: '2024-02-29T10:00:00Z',
+      userTimeZone: 'Europe/Madrid',
+      expectedDate: '2025-02-28',
+      expectedTime: null,
+    },
+    {
+      name: 'pinned America/New_York task takes civil completion date in user profile zone (Madrid) then applies NY wall-clock',
+      task: {
+        dateKind: 'datetime',
+        dueDate: pd('2026-01-10'),
+        dueTime: pt('09:00'),
+        timeZone: 'America/New_York',
+        rrule: 'FREQ=DAILY;INTERVAL=2',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-10'),
+        occurrenceCount: 0,
+      },
+      completedAt: '2026-01-12T00:30:00Z',
+      userTimeZone: 'Europe/Madrid',
+      expectedDate: '2026-01-14',
+      expectedTime: '09:00:00',
+      expectedZdt: '2026-01-14T09:00:00-05:00[America/New_York]',
+    },
+  ];
+
+  it.each(completionCases)(
+    '$name',
+    ({
+      task,
+      completedAt,
+      userTimeZone,
+      expectedDate,
+      expectedTime,
+      expectedZdt,
+      expectedDelta,
+    }) => {
+      const res = nextOccurrence(task, { completedAt: inst(completedAt), userTimeZone });
+      expect(res.status).toBe('next');
+      const next = res as NextOccurrenceActive;
+      expect(next.dueDate.toString()).toBe(expectedDate);
+      expect(next.dueTime?.toString() ?? null).toBe(expectedTime);
+      if (expectedZdt !== undefined) {
+        expect(next.resolvedZdt?.toString()).toBe(expectedZdt);
+      }
+      if (expectedDelta !== undefined) {
+        expect(next.civilDayDelta).toBe(expectedDelta);
+      }
+      expect(next.skippedOverdueCount).toBe(0);
+    },
+  );
+
+  const invalidCompletionRules: ReadonlyArray<{ readonly name: string; readonly rrule: string }> = [
+    { name: 'WEEKLY with BYDAY', rrule: 'FREQ=WEEKLY;BYDAY=MO' },
+    { name: 'WEEKLY with explicit WKST=SU', rrule: 'FREQ=WEEKLY;WKST=SU' },
+    { name: 'WEEKLY with explicit default WKST=MO', rrule: 'FREQ=WEEKLY;WKST=MO' },
+    {
+      name: 'MONTHLY with RSCALE=GREGORIAN;SKIP=OMIT',
+      rrule: 'RSCALE=GREGORIAN;SKIP=OMIT;FREQ=MONTHLY',
+    },
+    {
+      name: 'MONTHLY with RSCALE=GREGORIAN;SKIP=BACKWARD',
+      rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY',
+    },
+    { name: 'MONTHLY with RSCALE=GREGORIAN only', rrule: 'RSCALE=GREGORIAN;FREQ=MONTHLY' },
+    { name: 'MONTHLY with BYMONTHDAY', rrule: 'FREQ=MONTHLY;BYMONTHDAY=15' },
+    {
+      name: 'MONTHLY with INTERVAL and BYMONTHDAY',
+      rrule: 'FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=15',
+    },
+    { name: 'MONTHLY with ordinal BYDAY', rrule: 'FREQ=MONTHLY;BYDAY=-1FR' },
+    { name: 'YEARLY with BYMONTH', rrule: 'FREQ=YEARLY;BYMONTH=6' },
+    { name: 'YEARLY with BYMONTH and BYDAY', rrule: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH' },
+    {
+      name: 'BYSETPOS (rejected at parse)',
+      rrule: 'FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1',
+    },
+  ];
+
+  it.each(invalidCompletionRules)(
+    'rejects non-plain interval rule under repeat_from=completion: $name',
+    ({ rrule }) => {
+      expect(() =>
+        nextOccurrence(
+          {
+            dateKind: 'allday',
+            dueDate: pd('2026-12-14'),
+            rrule,
+            repeatFrom: 'completion',
+            seriesStart: pd('2026-12-14'),
+            occurrenceCount: 0,
+          },
+          { completedAt: inst('2026-12-11T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+        ),
+      ).toThrow(RecurrenceValidationError);
+    },
+  );
+
+  it('respects COUNT and UNTIL under repeat_from=completion', () => {
+    const countEnded = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=DAILY;INTERVAL=5;COUNT=2',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 1,
+      },
+      { completedAt: inst('2026-01-10T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(countEnded).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 2,
+      skippedOverdueCount: 0,
+    });
+
+    const untilEnded = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-01-01'),
+        rrule: 'FREQ=DAILY;INTERVAL=5;UNTIL=20260114',
+        repeatFrom: 'completion',
+        seriesStart: pd('2026-01-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-10T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(untilEnded).toEqual({
+      status: 'ended',
+      reason: 'until',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+  });
+});
+
+describe('IANA time zone resolution in recurrence & reminders', () => {
+  it('resolves IANA links, UTC aliases, and case-normalization in nextOccurrence', () => {
+    expect(validateIanaTimeZone('UTC')).toBe('UTC');
+    expect(validateIanaTimeZone('utc')).toBe('UTC');
+    expect(validateIanaTimeZone('Etc/UTC')).toBe('UTC');
+    expect(validateIanaTimeZone('GMT')).toBe('UTC');
+    expect(validateIanaTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
+    expect(validateIanaTimeZone('europe/madrid')).toBe('Europe/Madrid');
+    expect(validateIanaTimeZone('US/Eastern')).toBe('America/New_York');
+    expect(validateIanaTimeZone('us/eastern')).toBe('America/New_York');
+    expect(resolveEffectiveZone(null, 'Etc/UTC')).toBe('UTC');
+    expect(resolveEffectiveZone(null, 'europe/madrid')).toBe('Europe/Madrid');
+    expect(resolveEffectiveZone('us/eastern', 'utc')).toBe('America/New_York');
+
+    const res = nextOccurrence(
+      {
+        dateKind: 'datetime',
+        dueDate: pd('2026-01-10'),
+        dueTime: pt('09:00'),
+        timeZone: 'us/eastern',
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-01-10'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-01-10T15:00:00Z'), userTimeZone: 'europe/madrid' },
+    ) as NextOccurrenceActive;
+    expect(res.status).toBe('next');
+    expect(res.timeZone).toBe('America/New_York');
+    expect(res.resolvedZdt?.timeZoneId).toBe('America/New_York');
+  });
+
+  const rejectedZones = [
+    '+01:00',
+    '-05:00',
+    '+00:00',
+    '+0100',
+    'Z',
+    'Etc/GMT+5',
+    'Etc/GMT-5',
+    'Etc/GMT+0',
+    'Etc/GMT-0',
+    'Etc/GMT+12',
+    'etc/gmt+5',
+    'GMT+0',
+    'GMT-0',
+    'Invalid/Zone',
+    '',
+  ];
+
+  it.each(rejectedZones)('rejects invalid or fixed-offset zone: "%s"', (tz) => {
+    expect(() => validateIanaTimeZone(tz)).toThrow(RecurrenceValidationError);
+    expect(() =>
+      nextOccurrence(
+        {
+          dateKind: 'datetime',
+          dueDate: pd('2026-01-10'),
+          dueTime: pt('09:00'),
+          timeZone: tz,
+          rrule: 'FREQ=DAILY',
+          repeatFrom: 'due',
+          seriesStart: pd('2026-01-10'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-01-10T09:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      ),
+    ).toThrow(RecurrenceValidationError);
+
+    expect(() =>
+      computeReminderFireAt(
+        { dateKind: 'allday', dueDate: pd('2026-01-10') },
+        { kind: 'allday', daysBefore: 0, atTime: null },
+        { userTimeZone: tz },
+      ),
+    ).toThrow(RecurrenceValidationError);
+  });
+});
+
+describe('floating vs pinned time zones', () => {
+  it('floating task (timeZone: null) adapts when profile zone changes and keeps dueAt=null', () => {
+    const floatingTask: DateTimeRecurringTask = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-01-10'),
+      dueTime: pt('09:00'),
+      timeZone: null,
+      rrule: 'FREQ=DAILY',
+      repeatFrom: 'due',
+      seriesStart: pd('2026-01-10'),
+      occurrenceCount: 0,
+    };
+
+    const inMadrid = nextOccurrence(floatingTask, {
+      completedAt: inst('2026-01-10T09:00:00Z'),
+      userTimeZone: 'Europe/Madrid',
+    }) as NextOccurrenceActive;
+    expect(inMadrid.status).toBe('next');
+    expect(inMadrid.dueAt).toBeNull();
+    expect(inMadrid.resolvedZdt?.toString()).toBe('2026-01-11T09:00:00+01:00[Europe/Madrid]');
+    expect(inMadrid.resolvedZdt?.toInstant().toString()).toBe('2026-01-11T08:00:00Z');
+
+    // User travels to America/New_York: same wall-clock 09:00 now resolves in New York
+    const inNewYork = nextOccurrence(floatingTask, {
+      completedAt: inst('2026-01-10T15:00:00Z'),
+      userTimeZone: 'America/New_York',
+    }) as NextOccurrenceActive;
+    expect(inNewYork.status).toBe('next');
+    expect(inNewYork.dueAt).toBeNull();
+    expect(inNewYork.resolvedZdt?.toString()).toBe('2026-01-11T09:00:00-05:00[America/New_York]');
+    expect(inNewYork.resolvedZdt?.toInstant().toString()).toBe('2026-01-11T14:00:00Z');
+
+    // Re-resolving the same floating occurrence's reminder after profile zone changes
+    const occurrence = {
+      dateKind: 'datetime' as const,
+      dueDate: pd('2026-01-11'),
+      dueTime: pt('09:00'),
+      timeZone: null,
+    };
+    expect(
+      computeReminderFireAt(
+        occurrence,
+        { kind: 'offset', offsetMinutes: 15 },
+        { userTimeZone: 'Europe/Madrid' },
+      ).toString(),
+    ).toBe('2026-01-11T07:45:00Z');
+    expect(
+      computeReminderFireAt(
+        occurrence,
+        { kind: 'offset', offsetMinutes: 15 },
+        { userTimeZone: 'America/New_York' },
+      ).toString(),
+    ).toBe('2026-01-11T13:45:00Z');
+  });
+
+  it('pinned task stays anchored to its IANA zone regardless of userTimeZone and populates dueAt', () => {
+    const pinnedTask: DateTimeRecurringTask = {
+      dateKind: 'datetime',
+      dueDate: pd('2026-01-10'),
+      dueTime: pt('09:00'),
+      timeZone: 'America/New_York',
+      rrule: 'FREQ=DAILY',
+      repeatFrom: 'due',
+      seriesStart: pd('2026-01-10'),
+      occurrenceCount: 0,
+    };
+
+    const res = nextOccurrence(pinnedTask, {
+      completedAt: inst('2026-01-10T14:05:00Z'),
+      userTimeZone: 'Europe/Madrid',
+    }) as NextOccurrenceActive;
+
+    expect(res.status).toBe('next');
+    expect(res.timeZone).toBe('America/New_York');
+    expect(res.resolvedZdt?.toString()).toBe('2026-01-11T09:00:00-05:00[America/New_York]');
+    expect(res.dueAt?.toString()).toBe('2026-01-11T14:00:00Z');
+    expect(res.dueAt?.toZonedDateTimeISO('Europe/Madrid').toString()).toBe(
+      '2026-01-11T15:00:00+01:00[Europe/Madrid]',
+    );
+  });
+});
+
+describe('DST handling (Europe/Madrid & America/New_York)', () => {
+  const dstCases: ReadonlyArray<{
+    readonly name: string;
+    readonly timeZone: string;
+    readonly startDate: string;
+    readonly dueTime: string;
+    readonly completedAt: string;
+    readonly expectedNextZdt: string;
+    readonly expectedNextInstant: string;
+    readonly expectedFollowingZdt: string;
+  }> = [
+    {
+      name: 'Europe/Madrid spring-forward: nonexistent 02:30 -> 03:30+02:00, then returns to 02:30 next day',
+      timeZone: 'Europe/Madrid',
+      startDate: '2026-03-28',
+      dueTime: '02:30',
+      completedAt: '2026-03-28T02:00:00Z',
+      expectedNextZdt: '2026-03-29T03:30:00+02:00[Europe/Madrid]',
+      expectedNextInstant: '2026-03-29T01:30:00Z',
+      expectedFollowingZdt: '2026-03-30T02:30:00+02:00[Europe/Madrid]',
+    },
+    {
+      name: 'Europe/Madrid spring-forward boundary: nonexistent 02:00 -> 03:00+02:00',
+      timeZone: 'Europe/Madrid',
+      startDate: '2026-03-28',
+      dueTime: '02:00',
+      completedAt: '2026-03-28T02:00:00Z',
+      expectedNextZdt: '2026-03-29T03:00:00+02:00[Europe/Madrid]',
+      expectedNextInstant: '2026-03-29T01:00:00Z',
+      expectedFollowingZdt: '2026-03-30T02:00:00+02:00[Europe/Madrid]',
+    },
+    {
+      name: 'Europe/Madrid fall-back: ambiguous 02:30 -> first instant (+02:00 = 00:30Z)',
+      timeZone: 'Europe/Madrid',
+      startDate: '2026-10-24',
+      dueTime: '02:30',
+      completedAt: '2026-10-24T01:00:00Z',
+      expectedNextZdt: '2026-10-25T02:30:00+02:00[Europe/Madrid]',
+      expectedNextInstant: '2026-10-25T00:30:00Z',
+      expectedFollowingZdt: '2026-10-26T02:30:00+01:00[Europe/Madrid]',
+    },
+    {
+      name: 'America/New_York spring-forward: nonexistent 02:30 -> 03:30-04:00 (07:30Z)',
+      timeZone: 'America/New_York',
+      startDate: '2026-03-07',
+      dueTime: '02:30',
+      completedAt: '2026-03-07T08:00:00Z',
+      expectedNextZdt: '2026-03-08T03:30:00-04:00[America/New_York]',
+      expectedNextInstant: '2026-03-08T07:30:00Z',
+      expectedFollowingZdt: '2026-03-09T02:30:00-04:00[America/New_York]',
+    },
+    {
+      name: 'America/New_York fall-back: ambiguous 01:30 -> first instant (-04:00 = 05:30Z)',
+      timeZone: 'America/New_York',
+      startDate: '2026-10-31',
+      dueTime: '01:30',
+      completedAt: '2026-10-31T06:00:00Z',
+      expectedNextZdt: '2026-11-01T01:30:00-04:00[America/New_York]',
+      expectedNextInstant: '2026-11-01T05:30:00Z',
+      expectedFollowingZdt: '2026-11-02T01:30:00-05:00[America/New_York]',
+    },
+  ];
+
+  it.each(dstCases)(
+    '$name',
+    ({
+      timeZone,
+      startDate,
+      dueTime,
+      completedAt,
+      expectedNextZdt,
+      expectedNextInstant,
+      expectedFollowingZdt,
+    }) => {
+      const task: DateTimeRecurringTask = {
+        dateKind: 'datetime',
+        dueDate: pd(startDate),
+        dueTime: pt(dueTime),
+        timeZone,
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        seriesStart: pd(startDate),
+        occurrenceCount: 0,
+      };
+
+      const step1 = nextOccurrence(task, {
+        completedAt: inst(completedAt),
+        userTimeZone: timeZone,
+      }) as NextOccurrenceActive;
+      expect(step1.status).toBe('next');
+      expect(step1.resolvedZdt?.toString()).toBe(expectedNextZdt);
+      expect(step1.dueAt?.toString()).toBe(expectedNextInstant);
+      expect(step1.dueTime?.toString()).toBe(pt(dueTime).toString());
+
+      const step2 = nextOccurrence(
+        { ...task, dueDate: step1.dueDate, occurrenceCount: step1.occurrenceCount },
+        {
+          completedAt: step1.dueAt!.add({ minutes: 10 }),
+          userTimeZone: timeZone,
+        },
+      ) as NextOccurrenceActive;
+      expect(step2.status).toBe('next');
+      expect(step2.resolvedZdt?.toString()).toBe(expectedFollowingZdt);
+    },
+  );
+});
+
+describe('temporal-polyfill parity & no top-level Temporal dependency', () => {
+  it('produces byte-identical results for Day 31, DST, and civil-day reminders under temporal-polyfill', () => {
+    const runScenario = () => {
+      const day31 = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: Temporal.PlainDate.from('2026-02-28'),
+          rrule: buildEditorRRule({ preset: 'monthly_on_day', day: 31 }),
+          repeatFrom: 'due',
+          seriesStart: Temporal.PlainDate.from('2026-01-31'),
+          occurrenceCount: 1,
+        },
+        {
+          completedAt: Temporal.Instant.from('2026-02-28T10:00:00Z'),
+          userTimeZone: 'Europe/Madrid',
+        },
+      ) as NextOccurrenceActive;
+
+      const dstSpring = nextOccurrence(
+        {
+          dateKind: 'datetime',
+          dueDate: Temporal.PlainDate.from('2026-03-28'),
+          dueTime: Temporal.PlainTime.from('02:30'),
+          timeZone: 'Europe/Madrid',
+          rrule: 'FREQ=DAILY',
+          repeatFrom: 'due',
+          seriesStart: Temporal.PlainDate.from('2026-03-28'),
+          occurrenceCount: 0,
+        },
+        {
+          completedAt: Temporal.Instant.from('2026-03-28T02:00:00Z'),
+          userTimeZone: 'Europe/Madrid',
+        },
+      ) as NextOccurrenceActive;
+
+      const reminderFireAt = computeReminderFireAt(
+        {
+          dateKind: 'datetime',
+          dueDate: dstSpring.dueDate,
+          dueTime: dstSpring.dueTime!,
+          timeZone: dstSpring.timeZone,
+        },
+        { kind: 'offset', offsetMinutes: 30 },
+        { userTimeZone: 'Europe/Madrid' },
+      );
+
+      const dayBeforeDstFireAt = computeReminderFireAt(
+        {
+          dateKind: 'datetime',
+          dueDate: Temporal.PlainDate.from('2026-03-29'),
+          dueTime: Temporal.PlainTime.from('09:00'),
+          timeZone: 'Europe/Madrid',
+        },
+        { kind: 'offset', offsetMinutes: 1440 },
+        { userTimeZone: 'Europe/Madrid' },
+      );
+
+      const allDayDefaultFireAt = computeReminderFireAt(
+        {
+          dateKind: 'allday',
+          dueDate: Temporal.PlainDate.from('2026-03-30'),
+        },
+        { kind: 'allday', daysBefore: 1, atTime: null },
+        { userTimeZone: 'Europe/Madrid' },
+      );
+
+      return {
+        day31: day31.dueDate.toString(),
+        dstZdt: dstSpring.resolvedZdt?.toString(),
+        dstInstant: dstSpring.dueAt?.toString(),
+        reminderFireAt: reminderFireAt.toString(),
+        dayBeforeDstFireAt: dayBeforeDstFireAt.toString(),
+        allDayDefaultFireAt: allDayDefaultFireAt.toString(),
+      };
+    };
+
+    const runtimeResult = runScenario();
+
+    const savedTemporal = globalThis.Temporal;
+    (globalThis as unknown as { Temporal: unknown }).Temporal = PolyfillTemporal;
+    let polyfillResult: ReturnType<typeof runScenario>;
+    try {
+      polyfillResult = runScenario();
+    } finally {
+      (globalThis as unknown as { Temporal: unknown }).Temporal = savedTemporal;
+    }
+
+    expect(polyfillResult).toEqual(runtimeResult);
+    expect(polyfillResult).toEqual({
+      day31: '2026-03-31',
+      dstZdt: '2026-03-29T03:30:00+02:00[Europe/Madrid]',
+      dstInstant: '2026-03-29T01:30:00Z',
+      reminderFireAt: '2026-03-29T01:00:00Z',
+      dayBeforeDstFireAt: '2026-03-28T08:00:00Z',
+      allDayDefaultFireAt: '2026-03-29T04:00:00Z',
+    });
+  });
+
+  it('rejects BYMONTHDAY=-2 with RRuleParseError', () => {
+    expect(() =>
+      nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-01-30'),
+          rrule: 'FREQ=MONTHLY;BYMONTHDAY=-2',
+          repeatFrom: 'due',
+          seriesStart: pd('2026-01-30'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-01-30T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      ),
+    ).toThrow(RRuleParseError);
+  });
+
+  it('throws typed ReminderValidationError for incompatible reminders', () => {
+    expect(() =>
+      computeReminderFireAt(
+        { dateKind: 'allday', dueDate: pd('2026-01-15') },
+        { kind: 'offset', offsetMinutes: 10 },
+        { userTimeZone: 'Europe/Madrid' },
+      ),
+    ).toThrow(ReminderValidationError);
+  });
+});
