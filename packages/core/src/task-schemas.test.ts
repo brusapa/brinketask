@@ -143,6 +143,17 @@ describe('task API schemas', () => {
         createTaskInputSchema,
         { listId: LIST_ID, title: 'v4 inline checklist', checklist: [{ id: UUID_V4, text: 'a' }] },
       ],
+      [
+        createTaskInputSchema,
+        {
+          listId: LIST_ID,
+          title: 'v4 inline reminder',
+          dateKind: 'datetime',
+          dueDate: '2026-06-01',
+          dueTime: '09:00',
+          reminders: [{ id: UUID_V4, kind: 'offset', offsetMinutes: 10 }],
+        },
+      ],
       [createChecklistItemInputSchema, { id: UUID_V4, text: 'a' }],
       [createReminderInputSchema, { id: UUID_V4, kind: 'offset', offsetMinutes: 10 }],
       [createReminderInputSchema, { id: UUID_V4, kind: 'allday', daysBefore: 0 }],
@@ -175,5 +186,36 @@ describe('task API schemas', () => {
     );
     expect(undoTaskInputSchema.safeParse({ completionId: UUID_V4 }).success).toBe(true);
     expect(reorderChecklistInputSchema.safeParse({ itemIds: [UUID_V4] }).success).toBe(true);
+  });
+
+  it('rejects duplicate client IDs inside inline checklist or reminders on createTaskInputSchema', () => {
+    const dupChecklist = createTaskInputSchema.safeParse({
+      listId: LIST_ID,
+      title: 'dup checklist',
+      checklist: [
+        { id: ITEM_ID, text: 'a' },
+        { id: ITEM_ID, text: 'b' },
+      ],
+    });
+    expect(dupChecklist.success).toBe(false);
+    if (!dupChecklist.success) {
+      expect(dupChecklist.error.issues[0]?.message).toBe('duplicate_checklist_item_ids');
+    }
+
+    const dupReminders = createTaskInputSchema.safeParse({
+      listId: LIST_ID,
+      title: 'dup reminders',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [
+        { id: ITEM_ID, kind: 'offset', offsetMinutes: 0 },
+        { id: ITEM_ID, kind: 'offset', offsetMinutes: 10 },
+      ],
+    });
+    expect(dupReminders.success).toBe(false);
+    if (!dupReminders.success) {
+      expect(dupReminders.error.issues[0]?.message).toBe('duplicate_reminder_ids');
+    }
   });
 });

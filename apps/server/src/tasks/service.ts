@@ -388,6 +388,77 @@ function computeDueAtDb(
   return instant ? instantToDbTimestamp(instant) : null;
 }
 
+function matchesChecklistCreate(
+  existing: ChecklistRow,
+  input: CreateChecklistItemInput,
+): boolean {
+  if (existing.text !== input.text || existing.checked !== input.checked) {
+    return false;
+  }
+  if (input.sortKey !== undefined && existing.sortKey !== input.sortKey) {
+    return false;
+  }
+  return true;
+}
+
+function matchesReminderCreate(existing: ReminderRow, input: CreateReminderInput): boolean {
+  if (existing.triggerType !== 'time') return false;
+  if (input.kind === 'offset') {
+    return (
+      existing.offsetMinutes === input.offsetMinutes &&
+      existing.daysBefore === null &&
+      existing.atTime === null
+    );
+  }
+  const expectedAtTime = input.atTime !== null ? normalizeWallClockTime(input.atTime) : null;
+  const existingAtTime = existing.atTime !== null ? normalizeWallClockTime(existing.atTime) : null;
+  return (
+    existing.offsetMinutes === null &&
+    existing.daysBefore === input.daysBefore &&
+    existingAtTime === expectedAtTime
+  );
+}
+
+async function findVisibleChecklistItemById(
+  tx: Tx,
+  userId: string,
+  itemId: string,
+): Promise<{ item: ChecklistRow; taskVersion: number } | undefined> {
+  const [row] = await tx
+    .select({ item: checklistItems, taskVersion: tasks.version })
+    .from(checklistItems)
+    .innerJoin(tasks, eq(tasks.id, checklistItems.taskId))
+    .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+    .innerJoin(lists, eq(lists.id, tasks.listId))
+    .where(
+      and(
+        eq(checklistItems.id, itemId),
+        eq(listMembers.userId, userId),
+        isNull(lists.deletedAt),
+      ),
+    )
+    .limit(1);
+  return row;
+}
+
+async function findVisibleReminderById(
+  tx: Tx,
+  userId: string,
+  reminderId: string,
+): Promise<{ reminder: ReminderRow; taskVersion: number } | undefined> {
+  const [row] = await tx
+    .select({ reminder: reminders, taskVersion: tasks.version })
+    .from(reminders)
+    .innerJoin(tasks, eq(tasks.id, reminders.taskId))
+    .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+    .innerJoin(lists, eq(lists.id, tasks.listId))
+    .where(
+      and(eq(reminders.id, reminderId), eq(listMembers.userId, userId), isNull(lists.deletedAt)),
+    )
+    .limit(1);
+  return row;
+}
+
 function normalizeReminderInputForCompare(r: ReminderInput) {
   if (r.kind === 'offset') {
     return {
@@ -676,6 +747,7 @@ export async function createTask(
           .insert(reminders)
           .values(
             input.reminders.map((r) => ({
+              ...(r.id !== undefined ? { id: r.id } : {}),
               taskId: inserted.id,
               triggerType: 'time',
               offsetMinutes: r.kind === 'offset' ? r.offsetMinutes : null,
@@ -706,12 +778,11 @@ export async function createTask(
   try {
     return await attempt();
   } catch (error) {
+    const pgCode = databaseErrorCode(error);
+    const pgConstraint = databaseErrorConstraint(error);
+
     // Handle `tasks_pkey` unique violation (concurrent same-user retry or foreign task ID).
-    if (
-      input.id !== undefined &&
-      databaseErrorCode(error) === '23505' &&
-      databaseErrorConstraint(error) === 'tasks_pkey'
-    ) {
+    if (input.id !== undefined && pgCode === '23505' && pgConstraint === 'tasks_pkey') {
       return db.transaction(async (tx) => {
         let resolvedListId: string;
         if (input.parentId !== null) {
@@ -759,6 +830,60 @@ export async function createTask(
         throw conflict('id_conflict');
       });
     }
+
+    // Handle inline checklist/reminder client-ID collision on a brand-new task.
+    if (pgCode === '23505' && pgConstraint === 'checklist_items_pkey') {
+      const suppliedIds = (input.checklist ?? [])
+        .map((i) => i.id)
+        .filter((id): id is string => id !== undefined);
+      if (suppliedIds.length > 0) {
+        const visible = await db
+          .select({ id: checklistItems.id })
+          .from(checklistItems)
+          .innerJoin(tasks, eq(tasks.id, checklistItems.taskId))
+          .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+          .innerJoin(lists, eq(lists.id, tasks.listId))
+          .where(
+            and(
+              inArray(checklistItems.id, suppliedIds),
+              eq(listMembers.userId, userId),
+              isNull(lists.deletedAt),
+            ),
+          )
+          .limit(1);
+        if (visible.length > 0) {
+          throw conflict('id_conflict');
+        }
+        throw notFound();
+      }
+    }
+
+    if (pgCode === '23505' && pgConstraint === 'reminders_pkey') {
+      const suppliedIds = (input.reminders ?? [])
+        .map((r) => r.id)
+        .filter((id): id is string => id !== undefined);
+      if (suppliedIds.length > 0) {
+        const visible = await db
+          .select({ id: reminders.id })
+          .from(reminders)
+          .innerJoin(tasks, eq(tasks.id, reminders.taskId))
+          .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+          .innerJoin(lists, eq(lists.id, tasks.listId))
+          .where(
+            and(
+              inArray(reminders.id, suppliedIds),
+              eq(listMembers.userId, userId),
+              isNull(lists.deletedAt),
+            ),
+          )
+          .limit(1);
+        if (visible.length > 0) {
+          throw conflict('id_conflict');
+        }
+        throw notFound();
+      }
+    }
+
     throw error;
   }
 }
@@ -1876,36 +2001,79 @@ export async function createChecklistItem(
   taskId: string,
   input: CreateChecklistItemInput,
   now: Temporal.Instant,
-): Promise<{ item: ChecklistItemDto; taskVersion: number }> {
-  return db.transaction(async (tx) => {
-    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
-    const nowTs = instantToDbTimestamp(now);
-    const sortKey = input.sortKey ?? (await nextChecklistSortKey(tx, task.id));
+): Promise<{ item: ChecklistItemDto; taskVersion: number; created: boolean }> {
+  try {
+    return await db.transaction(async (tx) => {
+      const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
-    const [inserted] = await tx
-      .insert(checklistItems)
-      .values({
-        ...(input.id !== undefined ? { id: input.id } : {}),
-        taskId: task.id,
-        text: input.text,
-        checked: input.checked,
-        checkedAt: input.checked ? nowTs : null,
-        sortKey,
-        createdAt: nowTs,
-        updatedAt: nowTs,
-        version: 1,
-      })
-      .returning();
-    if (!inserted) throw new Error('checklist_items insert returned no row');
+      if (input.id !== undefined) {
+        const visible = await findVisibleChecklistItemById(tx, userId, input.id);
+        if (visible) {
+          if (
+            visible.item.taskId === task.id &&
+            visible.item.deletedAt === null &&
+            matchesChecklistCreate(visible.item, input)
+          ) {
+            return { item: toChecklistDto(visible.item), taskVersion: task.version, created: false };
+          }
+          throw conflict('id_conflict');
+        }
+      }
 
-    const nextTaskVersion = task.version + 1;
-    await tx
-      .update(tasks)
-      .set({ updatedAt: nowTs, version: nextTaskVersion })
-      .where(eq(tasks.id, task.id));
+      const nowTs = instantToDbTimestamp(now);
+      const sortKey = input.sortKey ?? (await nextChecklistSortKey(tx, task.id));
 
-    return { item: toChecklistDto(inserted), taskVersion: nextTaskVersion };
-  });
+      const [inserted] = await tx
+        .insert(checklistItems)
+        .values({
+          ...(input.id !== undefined ? { id: input.id } : {}),
+          taskId: task.id,
+          text: input.text,
+          checked: input.checked,
+          checkedAt: input.checked ? nowTs : null,
+          sortKey,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          version: 1,
+        })
+        .returning();
+      if (!inserted) throw new Error('checklist_items insert returned no row');
+
+      const nextTaskVersion = task.version + 1;
+      await tx
+        .update(tasks)
+        .set({ updatedAt: nowTs, version: nextTaskVersion })
+        .where(eq(tasks.id, task.id));
+
+      return { item: toChecklistDto(inserted), taskVersion: nextTaskVersion, created: true };
+    });
+  } catch (error) {
+    if (
+      input.id !== undefined &&
+      databaseErrorCode(error) === '23505' &&
+      databaseErrorConstraint(error) === 'checklist_items_pkey'
+    ) {
+      return db.transaction(async (tx) => {
+        const visible = await findVisibleChecklistItemById(tx, userId, input.id!);
+        if (!visible) {
+          throw notFound();
+        }
+        if (
+          visible.item.taskId === taskId &&
+          visible.item.deletedAt === null &&
+          matchesChecklistCreate(visible.item, input)
+        ) {
+          return {
+            item: toChecklistDto(visible.item),
+            taskVersion: visible.taskVersion,
+            created: false,
+          };
+        }
+        throw conflict('id_conflict');
+      });
+    }
+    throw error;
+  }
 }
 
 export async function updateChecklistItem(
@@ -2058,67 +2226,113 @@ export async function createReminder(
   taskId: string,
   input: CreateReminderInput,
   now: Temporal.Instant,
-): Promise<{ reminder: ReminderDto; taskVersion: number }> {
-  return db.transaction(async (tx) => {
-    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
-    const userSettings = await readUserSettingsForShare(tx, userId);
+): Promise<{ reminder: ReminderDto; taskVersion: number; created: boolean }> {
+  try {
+    return await db.transaction(async (tx) => {
+      const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+      const userSettings = await readUserSettingsForShare(tx, userId);
 
-    try {
-      assertReminderCompatibleWithDateKind(
-        task.dateKind as TaskDateKind,
-        toCoreReminderFromInput(input),
-      );
-    } catch (err) {
-      mapDomainError(err);
-    }
+      try {
+        assertReminderCompatibleWithDateKind(
+          task.dateKind as TaskDateKind,
+          toCoreReminderFromInput(input),
+        );
+      } catch (err) {
+        mapDomainError(err);
+      }
 
-    const existing = await tx
-      .select()
-      .from(reminders)
-      .where(and(eq(reminders.taskId, task.id), isNull(reminders.deletedAt)))
-      .orderBy(asc(reminders.createdAt), asc(reminders.id));
+      if (input.id !== undefined) {
+        const visible = await findVisibleReminderById(tx, userId, input.id);
+        if (visible) {
+          if (
+            visible.reminder.taskId === task.id &&
+            visible.reminder.deletedAt === null &&
+            matchesReminderCreate(visible.reminder, input)
+          ) {
+            return {
+              reminder: toReminderDto(visible.reminder),
+              taskVersion: task.version,
+              created: false,
+            };
+          }
+          throw conflict('id_conflict');
+        }
+      }
 
-    if (existing.length >= MAX_REMINDERS_PER_TASK) {
-      throw badRequest('too_many_reminders');
-    }
+      const existing = await tx
+        .select()
+        .from(reminders)
+        .where(and(eq(reminders.taskId, task.id), isNull(reminders.deletedAt)))
+        .orderBy(asc(reminders.createdAt), asc(reminders.id));
 
-    const nowTs = instantToDbTimestamp(now);
-    const [inserted] = await tx
-      .insert(reminders)
-      .values({
-        ...(input.id !== undefined ? { id: input.id } : {}),
-        taskId: task.id,
-        triggerType: 'time',
-        offsetMinutes: input.kind === 'offset' ? input.offsetMinutes : null,
-        daysBefore: input.kind === 'allday' ? input.daysBefore : null,
-        atTime:
-          input.kind === 'allday' && input.atTime !== null
-            ? normalizeWallClockTime(input.atTime)
-            : null,
-        createdAt: nowTs,
-        updatedAt: nowTs,
-        version: 1,
-      })
-      .returning();
-    if (!inserted) throw new Error('reminders insert returned no row');
+      if (existing.length >= MAX_REMINDERS_PER_TASK) {
+        throw badRequest('too_many_reminders');
+      }
 
-    const [updatedTask] = await tx
-      .update(tasks)
-      .set({ updatedAt: nowTs, version: task.version + 1 })
-      .where(eq(tasks.id, task.id))
-      .returning();
-    if (!updatedTask) throw notFound();
+      const nowTs = instantToDbTimestamp(now);
+      const [inserted] = await tx
+        .insert(reminders)
+        .values({
+          ...(input.id !== undefined ? { id: input.id } : {}),
+          taskId: task.id,
+          triggerType: 'time',
+          offsetMinutes: input.kind === 'offset' ? input.offsetMinutes : null,
+          daysBefore: input.kind === 'allday' ? input.daysBefore : null,
+          atTime:
+            input.kind === 'allday' && input.atTime !== null
+              ? normalizeWallClockTime(input.atTime)
+              : null,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          version: 1,
+        })
+        .returning();
+      if (!inserted) throw new Error('reminders insert returned no row');
 
-    await materializeReminderJobsForTask(tx, {
-      task: updatedTask,
-      activeReminders: [...existing, inserted],
-      userId,
-      userTimeZone: userSettings.timeZone,
-      defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+      const [updatedTask] = await tx
+        .update(tasks)
+        .set({ updatedAt: nowTs, version: task.version + 1 })
+        .where(eq(tasks.id, task.id))
+        .returning();
+      if (!updatedTask) throw notFound();
+
+      await materializeReminderJobsForTask(tx, {
+        task: updatedTask,
+        activeReminders: [...existing, inserted],
+        userId,
+        userTimeZone: userSettings.timeZone,
+        defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+      });
+
+      return { reminder: toReminderDto(inserted), taskVersion: updatedTask.version, created: true };
     });
-
-    return { reminder: toReminderDto(inserted), taskVersion: updatedTask.version };
-  });
+  } catch (error) {
+    if (
+      input.id !== undefined &&
+      databaseErrorCode(error) === '23505' &&
+      databaseErrorConstraint(error) === 'reminders_pkey'
+    ) {
+      return db.transaction(async (tx) => {
+        const visible = await findVisibleReminderById(tx, userId, input.id!);
+        if (!visible) {
+          throw notFound();
+        }
+        if (
+          visible.reminder.taskId === taskId &&
+          visible.reminder.deletedAt === null &&
+          matchesReminderCreate(visible.reminder, input)
+        ) {
+          return {
+            reminder: toReminderDto(visible.reminder),
+            taskVersion: visible.taskVersion,
+            created: false,
+          };
+        }
+        throw conflict('id_conflict');
+      });
+    }
+    throw error;
+  }
 }
 
 export async function updateReminder(

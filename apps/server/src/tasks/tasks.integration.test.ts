@@ -1281,4 +1281,199 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(lookupV4.status).toBe(404);
     expect(await lookupV4.json()).toEqual({ error: 'not_found' });
   });
+
+  it('handles client-ID retries, visible conflicts, cross-user collisions, and duplicate inline IDs on nested resources', async () => {
+    const aliceTask = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Alice nested host',
+        dateKind: 'datetime',
+        dueDate: '2026-06-15',
+        dueTime: '10:00',
+      })
+    ).json()) as TaskDto;
+
+    const aliceOtherTask = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Alice other task',
+        dateKind: 'datetime',
+        dueDate: '2026-06-16',
+        dueTime: '10:00',
+      })
+    ).json()) as TaskDto;
+
+    const bobTask = (await (
+      await apiRequest(bob, 'POST', '/tasks', {
+        listId: bob.inboxId,
+        title: 'Bob nested host',
+        dateKind: 'datetime',
+        dueDate: '2026-06-15',
+        dueTime: '10:00',
+      })
+    ).json()) as TaskDto;
+
+    // 1. Checklist item: idempotent retry -> 201 then 200; visible conflict -> 409; cross-user -> 404.
+    const itemId = uuidv7();
+    const cFirst = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/checklist`, {
+      id: itemId,
+      text: 'Pack passport',
+    });
+    expect(cFirst.status).toBe(201);
+    const cFirstBody = (await cFirst.json()) as { item: { id: string }; taskVersion: number };
+    expect(cFirstBody.item.id).toBe(itemId);
+    expect(cFirstBody.taskVersion).toBe(2);
+
+    const cRetry = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/checklist`, {
+      id: itemId,
+      text: 'Pack passport',
+    });
+    expect(cRetry.status).toBe(200);
+    expect(await cRetry.json()).toEqual(cFirstBody);
+
+    const cMismatch = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/checklist`, {
+      id: itemId,
+      text: 'Different text',
+    });
+    expect(cMismatch.status).toBe(409);
+    expect(await cMismatch.json()).toEqual({ error: 'id_conflict' });
+
+    const cOtherTask = await apiRequest(alice, 'POST', `/tasks/${aliceOtherTask.id}/checklist`, {
+      id: itemId,
+      text: 'Pack passport',
+    });
+    expect(cOtherTask.status).toBe(409);
+    expect(await cOtherTask.json()).toEqual({ error: 'id_conflict' });
+
+    const cForeign = await apiRequest(bob, 'POST', `/tasks/${bobTask.id}/checklist`, {
+      id: itemId,
+      text: 'Pack passport',
+    });
+    expect(cForeign.status).toBe(404);
+    expect(await cForeign.json()).toEqual({ error: 'not_found' });
+
+    // 2. Reminder: idempotent retry (even at 5-reminder cap) -> 201 then 200; visible conflict -> 409; cross-user -> 404.
+    for (const offset of [0, 5, 10, 15]) {
+      const r = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/reminders`, {
+        kind: 'offset',
+        offsetMinutes: offset,
+      });
+      expect(r.status).toBe(201);
+    }
+    const remId = uuidv7();
+    const rFirst = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/reminders`, {
+      id: remId,
+      kind: 'offset',
+      offsetMinutes: 30,
+    });
+    expect(rFirst.status).toBe(201);
+    const rFirstBody = (await rFirst.json()) as { reminder: { id: string }; taskVersion: number };
+    expect(rFirstBody.reminder.id).toBe(remId);
+
+    const rRetry = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/reminders`, {
+      id: remId,
+      kind: 'offset',
+      offsetMinutes: 30,
+    });
+    expect(rRetry.status).toBe(200);
+    expect(await rRetry.json()).toEqual(rFirstBody);
+
+    const rMismatch = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/reminders`, {
+      id: remId,
+      kind: 'offset',
+      offsetMinutes: 45,
+    });
+    expect(rMismatch.status).toBe(409);
+    expect(await rMismatch.json()).toEqual({ error: 'id_conflict' });
+
+    const rOtherTask = await apiRequest(alice, 'POST', `/tasks/${aliceOtherTask.id}/reminders`, {
+      id: remId,
+      kind: 'offset',
+      offsetMinutes: 30,
+    });
+    expect(rOtherTask.status).toBe(409);
+    expect(await rOtherTask.json()).toEqual({ error: 'id_conflict' });
+
+    const rForeign = await apiRequest(bob, 'POST', `/tasks/${bobTask.id}/reminders`, {
+      id: remId,
+      kind: 'offset',
+      offsetMinutes: 30,
+    });
+    expect(rForeign.status).toBe(404);
+    expect(await rForeign.json()).toEqual({ error: 'not_found' });
+
+    // 3. Inline checklist[] and reminders[] collisions on POST /tasks (visible -> 409, foreign -> 404).
+    const inlineVisibleChecklist = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Colliding inline checklist',
+      checklist: [{ id: itemId, text: 'dupe' }],
+    });
+    expect(inlineVisibleChecklist.status).toBe(409);
+    expect(await inlineVisibleChecklist.json()).toEqual({ error: 'id_conflict' });
+
+    const inlineForeignChecklist = await apiRequest(bob, 'POST', '/tasks', {
+      listId: bob.inboxId,
+      title: 'Foreign inline checklist',
+      checklist: [{ id: itemId, text: 'dupe' }],
+    });
+    expect(inlineForeignChecklist.status).toBe(404);
+    expect(await inlineForeignChecklist.json()).toEqual({ error: 'not_found' });
+
+    const inlineVisibleReminder = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Colliding inline reminder',
+      dateKind: 'datetime',
+      dueDate: '2026-06-15',
+      dueTime: '11:00',
+      reminders: [{ id: remId, kind: 'offset', offsetMinutes: 10 }],
+    });
+    expect(inlineVisibleReminder.status).toBe(409);
+    expect(await inlineVisibleReminder.json()).toEqual({ error: 'id_conflict' });
+
+    const inlineForeignReminder = await apiRequest(bob, 'POST', '/tasks', {
+      listId: bob.inboxId,
+      title: 'Foreign inline reminder',
+      dateKind: 'datetime',
+      dueDate: '2026-06-15',
+      dueTime: '11:00',
+      reminders: [{ id: remId, kind: 'offset', offsetMinutes: 10 }],
+    });
+    expect(inlineForeignReminder.status).toBe(404);
+    expect(await inlineForeignReminder.json()).toEqual({ error: 'not_found' });
+
+    // 4. Duplicate IDs inside one create payload -> 400 with stable code.
+    const dupId = uuidv7();
+    const dupInlineChecklist = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Dup checklist in payload',
+      checklist: [
+        { id: dupId, text: 'one' },
+        { id: dupId, text: 'two' },
+      ],
+    });
+    expect(dupInlineChecklist.status).toBe(400);
+    expect(await dupInlineChecklist.json()).toEqual({ error: 'duplicate_checklist_item_ids' });
+
+    const dupInlineReminders = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Dup reminders in payload',
+      dateKind: 'datetime',
+      dueDate: '2026-06-15',
+      dueTime: '11:00',
+      reminders: [
+        { id: dupId, kind: 'offset', offsetMinutes: 0 },
+        { id: dupId, kind: 'offset', offsetMinutes: 15 },
+      ],
+    });
+    expect(dupInlineReminders.status).toBe(400);
+    expect(await dupInlineReminders.json()).toEqual({ error: 'duplicate_reminder_ids' });
+
+    // Confirm Bob's Inbox still only has his original task (none of the colliding POSTs created anything).
+    const bobTasks = (await (
+      await apiRequest(bob, 'GET', `/lists/${bob.inboxId}/tasks`)
+    ).json()) as TasksResponse;
+    expect(bobTasks.tasks.map((t) => t.id)).toEqual([bobTask.id]);
+    expect(bobTasks.tasks[0]?.checklist).toHaveLength(0);
+    expect(bobTasks.tasks[0]?.reminders).toHaveLength(0);
+  });
 });

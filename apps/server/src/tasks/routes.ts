@@ -218,8 +218,14 @@ export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
     const userId = requireUserId(c);
     const taskId = parseUuidParam(c.req.param('id'));
     const input = await parseJsonBody(c, createChecklistItemInputSchema);
-    const result = await createChecklistItem(db, userId, taskId, input, now());
-    return c.json(result, 201);
+    const { item, taskVersion, created } = await createChecklistItem(
+      db,
+      userId,
+      taskId,
+      input,
+      now(),
+    );
+    return c.json({ item, taskVersion }, created ? 201 : 200);
   });
 
   router.post('/tasks/:id/checklist/reorder', async (c) => {
@@ -253,8 +259,14 @@ export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
     const userId = requireUserId(c);
     const taskId = parseUuidParam(c.req.param('id'));
     const input = await parseJsonBody(c, createReminderInputSchema);
-    const result = await createReminder(db, userId, taskId, input, now());
-    return c.json(result, 201);
+    const { reminder, taskVersion, created } = await createReminder(
+      db,
+      userId,
+      taskId,
+      input,
+      now(),
+    );
+    return c.json({ reminder, taskVersion }, created ? 201 : 200);
   });
 
   router.patch('/tasks/:id/reminders/:reminderId', async (c) => {

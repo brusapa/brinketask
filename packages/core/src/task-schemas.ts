@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_REMINDERS_PER_TASK } from './reminders.js';
 import {
   allDayReminderInputSchema,
   dateKindSchema,
@@ -183,7 +184,10 @@ const createTaskRawSchema = z.strictObject(
       .array(createChecklistItemInputSchema, { error: 'invalid_checklist' })
       .max(MAX_CHECKLIST_ITEMS_ON_CREATE, { error: 'too_many_checklist_items' })
       .optional(),
-    reminders: remindersListInputSchema.optional(),
+    reminders: z
+      .array(createReminderInputSchema, { error: 'invalid_reminders' })
+      .max(MAX_REMINDERS_PER_TASK, { error: 'too_many_reminders' })
+      .optional(),
   },
   { error: strictObjectError('invalid_task_input') },
 );
@@ -192,6 +196,40 @@ export const createTaskInputSchema = createTaskRawSchema.transform((raw, ctx) =>
   if (raw.listId === undefined && raw.parentId === null) {
     ctx.addIssue({ code: 'custom', path: ['listId'], message: 'list_id_required' });
     return z.NEVER;
+  }
+
+  if (raw.checklist) {
+    const seen = new Set<string>();
+    for (const item of raw.checklist) {
+      if (item.id !== undefined) {
+        if (seen.has(item.id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['checklist'],
+            message: 'duplicate_checklist_item_ids',
+          });
+          return z.NEVER;
+        }
+        seen.add(item.id);
+      }
+    }
+  }
+
+  if (raw.reminders) {
+    const seen = new Set<string>();
+    for (const r of raw.reminders) {
+      if (r.id !== undefined) {
+        if (seen.has(r.id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['reminders'],
+            message: 'duplicate_reminder_ids',
+          });
+          return z.NEVER;
+        }
+        seen.add(r.id);
+      }
+    }
   }
 
   const dateParsed = taskDateInputSchema.safeParse({
