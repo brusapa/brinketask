@@ -29,14 +29,23 @@ Requires [Nix](https://nixos.org/download) with flakes enabled. The dev shell pr
 nix develop
 pnpm i
 
-# A throwaway local PostgreSQL (any reachable Postgres works)
-initdb -D .pgdata -U postgres --auth=trust
-pg_ctl -D .pgdata -o "-k /tmp -c listen_addresses=127.0.0.1" -l .pgdata/log start
-createdb -h 127.0.0.1 -U postgres brinketask
+# A throwaway local PostgreSQL that only you can reach: TCP is disabled and the Unix socket lives
+# in a private directory (mode 0700), so the passwordless "trust" login is not open to other
+# local users. PGDATA/PGHOST also point psql, createdb and pg_ctl at it.
+export PGDATA="$PWD/.pgdata" PGHOST="$PWD/.pgsocket"
+mkdir -p "$PGHOST" && chmod 0700 "$PGHOST"
+initdb -U postgres --auth=trust
+pg_ctl -l "$PGDATA/log" -o "-c listen_addresses='' -c unix_socket_directories='$PGHOST'" start
+createdb -U postgres brinketask
 
-export DATABASE_URL=postgres://postgres@127.0.0.1:5432/brinketask
-pnpm dev   # API on http://localhost:8080, Vite dev server on http://localhost:5173 (proxies /api)
+export DATABASE_URL="postgres://postgres@/brinketask?host=$PGHOST"
+# API on http://127.0.0.1:8080, Vite dev server on http://localhost:5173 (proxies /api)
+HOST=127.0.0.1 pnpm dev
 ```
+
+Stop the database with `pg_ctl stop` (in a shell with the same `PGDATA`/`PGHOST`); delete
+`.pgdata` and `.pgsocket` to start over. Unix socket paths are limited to about 100 characters, so
+use a shorter `PGHOST` if the checkout is deeply nested.
 
 Quality gates (the same ones CI runs):
 

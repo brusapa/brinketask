@@ -11,3 +11,4 @@ dist/
 *.tsbuildinfo
 coverage/
 .pgdata/
+.pgsocket/
