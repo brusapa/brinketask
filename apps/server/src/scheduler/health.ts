@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { dbTimestampToInstant, instantToDbTimestamp, type InstantClock } from '../tasks/clock.js';
+import { dbTimestampToInstant, type InstantClock } from '../tasks/clock.js';
 import type { ReminderScheduler } from './scheduler.js';
 
 /** Maximum allowed overdue age (seconds) for an unclaimed pending job before `/healthz` fails. */
@@ -62,14 +62,14 @@ export function createSchedulerHealthProbe(params: {
       };
     }
 
-    const overdueCutoffTs = instantToDbTimestamp(
-      nowInstant.subtract({ seconds: HEALTH_OVERDUE_THRESHOLD_SECONDS }),
-    );
+    const overdueCutoffIso = nowInstant
+      .subtract({ seconds: HEALTH_OVERDUE_THRESHOLD_SECONDS })
+      .toString();
     const rows = await db.execute<{ oldest_fire_at: Date | null }>(sql`
       SELECT min(fire_at) AS oldest_fire_at
       FROM reminder_jobs
       WHERE status = 'pending'
-        AND fire_at < ${overdueCutoffTs}
+        AND fire_at < ${overdueCutoffIso}::timestamptz
     `);
     const oldest = rows[0]?.oldest_fire_at;
     if (oldest !== null && oldest !== undefined) {

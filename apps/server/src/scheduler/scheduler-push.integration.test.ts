@@ -1,0 +1,1286 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  NotificationActionResponse,
+  PushConfigResponse,
+  PushNotificationPayload,
+  PushPlatform,
+  PushSubscriptionDto,
+  PushSubscriptionsResponse,
+  PushTestResponse,
+  SnoozeReminderResponse,
+  TaskDto,
+} from '@brinketask/core';
+import { pino } from 'pino';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../app.js';
+import { SESSION_COOKIE } from '../auth/cookies.js';
+import { createSession } from '../auth/sessions.js';
+import { upsertUserOnLogin } from '../auth/users.js';
+import { migrationsFolder } from '../config.js';
+import { createDb, createSql } from '../db/client.js';
+import { runMigrations } from '../db/migrate.js';
+import { createLogger } from '../logger.js';
+import type { PushProvider } from '../push/provider.js';
+import { WebPushProvider } from '../push/web-push-provider.js';
+import { instantToDbTimestamp } from '../tasks/clock.js';
+import {
+  createLoopbackTestOutboundPolicy,
+  decryptAes128GcmPayload,
+  generateFakeDeviceKeys,
+  generateTestVapidConfig,
+  startFakePushServer,
+  type FakeDeviceKeys,
+  type FakePushServer,
+} from '../test/fake-push-provider.js';
+import { createSchedulerHealthProbe } from './health.js';
+import { ReminderScheduler } from './scheduler.js';
+
+const databaseUrl = process.env.BRINKETASK_TEST_DATABASE_URL;
+const PUBLIC_URL = 'http://localhost:8080';
+
+interface TestUser {
+  id: string;
+  cookie: string;
+  inboxId: string;
+}
+
+interface SubscribedDevice {
+  id: string;
+  endpoint: string;
+  keys: FakeDeviceKeys;
+}
+
+describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (integration)', () => {
+  const appSql = createSql(databaseUrl ?? '', { max: 10 });
+  const db = createDb(appSql);
+  const sql = createSql(databaseUrl ?? '', { max: 4 });
+  const staticDir = mkdtempSync(join(tmpdir(), 'brinketask-sched-push-'));
+  const vapid = generateTestVapidConfig('mailto:scheduler-test@example.com');
+  const outboundPolicy = createLoopbackTestOutboundPolicy();
+
+  let pushServer: FakePushServer;
+  let webPushProvider: WebPushProvider;
+  let providers: Map<PushPlatform, PushProvider>;
+  let currentInstant = Temporal.Instant.from('2026-06-01T06:00:00Z');
+  const nowInstant = () => currentInstant;
+  const nowDate = () => instantToDbTimestamp(currentInstant);
+
+  const capturedLogs: string[] = [];
+  const testLogger = pino(
+    { level: 'debug' },
+    {
+      write: (line: string) => {
+        capturedLogs.push(line);
+      },
+    },
+  );
+  const silentLogger = createLogger('silent');
+
+  let scheduler: ReminderScheduler;
+  let app: ReturnType<typeof createApp>;
+  let alice: TestUser;
+  let bob: TestUser;
+
+  async function seedUser(subject: string, timeZone = 'Europe/Madrid'): Promise<TestUser> {
+    const { userId } = await db.transaction((tx) =>
+      upsertUserOnLogin(
+        tx,
+        {
+          issuer: 'https://idp.example',
+          subject,
+          email: `${subject}@example.com`,
+          displayName: subject,
+        },
+        { defaultTimeZone: timeZone, now: nowDate() },
+      ),
+    );
+    const { token } = await createSession(db, {
+      userId,
+      now: nowDate(),
+      userAgent: 'vitest',
+      ip: '192.0.2.20',
+    });
+    const [inbox] = await sql<{ id: string }[]>`
+      SELECT id FROM lists WHERE owner_id = ${userId} AND kind = 'inbox'
+    `;
+    return {
+      id: userId,
+      cookie: `${SESSION_COOKIE}=${token}`,
+      inboxId: inbox!.id,
+    };
+  }
+
+  function apiRequest(
+    user: TestUser | null,
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: { origin?: string | null; targetApp?: ReturnType<typeof createApp> },
+  ): Promise<Response> {
+    const headers: Record<string, string> = {};
+    if (user) headers.cookie = user.cookie;
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (options?.origin !== null) {
+        headers.origin = options?.origin ?? PUBLIC_URL;
+      }
+    }
+    const init: RequestInit = { method, headers };
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    return Promise.resolve((options?.targetApp ?? app).request(`/api/v1${path}`, init));
+  }
+
+  async function subscribeDevice(
+    user: TestUser,
+    deviceName: string,
+    label?: string,
+  ): Promise<SubscribedDevice> {
+    const keys = generateFakeDeviceKeys();
+    const endpoint = pushServer.endpointFor(deviceName);
+    const res = await apiRequest(user, 'POST', '/push/subscriptions', {
+      endpoint,
+      keys: { p256dh: keys.p256dh, auth: keys.auth },
+      ...(label ? { deviceLabel: label } : {}),
+    });
+    expect([200, 201]).toContain(res.status);
+    const json = (await res.json()) as { subscription: PushSubscriptionDto };
+    return { id: json.subscription.id, endpoint, keys };
+  }
+
+  function decryptCapturedPayloads(device: SubscribedDevice): PushNotificationPayload[] {
+    const path = new URL(device.endpoint).pathname;
+    return pushServer.requests
+      .filter((r) => r.path === path)
+      .map(
+        (r) => JSON.parse(decryptAes128GcmPayload(r.body, device.keys)) as PushNotificationPayload,
+      );
+  }
+
+  beforeAll(async () => {
+    await runMigrations(databaseUrl ?? '', migrationsFolder, silentLogger);
+    pushServer = await startFakePushServer();
+    webPushProvider = new WebPushProvider({
+      vapid,
+      outboundPolicy,
+      connectTimeoutMs: 2_000,
+      totalTimeoutMs: 2_000,
+    });
+    providers = new Map<PushPlatform, PushProvider>([['webpush', webPushProvider]]);
+  });
+
+  beforeEach(async () => {
+    await sql`TRUNCATE users CASCADE`;
+    currentInstant = Temporal.Instant.from('2026-06-01T06:00:00Z');
+    capturedLogs.length = 0;
+    pushServer.reset();
+
+    scheduler = new ReminderScheduler({
+      db,
+      logger: testLogger,
+      providers,
+      enabled: true,
+      now: nowInstant,
+    });
+
+    app = createApp({
+      logger: testLogger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: createSchedulerHealthProbe({ db, scheduler, now: nowInstant }),
+      publicUrl: PUBLIC_URL,
+      auth: {
+        db,
+        oidc: undefined,
+        defaultTimeZone: 'Europe/Madrid',
+        clientIp: () => '192.0.2.20',
+        now: nowDate,
+      },
+      push: {
+        vapidPublicKey: vapid.publicKey,
+        provider: webPushProvider,
+        outboundPolicy,
+      },
+      nowInstant,
+    });
+
+    alice = await seedUser('alice', 'Europe/Madrid');
+    bob = await seedUser('bob', 'Europe/Madrid');
+  });
+
+  afterAll(async () => {
+    await pushServer.close();
+    rmSync(staticDir, { recursive: true, force: true });
+    await Promise.all([appSql.end({ timeout: 5 }), sql.end({ timeout: 5 })]);
+  });
+
+  it('weekly task with 2 reminders: fires exactly 2 jobs -> 2 deliveries per subscription with stable tags and valid encrypted payloads', async () => {
+    const devA = await subscribeDevice(alice, 'alice-laptop', 'Laptop');
+    const devB = await subscribeDevice(alice, 'alice-phone', 'Phone');
+
+    // Create a weekly recurring task on 2026-06-01 at 10:00 Europe/Madrid (08:00Z)
+    // with 2 reminders: 60 min before (07:00Z) and at time (08:00Z).
+    const createRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Weekly standup prep',
+      description: 'Private internal notes that must never enter push payload',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '10:00',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      repeatFrom: 'due',
+      reminders: [
+        { kind: 'offset', offsetMinutes: 60 },
+        { kind: 'offset', offsetMinutes: 0 },
+      ],
+    });
+    expect(createRes.status).toBe(201);
+    const task = (await createRes.json()) as TaskDto;
+
+    // At 06:00Z nothing is due yet.
+    const tick0 = await scheduler.tick();
+    expect(tick0.claimedJobs).toBe(0);
+    expect(pushServer.requests).toHaveLength(0);
+
+    // Advance to 07:00Z: reminder 1 fires -> exactly 1 job, 2 deliveries (1 per device).
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const tick1 = await scheduler.tick();
+    expect(tick1.claimedJobs).toBe(1);
+    expect(tick1.sentDeliveries).toBe(2);
+    expect(pushServer.requests).toHaveLength(2);
+
+    // Advance to 08:00Z: reminder 2 fires -> exactly 2 jobs total, 4 deliveries total (2 per device).
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const tick2 = await scheduler.tick();
+    expect(tick2.claimedJobs).toBe(1);
+    expect(tick2.sentDeliveries).toBe(2);
+    expect(pushServer.requests).toHaveLength(4);
+
+    // Another tick with nothing due sends 0 more.
+    const tick3 = await scheduler.tick();
+    expect(tick3.claimedJobs).toBe(0);
+    expect(tick3.sentDeliveries).toBe(0);
+    expect(pushServer.requests).toHaveLength(4);
+
+    const jobs = await sql<{ id: string; status: string }[]>`
+      SELECT id, status FROM reminder_jobs WHERE task_id = ${task.id} ORDER BY fire_at ASC
+    `;
+    expect(jobs).toHaveLength(2);
+    expect(jobs.map((j) => j.status)).toEqual(['done', 'done']);
+
+    const deliveries = await sql<
+      { job_id: string; subscription_id: string; status: string; tag: string; attempts: number }[]
+    >`
+      SELECT job_id, subscription_id, status, tag, attempts
+      FROM notification_deliveries
+      ORDER BY job_id ASC, subscription_id ASC
+    `;
+    expect(deliveries).toHaveLength(4);
+    expect(deliveries.every((d) => d.status === 'accepted' && d.attempts === 1)).toBe(true);
+
+    // Decrypt payloads received by Device A and Device B and verify contents & stable tags.
+    const payloadsA = decryptCapturedPayloads(devA);
+    const payloadsB = decryptCapturedPayloads(devB);
+    expect(payloadsA).toHaveLength(2);
+    expect(payloadsB).toHaveLength(2);
+
+    for (let i = 0; i < 2; i += 1) {
+      const pA = payloadsA[i]!;
+      const pB = payloadsB[i]!;
+      expect(pA.tag).toBe(`reminder:${jobs[i]!.id}`);
+      expect(pB.tag).toBe(pA.tag);
+      expect(pA.title).toBe('Weekly standup prep');
+      expect(pA.taskId).toBe(task.id);
+      expect(pA.url).toBe(`/tasks/${task.id}`);
+      expect(pA.actions.map((a) => a.action)).toEqual([
+        'complete',
+        'snooze_10m',
+        'snooze_1h',
+        'snooze_tomorrow',
+      ]);
+      expect(pA.compactActions).toEqual(['complete', 'snooze_10m']);
+      // Each device gets its own unique sibling token.
+      expect(pA.token).toBeTruthy();
+      expect(pB.token).toBeTruthy();
+      expect(pA.token).not.toBe(pB.token);
+      // No task description or user email leaked into push payload.
+      expect(JSON.stringify(pA)).not.toContain('Private internal notes');
+      expect(JSON.stringify(pA)).not.toContain('alice@example.com');
+    }
+
+    // Security check: no VAPID private key, action token, p256dh, auth, or full endpoint URL in logs.
+    const allLogs = capturedLogs.join('\n');
+    expect(allLogs).not.toContain(vapid.privateKey);
+    expect(allLogs).not.toContain(devA.endpoint);
+    expect(allLogs).not.toContain(devB.endpoint);
+    expect(allLogs).not.toContain(devA.keys.p256dh);
+    expect(allLogs).not.toContain(devA.keys.auth);
+    for (const p of [...payloadsA, ...payloadsB]) {
+      expect(allLogs).not.toContain(p.token!);
+    }
+  });
+
+  it('snooze +10 min from notification -> exactly 1 new pending job that fires once; concurrent snoozes -> 1 effect + 1 already_handled', async () => {
+    const devA = await subscribeDevice(alice, 'snooze-a');
+    const devB = await subscribeDevice(alice, 'snooze-b');
+
+    const createRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Take medicine',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await createRes.json()) as TaskDto;
+    expect(task.version).toBe(1);
+
+    // Fire the reminder at 07:00Z (09:00 Europe/Madrid).
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await scheduler.tick();
+    expect(pushServer.requests).toHaveLength(2);
+
+    const tokenA = decryptCapturedPayloads(devA)[0]!.token!;
+    const tokenB = decryptCapturedPayloads(devB)[0]!.token!;
+
+    // Two devices snooze concurrently at 07:02Z (NO cookie, NO Origin header!).
+    currentInstant = Temporal.Instant.from('2026-06-01T07:02:00Z');
+    const [resA, resB] = await Promise.all([
+      apiRequest(
+        null,
+        'POST',
+        '/notification-actions',
+        { token: tokenA, action: 'snooze_10m' },
+        { origin: null },
+      ),
+      apiRequest(
+        null,
+        'POST',
+        '/notification-actions',
+        { token: tokenB, action: 'snooze_10m' },
+        { origin: null },
+      ),
+    ]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    const bodyA = (await resA.json()) as NotificationActionResponse;
+    const bodyB = (await resB.json()) as NotificationActionResponse;
+    expect([bodyA.status, bodyB.status].sort()).toEqual(['already_handled', 'handled']);
+
+    // Exactly ONE new pending snooze job at 07:12Z, and tasks.version stays 1!
+    const [taskAfter] = await sql<
+      { version: number }[]
+    >`SELECT version FROM tasks WHERE id = ${task.id}`;
+    expect(taskAfter?.version).toBe(1);
+
+    const snoozedJobs = await sql<
+      { id: string; fire_at: Date; status: string; snoozed_from_job_id: string | null }[]
+    >`
+      SELECT id, fire_at, status, snoozed_from_job_id
+      FROM reminder_jobs
+      WHERE task_id = ${task.id} AND snoozed_from_job_id IS NOT NULL
+    `;
+    expect(snoozedJobs).toHaveLength(1);
+    expect(snoozedJobs[0]!.status).toBe('pending');
+    expect(snoozedJobs[0]!.fire_at.toISOString()).toBe('2026-06-01T07:12:00.000Z');
+
+    // Before 07:12Z, snoozed job does not fire.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:11:59Z');
+    await scheduler.tick();
+    expect(pushServer.requests).toHaveLength(2);
+
+    // At 07:12Z, snoozed job fires exactly once (to both devices -> +2 push requests, total 4).
+    currentInstant = Temporal.Instant.from('2026-06-01T07:12:00Z');
+    const tickSnooze = await scheduler.tick();
+    expect(tickSnooze.claimedJobs).toBe(1);
+    expect(tickSnooze.sentDeliveries).toBe(2);
+    expect(pushServer.requests).toHaveLength(4);
+
+    // Next tick sends 0 more.
+    await scheduler.tick();
+    expect(pushServer.requests).toHaveLength(4);
+  });
+
+  it('snooze Tomorrow across a DST spring-forward change and for an all-day reminder; app snooze rejects stale_occurrence', async () => {
+    const dev = await subscribeDevice(alice, 'dst-device');
+
+    // 1. Datetime task on 2026-03-28 02:30 Europe/Madrid (01:30Z).
+    // Tomorrow is 2026-03-29 (EU DST spring-forward: 02:00 -> 03:00), so 02:30 shifts forward to 03:30+02:00 = 01:30Z!
+    // Also test a 09:00 reminder: 2026-03-28 09:00+01:00 (08:00Z) -> Tomorrow 2026-03-29 09:00+02:00 = 07:00Z!
+    currentInstant = Temporal.Instant.from('2026-03-28T07:00:00Z');
+    const timedRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'DST morning task',
+      dateKind: 'datetime',
+      dueDate: '2026-03-28',
+      dueTime: '09:00',
+      rrule: 'FREQ=WEEKLY',
+      repeatFrom: 'due',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const timedTask = (await timedRes.json()) as TaskDto;
+
+    // Fire at 08:00Z (09:00 CET).
+    currentInstant = Temporal.Instant.from('2026-03-28T08:00:00Z');
+    await scheduler.tick();
+    const timedToken = decryptCapturedPayloads(dev)[0]!.token!;
+
+    // Snooze Tomorrow at 08:05Z -> 2026-03-29 09:00 CEST (UTC+2) = 2026-03-29T07:00:00Z.
+    currentInstant = Temporal.Instant.from('2026-03-28T08:05:00Z');
+    const snoozeDstRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: timedToken, action: 'snooze_tomorrow' },
+      { origin: null },
+    );
+    expect(snoozeDstRes.status).toBe(200);
+    const snoozeDstBody = (await snoozeDstRes.json()) as NotificationActionResponse;
+    expect(snoozeDstBody).toEqual({
+      status: 'handled',
+      action: 'snooze_tomorrow',
+      taskId: timedTask.id,
+      snoozedUntil: '2026-03-29T07:00:00Z',
+    });
+
+    // 2. All-day task with reminder at 08:00; snooze Tomorrow uses user's default all-day time (06:00).
+    const allDayRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Renew passport',
+      dateKind: 'allday',
+      dueDate: '2026-03-28',
+      reminders: [{ kind: 'allday', daysBefore: 0, atTime: '08:00' }],
+    });
+    const allDayTask = (await allDayRes.json()) as TaskDto;
+    const allDayReminderId = allDayTask.reminders[0]!.id;
+
+    // App snooze Tomorrow on 2026-03-28T08:05Z -> 2026-03-29 06:00 CEST (UTC+2) = 2026-03-29T04:00:00Z.
+    const appSnoozeRes = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${allDayTask.id}/reminders/${allDayReminderId}/snooze`,
+      { preset: 'tomorrow' },
+    );
+    expect(appSnoozeRes.status).toBe(200);
+    const appSnoozeBody = (await appSnoozeRes.json()) as SnoozeReminderResponse;
+    expect(appSnoozeBody.status).toBe('snoozed');
+    expect(appSnoozeBody.fireAt).toBe('2026-03-29T04:00:00Z');
+
+    // Two concurrent app snoozes on a fired (done) job -> 1 snoozed, 1 already_handled, exactly 1 new pending job.
+    const appConcurrentRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Concurrent app snooze',
+      dateKind: 'datetime',
+      dueDate: '2026-03-28',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const appConcTask = (await appConcurrentRes.json()) as TaskDto;
+    const appConcRemId = appConcTask.reminders[0]!.id;
+    // Fire it at 08:05Z (within 1h of 08:00Z).
+    await scheduler.tick();
+    const [firedConcJob] = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${appConcTask.id} AND snoozed_from_job_id IS NULL
+    `;
+    const [c1, c2] = await Promise.all([
+      apiRequest(alice, 'POST', `/tasks/${appConcTask.id}/reminders/${appConcRemId}/snooze`, {
+        preset: '1h',
+        jobId: firedConcJob!.id,
+      }),
+      apiRequest(alice, 'POST', `/tasks/${appConcTask.id}/reminders/${appConcRemId}/snooze`, {
+        preset: '1h',
+        jobId: firedConcJob!.id,
+      }),
+    ]);
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    const b1 = (await c1.json()) as SnoozeReminderResponse;
+    const b2 = (await c2.json()) as SnoozeReminderResponse;
+    expect([b1.status, b2.status].sort()).toEqual(['already_handled', 'snoozed']);
+    const concChildren = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE snoozed_from_job_id = ${firedConcJob!.id}
+    `;
+    expect(concChildren).toHaveLength(1);
+
+    // Advance timedTask by completing it, then try to app-snooze the old fired job -> 409 stale_occurrence.
+    const [oldTimedJob] = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${timedTask.id} AND snoozed_from_job_id IS NULL
+    `;
+    const completeRes = await apiRequest(alice, 'POST', `/tasks/${timedTask.id}/complete`, {
+      version: timedTask.version,
+    });
+    expect(completeRes.status).toBe(200);
+
+    const staleSnoozeRes = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${timedTask.id}/reminders/${timedTask.reminders[0]!.id}/snooze`,
+      { preset: '10m', jobId: oldTimedJob!.id },
+    );
+    expect(staleSnoozeRes.status).toBe(409);
+    expect(await staleSnoozeRes.json()).toEqual({ error: 'stale_occurrence' });
+  });
+
+  it('complete from notification advances recurring task (0 old pending, 2 next pending), invalidates siblings, rejects stale/expired/replay/open-subtasks properly', async () => {
+    const devA = await subscribeDevice(alice, 'complete-a');
+    const devB = await subscribeDevice(alice, 'complete-b');
+
+    const createRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Water plants',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '10:00',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      repeatFrom: 'due',
+      reminders: [
+        { kind: 'offset', offsetMinutes: 60 },
+        { kind: 'offset', offsetMinutes: 0 },
+      ],
+    });
+    const task = (await createRes.json()) as TaskDto;
+
+    // Fire reminder 1 at 07:00Z (reminder 2 is still pending at 08:00Z).
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await scheduler.tick();
+    expect(pushServer.requests).toHaveLength(2);
+
+    const tokenA = decryptCapturedPayloads(devA)[0]!.token!;
+    const tokenB = decryptCapturedPayloads(devB)[0]!.token!;
+
+    // Unsupported action -> 400 (does not consume tokenA).
+    const badActionRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: tokenA, action: 'delete_everything' },
+      { origin: null },
+    );
+    expect(badActionRes.status).toBe(400);
+    expect(await badActionRes.json()).toEqual({ error: 'unsupported_action' });
+
+    // Unknown/malformed token -> 401.
+    const unknownRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: 'not-a-valid-token', action: 'complete' },
+      { origin: null },
+    );
+    expect(unknownRes.status).toBe(401);
+
+    // Complete from Device A (cookie-free, matching Origin).
+    const completeRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: tokenA, action: 'complete' },
+      { origin: PUBLIC_URL },
+    );
+    expect(completeRes.status).toBe(200);
+    expect(await completeRes.json()).toEqual({
+      status: 'handled',
+      action: 'complete',
+      taskId: task.id,
+    });
+
+    // Previous occurrence (2026-06-01) has 0 pending jobs; next occurrence (2026-06-08) has exactly 2 pending jobs.
+    const oldPending = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs
+      WHERE task_id = ${task.id} AND occurrence_date = '2026-06-01' AND status = 'pending'
+    `;
+    expect(oldPending).toHaveLength(0);
+
+    const nextPending = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs
+      WHERE task_id = ${task.id} AND occurrence_date = '2026-06-08' AND status = 'pending'
+    `;
+    expect(nextPending).toHaveLength(2);
+
+    // Delivery click telemetry recorded on Device A's delivery.
+    const [clickedDelivery] = await sql<{ action: string | null; clicked_at: Date | null }[]>`
+      SELECT action, clicked_at FROM notification_deliveries
+      WHERE subscription_id = ${devA.id}
+    `;
+    expect(clickedDelivery?.action).toBe('complete');
+    expect(clickedDelivery?.clicked_at).not.toBeNull();
+
+    // Sibling token of Device B -> 200 already_handled with no effects.
+    const siblingRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: tokenB, action: 'snooze_10m' },
+      { origin: null },
+    );
+    expect(siblingRes.status).toBe(200);
+    expect(await siblingRes.json()).toEqual({ status: 'already_handled' });
+
+    // Replay tokenA even AFTER 24 h expiry -> still 200 already_handled with no effects!
+    currentInstant = Temporal.Instant.from('2026-06-03T07:00:00Z');
+    const replayAfterExpiry = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: tokenA, action: 'complete' },
+      { origin: null },
+    );
+    expect(replayAfterExpiry.status).toBe(200);
+    expect(await replayAfterExpiry.json()).toEqual({ status: 'already_handled' });
+
+    // Test stale token (task edited after notification sent -> no effect, status: 'stale')
+    // and expired unused token (-> 401).
+    currentInstant = Temporal.Instant.from('2026-06-08T07:00:00Z');
+    await scheduler.tick();
+    const staleToken = decryptCapturedPayloads(devA)[1]!.token!;
+
+    // Edit task title (bumps tasks.version).
+    const currentTaskRes = await apiRequest(alice, 'GET', `/tasks/${task.id}`);
+    const currentTask = (await currentTaskRes.json()) as TaskDto;
+    const patchRes = await apiRequest(alice, 'PATCH', `/tasks/${task.id}`, {
+      version: currentTask.version,
+      title: 'Water indoor plants',
+    });
+    expect(patchRes.status).toBe(200);
+
+    const staleRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: staleToken, action: 'complete' },
+      { origin: null },
+    );
+    expect(staleRes.status).toBe(200);
+    expect(await staleRes.json()).toEqual({ status: 'stale' });
+    // Task did NOT advance to 2026-06-15.
+    const [afterStale] = await sql<{ due_date: string }[]>`
+      SELECT due_date::text AS due_date FROM tasks WHERE id = ${task.id}
+    `;
+    expect(afterStale?.due_date).toBe('2026-06-08');
+
+    // Non-schedule edit does NOT prevent reminder 2 (08:00Z) from firing (liveness by status, not generation!).
+    currentInstant = Temporal.Instant.from('2026-06-08T08:00:00Z');
+    await scheduler.tick();
+    const freshPayload = decryptCapturedPayloads(devA)[2]!;
+    expect(freshPayload.title).toBe('Water indoor plants');
+
+    // Advance clock > 24 h: unused freshPayload.token expires -> 401!
+    currentInstant = Temporal.Instant.from('2026-06-09T08:00:01Z');
+    const expiredUnusedRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: freshPayload.token, action: 'complete' },
+      { origin: null },
+    );
+    expect(expiredUnusedRes.status).toBe(401);
+
+    // Non-recurring parent with open subtasks -> needs_app without consuming effects or token.
+    currentInstant = Temporal.Instant.from('2026-06-10T06:00:00Z');
+    const parentRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Prepare trip',
+      dateKind: 'datetime',
+      dueDate: '2026-06-10',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const parent = (await parentRes.json()) as TaskDto;
+    await apiRequest(alice, 'POST', '/tasks', {
+      parentId: parent.id,
+      title: 'Pack charger',
+    });
+
+    currentInstant = Temporal.Instant.from('2026-06-10T07:00:00Z');
+    await scheduler.tick();
+    const parentToken = decryptCapturedPayloads(devA)[3]!.token!;
+
+    const needsAppRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: parentToken, action: 'complete' },
+      { origin: null },
+    );
+    expect(needsAppRes.status).toBe(200);
+    expect(await needsAppRes.json()).toEqual({
+      status: 'needs_app',
+      taskId: parent.id,
+      url: `/tasks/${parent.id}`,
+    });
+    // Parent is still open AND token was NOT consumed (can still snooze with the same token!).
+    const [parentRow] = await sql<
+      { status: string }[]
+    >`SELECT status FROM tasks WHERE id = ${parent.id}`;
+    expect(parentRow?.status).toBe('open');
+    const snoozeAfterNeedsApp = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: parentToken, action: 'snooze_10m' },
+      { origin: null },
+    );
+    expect(snoozeAfterNeedsApp.status).toBe(200);
+    expect(((await snoozeAfterNeedsApp.json()) as NotificationActionResponse).status).toBe(
+      'handled',
+    );
+  });
+
+  it('restart safety: mid-way crash recovers expired sending delivery without duplicating accepted delivery; >1h overdue expires; cancelled during dispatch is not sent', async () => {
+    const devA = await subscribeDevice(alice, 'restart-a');
+    const devB = await subscribeDevice(alice, 'restart-b');
+
+    const createRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Restart test task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await createRes.json()) as TaskDto;
+    const [job] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${task.id}`;
+
+    // Simulate a crash mid-way: job is 'dispatching' with expired claim; Device A delivery is
+    // already 'accepted'; Device B delivery is stuck in 'sending' with expired claim_expires_at.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await sql`
+      UPDATE reminder_jobs
+      SET status = 'dispatching', claimed_at = '2026-06-01T07:00:00Z', claim_expires_at = '2026-06-01T07:02:00Z'
+      WHERE id = ${job!.id}
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, sent_at, status_code, tag)
+      VALUES ('01950000-0000-7000-8000-000000000101', ${job!.id}, ${devA.id}, 'accepted', 1, '2026-06-01T07:00:05Z', 201, ${`reminder:${job!.id}`})
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, claim_expires_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000102', ${job!.id}, ${devB.id}, 'sending', 1, '2026-06-01T07:02:00Z', ${`reminder:${job!.id}`})
+    `;
+
+    await scheduler.stop();
+
+    // Advance past 2-minute claim expiry and start a brand-new scheduler instance.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:02:01Z');
+    const recoveredScheduler = new ReminderScheduler({
+      db,
+      logger: testLogger,
+      providers,
+      enabled: true,
+      now: nowInstant,
+    });
+    await recoveredScheduler.tick();
+
+    // Device A (accepted) received 0 sends; Device B (expired sending) received exactly 1 send!
+    expect(decryptCapturedPayloads(devA)).toHaveLength(0);
+    expect(decryptCapturedPayloads(devB)).toHaveLength(1);
+    expect(pushServer.requests).toHaveLength(1);
+
+    const [jobAfter] = await sql<
+      { status: string }[]
+    >`SELECT status FROM reminder_jobs WHERE id = ${job!.id}`;
+    expect(jobAfter?.status).toBe('done');
+    const [delB] = await sql<{ status: string; attempts: number }[]>`
+      SELECT status, attempts FROM notification_deliveries WHERE subscription_id = ${devB.id}
+    `;
+    expect(delB).toEqual({ status: 'accepted', attempts: 2 });
+
+    // Overdue by > 1 hour at claim time -> becomes 'expired' with 0 sends.
+    pushServer.reset();
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const lateTaskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Too late',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '11:00', // 09:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const lateTask = (await lateTaskRes.json()) as TaskDto;
+
+    currentInstant = Temporal.Instant.from('2026-06-01T10:00:01Z'); // 1h + 1s overdue
+    const expTick = await recoveredScheduler.tick();
+    expect(expTick.expiredJobs).toBe(1);
+    expect(pushServer.requests).toHaveLength(0);
+    const [lateJob] = await sql<
+      { status: string }[]
+    >`SELECT status FROM reminder_jobs WHERE task_id = ${lateTask.id}`;
+    expect(lateJob?.status).toBe('expired');
+
+    // Job cancelled during dispatch (task completed while job is 'dispatching') is NOT sent.
+    pushServer.reset();
+    currentInstant = Temporal.Instant.from('2026-06-02T06:00:00Z');
+    const cancelTaskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Cancelled mid-dispatch',
+      dateKind: 'datetime',
+      dueDate: '2026-06-02',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const cancelTask = (await cancelTaskRes.json()) as TaskDto;
+    const [cancelJob] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${cancelTask.id}`;
+
+    // Put job into dispatching with a pending delivery, then complete the task before the send runs.
+    currentInstant = Temporal.Instant.from('2026-06-02T07:00:00Z');
+    await sql`
+      UPDATE reminder_jobs
+      SET status = 'dispatching', claimed_at = '2026-06-02T07:00:00Z', claim_expires_at = '2026-06-02T07:02:00Z'
+      WHERE id = ${cancelJob!.id}
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, next_retry_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000201', ${cancelJob!.id}, ${devA.id}, 'pending', 0, '2026-06-02T07:00:00Z', ${`reminder:${cancelJob!.id}`})
+    `;
+    const compRes = await apiRequest(alice, 'POST', `/tasks/${cancelTask.id}/complete`, {
+      version: cancelTask.version,
+    });
+    expect(compRes.status).toBe(200);
+
+    const [cancelledJobRow] = await sql<
+      { status: string }[]
+    >`SELECT status FROM reminder_jobs WHERE id = ${cancelJob!.id}`;
+    expect(cancelledJobRow?.status).toBe('cancelled');
+
+    await recoveredScheduler.tick();
+    expect(pushServer.requests).toHaveLength(0);
+  });
+
+  it('retry/backoff (503->201 = attempts 2; permanent 500 = failed after 3), 404/410 revokes without delete, and zero subscriptions marks job done', async () => {
+    // 1. User without subscriptions -> job marked done.
+    const noSubTaskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'No device yet',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const noSubTask = (await noSubTaskRes.json()) as TaskDto;
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await scheduler.tick();
+    expect(pushServer.requests).toHaveLength(0);
+    const [noSubJob] = await sql<
+      { status: string }[]
+    >`SELECT status FROM reminder_jobs WHERE task_id = ${noSubTask.id}`;
+    expect(noSubJob?.status).toBe('done');
+
+    // 2. 503 then 201 -> one accepted delivery with attempts = 2.
+    const devRetry = await subscribeDevice(alice, 'retry-dev');
+    let retryCalls = 0;
+    pushServer.setHandler((_req, res) => {
+      retryCalls += 1;
+      res.writeHead(retryCalls === 1 ? 503 : 201);
+      res.end();
+    });
+
+    const retryTaskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Transient 503',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '10:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const retryTask = (await retryTaskRes.json()) as TaskDto;
+
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    await scheduler.tick();
+    expect(retryCalls).toBe(1);
+    const [afterAttempt1] = await sql<{ status: string; attempts: number; status_code: number }[]>`
+      SELECT d.status, d.attempts, d.status_code
+      FROM notification_deliveries d JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE j.task_id = ${retryTask.id}
+    `;
+    expect(afterAttempt1).toEqual({ status: 'pending', attempts: 1, status_code: 503 });
+
+    // Before 30 s backoff elapses, tick does not retry.
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:29Z');
+    await scheduler.tick();
+    expect(retryCalls).toBe(1);
+
+    // At +30 s, attempt 2 succeeds with 201.
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:30Z');
+    await scheduler.tick();
+    expect(retryCalls).toBe(2);
+    const [afterAttempt2] = await sql<
+      { status: string; attempts: number; status_code: number; sent_at: Date | null }[]
+    >`
+      SELECT d.status, d.attempts, d.status_code, d.sent_at
+      FROM notification_deliveries d JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE j.task_id = ${retryTask.id}
+    `;
+    expect(afterAttempt2?.status).toBe('accepted');
+    expect(afterAttempt2?.attempts).toBe(2);
+    expect(afterAttempt2?.status_code).toBe(201);
+    expect(afterAttempt2?.sent_at).not.toBeNull();
+    const [subAfterSuccess] = await sql<{ failure_count: number; last_success_at: Date | null }[]>`
+      SELECT failure_count, last_success_at FROM push_subscriptions WHERE id = ${devRetry.id}
+    `;
+    expect(subAfterSuccess?.failure_count).toBe(0);
+    expect(subAfterSuccess?.last_success_at).not.toBeNull();
+
+    // 3. Permanent 500 -> failed after 3 attempts.
+    pushServer.setHandler((_req, res) => {
+      res.writeHead(500);
+      res.end();
+    });
+    const permTaskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Permanent 500',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '11:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const permTask = (await permTaskRes.json()) as TaskDto;
+
+    currentInstant = Temporal.Instant.from('2026-06-01T09:00:00Z');
+    await scheduler.tick(); // attempt 1 (backoff +30 s)
+    currentInstant = Temporal.Instant.from('2026-06-01T09:00:30Z');
+    await scheduler.tick(); // attempt 2 (backoff +120 s)
+    currentInstant = Temporal.Instant.from('2026-06-01T09:02:30Z');
+    await scheduler.tick(); // attempt 3 -> failed
+
+    const [permDelivery] = await sql<{ status: string; attempts: number; status_code: number }[]>`
+      SELECT d.status, d.attempts, d.status_code
+      FROM notification_deliveries d JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE j.task_id = ${permTask.id}
+    `;
+    expect(permDelivery).toEqual({ status: 'failed', attempts: 3, status_code: 500 });
+    const [permJob] = await sql<
+      { status: string }[]
+    >`SELECT status FROM reminder_jobs WHERE task_id = ${permTask.id}`;
+    expect(permJob?.status).toBe('done');
+
+    // 4. 404 and 410 -> delivery 'gone', subscription revoked (NEVER deleted), later jobs skip it.
+    for (const goneStatus of [404, 410] as const) {
+      const devGone = await subscribeDevice(bob, `gone-${goneStatus}`);
+      pushServer.reset();
+      pushServer.setHandler((_req, res) => {
+        res.writeHead(goneStatus);
+        res.end();
+      });
+
+      const goneTaskRes = await apiRequest(bob, 'POST', '/tasks', {
+        listId: bob.inboxId,
+        title: `Gone ${goneStatus}`,
+        dateKind: 'datetime',
+        dueDate: '2026-06-02',
+        dueTime: '09:00',
+        reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+      });
+      const goneTask = (await goneTaskRes.json()) as TaskDto;
+
+      currentInstant = Temporal.Instant.from('2026-06-02T07:00:00Z');
+      await scheduler.tick();
+      expect(pushServer.requests).toHaveLength(1);
+
+      const [subRow] = await sql<{ id: string; revoked_at: Date | null }[]>`
+        SELECT id, revoked_at FROM push_subscriptions WHERE id = ${devGone.id}
+      `;
+      expect(subRow?.id).toBe(devGone.id);
+      expect(subRow?.revoked_at).not.toBeNull();
+
+      // Next job for bob skips the revoked subscription (0 push requests).
+      const laterTaskRes = await apiRequest(bob, 'POST', '/tasks', {
+        listId: bob.inboxId,
+        title: `After ${goneStatus}`,
+        dateKind: 'datetime',
+        dueDate: '2026-06-02',
+        dueTime: '10:00',
+        reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+      });
+      const laterTask = (await laterTaskRes.json()) as TaskDto;
+      currentInstant = Temporal.Instant.from('2026-06-02T08:00:00Z');
+      await scheduler.tick();
+      expect(pushServer.requests).toHaveLength(1); // unchanged!
+      const [laterJob] = await sql<
+        { status: string }[]
+      >`SELECT status FROM reminder_jobs WHERE task_id = ${laterTask.id}`;
+      expect(laterJob?.status).toBe('done');
+      expect(goneTask.id).toBeTruthy();
+    }
+  });
+
+  it('push subscription API, re-assignment across users, test notification, unconfigured 503, and cross-user isolation', async () => {
+    // 1. GET /push/config when configured.
+    const cfgRes = await apiRequest(alice, 'GET', '/push/config');
+    expect(cfgRes.status).toBe(200);
+    expect((await cfgRes.json()) as PushConfigResponse).toEqual({
+      configured: true,
+      publicKey: vapid.publicKey,
+    });
+
+    // 2. Idempotent subscribe + list + test + cross-user 404.
+    const keys1 = generateFakeDeviceKeys();
+    const sharedEndpoint = pushServer.endpointFor('shared-browser');
+    const sub1 = await apiRequest(alice, 'POST', '/push/subscriptions', {
+      endpoint: sharedEndpoint,
+      keys: { p256dh: keys1.p256dh, auth: keys1.auth },
+      deviceLabel: 'Work Firefox',
+    });
+    expect(sub1.status).toBe(201);
+    const sub1Id = ((await sub1.json()) as { subscription: PushSubscriptionDto }).subscription.id;
+
+    // Idempotent re-subscribe by Alice returns 200 with same id.
+    const sub1Again = await apiRequest(alice, 'POST', '/push/subscriptions', {
+      endpoint: sharedEndpoint,
+      keys: { p256dh: keys1.p256dh, auth: keys1.auth },
+      deviceLabel: 'Work Firefox Updated',
+    });
+    expect(sub1Again.status).toBe(200);
+    expect(
+      ((await sub1Again.json()) as { subscription: PushSubscriptionDto }).subscription.id,
+    ).toBe(sub1Id);
+
+    // Bob cannot see or delete Alice's subscription (404), nor snooze Alice's task (404).
+    const bobList = await apiRequest(bob, 'GET', '/push/subscriptions');
+    expect(((await bobList.json()) as PushSubscriptionsResponse).subscriptions).toHaveLength(0);
+    expect((await apiRequest(bob, 'DELETE', `/push/subscriptions/${sub1Id}`)).status).toBe(404);
+
+    const aliceTaskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Alice secret task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const aliceTask = (await aliceTaskRes.json()) as TaskDto;
+    expect(
+      (
+        await apiRequest(
+          bob,
+          'POST',
+          `/tasks/${aliceTask.id}/reminders/${aliceTask.reminders[0]!.id}/snooze`,
+          { preset: '10m' },
+        )
+      ).status,
+    ).toBe(404);
+
+    // Fire Alice's task so Alice gets an action token, then verify Bob (authenticated as Bob)
+    // cannot use Alice's token (401).
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await scheduler.tick();
+    const aliceToken = decryptCapturedPayloads({
+      id: sub1Id,
+      endpoint: sharedEndpoint,
+      keys: keys1,
+    })[0]!.token!;
+    const bobStealToken = await apiRequest(bob, 'POST', '/notification-actions', {
+      token: aliceToken,
+      action: 'complete',
+    });
+    expect(bobStealToken.status).toBe(401);
+
+    // 3. POST /push/test delivers through the same pipeline without creating a reminder_job.
+    pushServer.reset();
+    const jobCountBefore = await sql<
+      { count: number }[]
+    >`SELECT count(*)::int AS count FROM reminder_jobs`;
+    const testPushRes = await apiRequest(alice, 'POST', '/push/test');
+    expect(testPushRes.status).toBe(200);
+    const testPushBody = (await testPushRes.json()) as PushTestResponse;
+    expect(testPushBody.attempted).toBe(1);
+    expect(testPushBody.accepted).toBe(1);
+    expect(pushServer.requests).toHaveLength(1);
+    const jobCountAfter = await sql<
+      { count: number }[]
+    >`SELECT count(*)::int AS count FROM reminder_jobs`;
+    expect(jobCountAfter[0]!.count).toBe(jobCountBefore[0]!.count);
+
+    // 4. Fresh authenticated subscribe by Bob on the same endpoint revokes Alice's row (preserving FK history)
+    // and creates a fresh active row for Bob.
+    const keys2 = generateFakeDeviceKeys();
+    const bobReassign = await apiRequest(bob, 'POST', '/push/subscriptions', {
+      endpoint: sharedEndpoint,
+      keys: { p256dh: keys2.p256dh, auth: keys2.auth },
+      deviceLabel: 'Bob Browser',
+    });
+    expect(bobReassign.status).toBe(201);
+    const bobSubId = ((await bobReassign.json()) as { subscription: PushSubscriptionDto })
+      .subscription.id;
+    expect(bobSubId).not.toBe(sub1Id);
+
+    const [aliceOldRow] = await sql<{ revoked_at: Date | null }[]>`
+      SELECT revoked_at FROM push_subscriptions WHERE id = ${sub1Id}
+    `;
+    expect(aliceOldRow?.revoked_at).not.toBeNull();
+
+    // Bob revokes his own subscription -> 200; second delete -> 404.
+    expect((await apiRequest(bob, 'DELETE', `/push/subscriptions/${bobSubId}`)).status).toBe(200);
+    expect((await apiRequest(bob, 'DELETE', `/push/subscriptions/${bobSubId}`)).status).toBe(404);
+
+    // 5. Unconfigured VAPID app: /push/config reports configured:false, push endpoints return 503 push_not_configured,
+    // and unconfigured scheduler claims 0 jobs.
+    const unconfiguredScheduler = new ReminderScheduler({
+      db,
+      logger: silentLogger,
+      providers: new Map(),
+      enabled: true,
+      now: nowInstant,
+    });
+    const unconfiguredApp = createApp({
+      logger: silentLogger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: createSchedulerHealthProbe({
+        db,
+        scheduler: unconfiguredScheduler,
+        now: nowInstant,
+      }),
+      publicUrl: PUBLIC_URL,
+      auth: {
+        db,
+        oidc: undefined,
+        defaultTimeZone: 'Europe/Madrid',
+        clientIp: () => '192.0.2.20',
+        now: nowDate,
+      },
+      push: undefined,
+      nowInstant,
+    });
+
+    const uncfg = await apiRequest(alice, 'GET', '/push/config', undefined, {
+      targetApp: unconfiguredApp,
+    });
+    expect(uncfg.status).toBe(200);
+    expect(await uncfg.json()).toEqual({ configured: false, publicKey: null });
+
+    for (const [method, path, body] of [
+      ['GET', '/push/subscriptions', undefined],
+      [
+        'POST',
+        '/push/subscriptions',
+        { endpoint: sharedEndpoint, keys: { p256dh: keys1.p256dh, auth: keys1.auth } },
+      ],
+      ['DELETE', `/push/subscriptions/${sub1Id}`, undefined],
+      ['POST', '/push/test', undefined],
+    ] as const) {
+      const r = await apiRequest(alice, method, path, body, { targetApp: unconfiguredApp });
+      expect(r.status).toBe(503);
+      expect(await r.json()).toEqual({ error: 'push_not_configured' });
+    }
+
+    const uncfgHealth = await unconfiguredApp.request('/healthz');
+    expect(uncfgHealth.status).toBe(200);
+    expect(await uncfgHealth.json()).toEqual({
+      status: 'ok',
+      checks: {
+        database: { status: 'ok' },
+        scheduler: { status: 'unconfigured', reason: 'push_not_configured' },
+      },
+    });
+    expect((await unconfiguredScheduler.tick()).claimedJobs).toBe(0);
+  });
+
+  it('healthz reports ok/disabled/stalled/overdue_jobs and scheduler loop purges expired & >7d used tokens', async () => {
+    // 1. Fresh tick -> /healthz 200 ok.
+    await scheduler.tick();
+    const okRes = await app.request('/healthz');
+    expect(okRes.status).toBe(200);
+
+    // 2. Clock advances > 60 s without a tick -> /healthz 503 scheduler_stalled (/livez stays 200).
+    currentInstant = currentInstant.add({ seconds: 61 });
+    expect((await app.request('/livez')).status).toBe(200);
+    const stalledRes = await app.request('/healthz');
+    expect(stalledRes.status).toBe(503);
+    expect((await stalledRes.json()) as { checks: { scheduler: { error: string } } }).toMatchObject(
+      {
+        status: 'error',
+        checks: { scheduler: { status: 'error', error: 'scheduler_stalled' } },
+      },
+    );
+
+    // 3. Create an unclaimed pending job > 120 s overdue -> tick not yet run for it, refresh lastTickAt then check 503 overdue_jobs.
+    await scheduler.tick();
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Overdue job',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '08:00', // 06:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const overdueTask = (await taskRes.json()) as TaskDto;
+    // Set fire_at to > 120 s before currentInstant while lastTickAt is currentInstant.
+    const staleFireAt = instantToDbTimestamp(currentInstant.subtract({ seconds: 125 }));
+    await sql`UPDATE reminder_jobs SET fire_at = ${staleFireAt} WHERE task_id = ${overdueTask.id}`;
+
+    const overdueRes = await app.request('/healthz');
+    expect(overdueRes.status).toBe(503);
+    expect(await overdueRes.json()).toMatchObject({
+      status: 'error',
+      checks: { scheduler: { status: 'error', error: 'overdue_jobs' } },
+    });
+
+    // 4. Disabled scheduler reports disabled and stays 200 even with overdue pending job.
+    const disabledScheduler = new ReminderScheduler({
+      db,
+      logger: silentLogger,
+      providers,
+      enabled: false,
+      now: nowInstant,
+    });
+    const disabledApp = createApp({
+      logger: silentLogger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: createSchedulerHealthProbe({
+        db,
+        scheduler: disabledScheduler,
+        now: nowInstant,
+      }),
+    });
+    const disabledRes = await disabledApp.request('/healthz');
+    expect(disabledRes.status).toBe(200);
+    expect(await disabledRes.json()).toEqual({
+      status: 'ok',
+      checks: { database: { status: 'ok' }, scheduler: { status: 'disabled' } },
+    });
+
+    // 5. Periodic action-token purge deletes expired unused tokens and >7d used tokens,
+    // while keeping used tokens <= 7d old (even after 24h expiry) and unexpired unused tokens.
+    const dev = await subscribeDevice(alice, 'purge-dev');
+    const [job] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${overdueTask.id}`;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, tag)
+      VALUES ('01950000-0000-7000-8000-000000000301', ${job!.id}, ${dev.id}, 'accepted', 1, 'tag-purge')
+    `;
+    const nowTs = nowDate();
+    const expiredUnusedAt = instantToDbTimestamp(currentInstant.subtract({ seconds: 10 }));
+    const futureExpiryAt = instantToDbTimestamp(currentInstant.add({ hours: 12 }));
+    const used3DaysAgo = instantToDbTimestamp(currentInstant.subtract({ hours: 3 * 24 }));
+    const used8DaysAgo = instantToDbTimestamp(currentInstant.subtract({ hours: 8 * 24 }));
+
+    await sql`
+      INSERT INTO notification_action_tokens (token_hash, user_id, job_id, delivery_id, generation, allowed_actions, expires_at, used_at)
+      VALUES
+        ('tok-expired-unused', ${alice.id}, ${job!.id}, '01950000-0000-7000-8000-000000000301', 1, ARRAY['complete'], ${expiredUnusedAt}, NULL),
+        ('tok-valid-unused', ${alice.id}, ${job!.id}, '01950000-0000-7000-8000-000000000301', 1, ARRAY['complete'], ${futureExpiryAt}, NULL),
+        ('tok-used-recent', ${alice.id}, ${job!.id}, '01950000-0000-7000-8000-000000000301', 1, ARRAY['complete'], ${expiredUnusedAt}, ${used3DaysAgo}),
+        ('tok-used-old', ${alice.id}, ${job!.id}, '01950000-0000-7000-8000-000000000301', 1, ARRAY['complete'], ${expiredUnusedAt}, ${used8DaysAgo})
+    `;
+    expect(nowTs).toBeInstanceOf(Date);
+
+    // Advance 16 minutes so the 15-minute purge cadence fires on the next tick.
+    currentInstant = currentInstant.add({ minutes: 16 });
+    const purgeTick = await scheduler.tick();
+    expect(purgeTick.purgedTokens).toBe(2);
+
+    const remaining = await sql<{ token_hash: string }[]>`
+      SELECT token_hash FROM notification_action_tokens ORDER BY token_hash ASC
+    `;
+    expect(remaining.map((r) => r.token_hash)).toEqual(['tok-used-recent', 'tok-valid-unused']);
+  });
+});

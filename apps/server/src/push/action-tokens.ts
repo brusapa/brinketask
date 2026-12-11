@@ -4,7 +4,7 @@ import {
   type NotificationActionResponse,
   type SnoozePreset,
 } from '@brinketask/core';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { hashToken, isTokenShaped, randomToken } from '../auth/tokens.js';
 import type { Db } from '../db/client.js';
 import {
@@ -25,10 +25,7 @@ import {
 export const ACTION_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 export const ACTION_TOKEN_USED_RETENTION_DAYS = 7;
 
-const SNOOZE_ACTION_TO_PRESET: Record<
-  Exclude<NotificationAction, 'complete'>,
-  SnoozePreset
-> = {
+const SNOOZE_ACTION_TO_PRESET: Record<Exclude<NotificationAction, 'complete'>, SnoozePreset> = {
   snooze_10m: '10m',
   snooze_1h: '1h',
   snooze_tomorrow: 'tomorrow',
@@ -175,7 +172,7 @@ export async function executeNotificationAction(
           and(
             eq(notificationActionTokens.tokenHash, tokenHash),
             isNull(notificationActionTokens.usedAt),
-            sql`${notificationActionTokens.expiresAt} > ${nowTs}`,
+            gt(notificationActionTokens.expiresAt, nowTs),
             sql`${params.action} = ANY(${notificationActionTokens.allowedActions})`,
           ),
         )
@@ -295,17 +292,15 @@ export async function purgeActionTokensBatch(
   now: Temporal.Instant,
   batchSize = 500,
 ): Promise<number> {
-  const nowTs = instantToDbTimestamp(now);
-  const usedCutoffTs = instantToDbTimestamp(
-    now.subtract({ hours: ACTION_TOKEN_USED_RETENTION_DAYS * 24 }),
-  );
+  const nowIso = now.toString();
+  const usedCutoffIso = now.subtract({ hours: ACTION_TOKEN_USED_RETENTION_DAYS * 24 }).toString();
   const deleted = await db.execute<{ token_hash: string }>(sql`
     DELETE FROM notification_action_tokens
     WHERE token_hash IN (
       SELECT token_hash
       FROM notification_action_tokens
-      WHERE (used_at IS NULL AND expires_at <= ${nowTs})
-         OR (used_at IS NOT NULL AND used_at <= ${usedCutoffTs})
+      WHERE (used_at IS NULL AND expires_at <= ${nowIso}::timestamptz)
+         OR (used_at IS NOT NULL AND used_at <= ${usedCutoffIso}::timestamptz)
       LIMIT ${batchSize}
     )
     RETURNING token_hash

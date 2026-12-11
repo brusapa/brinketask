@@ -22,7 +22,10 @@ type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect;
 
 const BASE64URL_WITH_OPT_PADDING = /^[A-Za-z0-9_-]+={0,2}$/;
 
-function normalizeBase64UrlKey(raw: string, expectedBytes: number): { buf: Buffer; encoded: string } | null {
+function normalizeBase64UrlKey(
+  raw: string,
+  expectedBytes: number,
+): { buf: Buffer; encoded: string } | null {
   if (!BASE64URL_WITH_OPT_PADDING.test(raw)) return null;
   const unpadded = raw.replace(/=+$/, '');
   const buf = Buffer.from(unpadded, 'base64url');
@@ -90,7 +93,9 @@ export async function upsertPushSubscription(
       const [active] = await tx
         .select()
         .from(pushSubscriptions)
-        .where(and(eq(pushSubscriptions.endpoint, input.endpoint), isNull(pushSubscriptions.revokedAt)))
+        .where(
+          and(eq(pushSubscriptions.endpoint, input.endpoint), isNull(pushSubscriptions.revokedAt)),
+        )
         .for('update')
         .limit(1);
 
@@ -201,6 +206,7 @@ export async function applySubscriptionSendOutcome(
   now: Temporal.Instant,
 ): Promise<void> {
   const nowTs = instantToDbTimestamp(now);
+  const nowIso = now.toString();
   if (result.outcome === 'accepted') {
     await tx
       .update(pushSubscriptions)
@@ -210,7 +216,7 @@ export async function applySubscriptionSendOutcome(
     await tx
       .update(pushSubscriptions)
       .set({
-        revokedAt: sql`COALESCE(${pushSubscriptions.revokedAt}, ${nowTs})`,
+        revokedAt: sql`COALESCE(${pushSubscriptions.revokedAt}, ${nowIso}::timestamptz)`,
         failureCount: sql`LEAST(${pushSubscriptions.failureCount} + 1, 32767)`,
       })
       .where(eq(pushSubscriptions.id, subscriptionId));

@@ -2,12 +2,7 @@ import { REMINDER_EXPIRY_MINUTES, type PushPlatform } from '@brinketask/core';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { summarizeError } from '../db/errors.js';
-import {
-  notificationDeliveries,
-  pushSubscriptions,
-  reminderJobs,
-  tasks,
-} from '../db/schema.js';
+import { notificationDeliveries, pushSubscriptions, reminderJobs, tasks } from '../db/schema.js';
 import type { Logger } from '../logger.js';
 import { issueActionTokenInTx, purgeActionTokensBatch } from '../push/action-tokens.js';
 import { buildReminderPushPayload } from '../push/payload.js';
@@ -252,10 +247,9 @@ export class ReminderScheduler {
     count: number;
   }> {
     const nowInstant = this.now();
+    const nowIso = nowInstant.toString();
     const nowTs = instantToDbTimestamp(nowInstant);
-    const claimExpiresTs = instantToDbTimestamp(
-      nowInstant.add({ seconds: JOB_CLAIM_TTL_SECONDS }),
-    );
+    const claimExpiresTs = instantToDbTimestamp(nowInstant.add({ seconds: JOB_CLAIM_TTL_SECONDS }));
     const expiryCutoff = nowInstant.subtract({ seconds: JOB_EXPIRY_OVERDUE_SECONDS });
 
     return this.db.transaction(async (tx) => {
@@ -268,8 +262,8 @@ export class ReminderScheduler {
       }>(sql`
         SELECT id, task_id, user_id, fire_at, status
         FROM reminder_jobs
-        WHERE (status = 'pending' AND fire_at <= ${nowTs})
-           OR (status = 'dispatching' AND claim_expires_at <= ${nowTs})
+        WHERE (status = 'pending' AND fire_at <= ${nowIso}::timestamptz)
+           OR (status = 'dispatching' AND claim_expires_at <= ${nowIso}::timestamptz)
         ORDER BY fire_at ASC, id ASC
         FOR UPDATE SKIP LOCKED
         LIMIT ${this.batchSize}
@@ -327,7 +321,9 @@ export class ReminderScheduler {
         const activeSubs = await tx
           .select({ id: pushSubscriptions.id })
           .from(pushSubscriptions)
-          .where(and(eq(pushSubscriptions.userId, job.user_id), isNull(pushSubscriptions.revokedAt)));
+          .where(
+            and(eq(pushSubscriptions.userId, job.user_id), isNull(pushSubscriptions.revokedAt)),
+          );
 
         if (activeSubs.length > 0) {
           const tag = `reminder:${job.id}`;
@@ -379,15 +375,15 @@ export class ReminderScheduler {
   }
 
   private async findClaimableDeliveryIds(): Promise<string[]> {
-    const nowTs = instantToDbTimestamp(this.now());
+    const nowIso = this.now().toString();
     const rows = await this.db.execute<{ id: string }>(sql`
       SELECT d.id
       FROM notification_deliveries d
       JOIN reminder_jobs j ON j.id = d.job_id
       WHERE j.status = 'dispatching'
         AND (
-          (d.status = 'pending' AND (d.next_retry_at IS NULL OR d.next_retry_at <= ${nowTs}))
-          OR (d.status = 'sending' AND d.claim_expires_at <= ${nowTs})
+          (d.status = 'pending' AND (d.next_retry_at IS NULL OR d.next_retry_at <= ${nowIso}::timestamptz))
+          OR (d.status = 'sending' AND d.claim_expires_at <= ${nowIso}::timestamptz)
         )
       ORDER BY COALESCE(d.next_retry_at, j.fire_at) ASC, d.id ASC
       LIMIT ${this.batchSize}
@@ -603,9 +599,9 @@ export class ReminderScheduler {
         const backoffSecs = computeRetryBackoffSeconds(prepared.attempts, result.retryAfterSeconds);
         const nextRetryInstant = doneInstant.add({ seconds: backoffSecs });
         const nextRetryTs = instantToDbTimestamp(nextRetryInstant);
-        const extendedJobLeaseTs = instantToDbTimestamp(
-          nextRetryInstant.add({ seconds: JOB_CLAIM_TTL_SECONDS }),
-        );
+        const extendedJobLeaseIso = nextRetryInstant
+          .add({ seconds: JOB_CLAIM_TTL_SECONDS })
+          .toString();
         await tx
           .update(notificationDeliveries)
           .set({
@@ -619,7 +615,7 @@ export class ReminderScheduler {
         await tx
           .update(reminderJobs)
           .set({
-            claimExpiresAt: sql`GREATEST(COALESCE(${reminderJobs.claimExpiresAt}, ${extendedJobLeaseTs}), ${extendedJobLeaseTs})`,
+            claimExpiresAt: sql`GREATEST(COALESCE(${reminderJobs.claimExpiresAt}, ${extendedJobLeaseIso}::timestamptz), ${extendedJobLeaseIso}::timestamptz)`,
           })
           .where(and(eq(reminderJobs.id, prepared.jobId), eq(reminderJobs.status, 'dispatching')));
       } else {
