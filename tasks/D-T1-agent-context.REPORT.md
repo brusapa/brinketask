@@ -61,7 +61,7 @@ Total: **54 imperative rules** across 12 sections + **8 self-review checklist it
 | `nix build --no-link .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L` | Passed (exit 0). |
 | `nix build --no-link .#checks.x86_64-linux.shellcheck` | Passed (exit 0). |
 | `nix fmt -- --fail-on-change` | Passed (exit 0; 10 files checked, 0 changed). |
-| `nix flake check --no-write-lock-file -L` | Passed (exit 0; all 23 flake checks including `nixos` and `nixos-login` VM tests). |
+| `nix flake check --no-write-lock-file -L` | Passed (exit 0; all seven `x86_64-linux` flake check attributes: `brinketask`, `quality`, `nixos`, `nixos-login`, `format`, `shellcheck`, `module-eval`). |
 | Hygiene grep (task brief's regex for internal IPs, absolute home paths, and `file:` URLs) + `git diff --check` | Clean: zero new matches across `AGENTS.md`, `docs/CONVENTIONS.md`, and this report; no trailing whitespace, usernames, personal emails, or hostnames. |
 
 ## What could not be verified
