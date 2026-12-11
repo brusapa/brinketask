@@ -83,14 +83,22 @@ Only through environment variables. Secrets also accept a `<NAME>_FILE` variant 
 | --- | --- | --- |
 | `DATABASE_URL` (`_FILE`) | — (required) | `postgres://` connection URL. Unix sockets: `postgresql://user@/db?host=/run/postgresql` |
 | `HOST` / `PORT` | `0.0.0.0` / `8080` | Listen address (plain HTTP; terminate TLS in a reverse proxy) |
-| `BRINKETASK_PUBLIC_URL` | — | Public URL as seen by users (e.g. `https://tasks.example.com`) |
+| `BRINKETASK_PUBLIC_URL` | — | Public URL as seen by users (e.g. `https://tasks.example.com`); required for login. Every non-GET/HEAD request must carry an `Origin` equal to it (CSRF) |
+| `BRINKETASK_OIDC_ISSUER` | — | OIDC issuer URL (`https://`; `http://` only on localhost). Unset: login is disabled |
+| `BRINKETASK_OIDC_CLIENT_ID` | — | OIDC client id (required with the issuer) |
+| `BRINKETASK_OIDC_CLIENT_SECRET` (`_FILE`) | — | OIDC client secret (required with the issuer) |
+| `BRINKETASK_OIDC_REDIRECT_URI` | `${BRINKETASK_PUBLIC_URL}/auth/callback` | Redirect URI registered at the identity provider |
+| `BRINKETASK_OIDC_ALLOWED_GROUP` | `brinketask` | Only users with this group in the `groups` claim may log in |
+| `BRINKETASK_DEFAULT_TIME_ZONE` | `Europe/Madrid` | Time zone of new users (an IANA region zone, not a fixed offset) |
+| `BRINKETASK_TRUST_PROXY` | — | IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is trusted (comma-separated) |
 | `BRINKETASK_MIGRATE` | `true` | Apply database migrations at startup (under a Postgres advisory lock) |
 | `BRINKETASK_STATIC_DIR` | bundled web assets | Directory with the built SPA |
 | `BRINKETASK_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 
 Endpoints: `GET /livez` (process alive), `GET /healthz` (database reachable; otherwise 503 with
 the code `database_unreachable` or `timeout`, details only in the log),
-`GET /api/v1/meta` (name and version). Logs are JSON lines on stdout.
+`GET /api/v1/meta` (name and version), `GET /api/v1/me` (signed-in profile or 401),
+`GET /auth/login`, `GET /auth/callback`, `POST /auth/logout`. Logs are JSON lines on stdout.
 
 ## Deployment
 OCI image (Docker / Podman) with an example [`compose.yaml`](compose.yaml), or natively on NixOS

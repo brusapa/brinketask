@@ -3,7 +3,7 @@
 A one-command test environment for the dev/test host: PostgreSQL, a test
 [Pocket ID](https://pocket-id.org) and BrinkeTask in one rootless Podman pod, reachable **only through
 an SSH tunnel**. Nothing listens outside `127.0.0.1` and no firewall rules are touched. It is the
-target of the OIDC login work (P0-T3) and of later end-to-end tests. See SPEC-MVP.md §7.
+target of the OIDC login and of the end-to-end tests (`e2e.sh`). See SPEC-MVP.md §7.
 
 | Container | Image | Published on the host |
 | --- | --- | --- |
@@ -37,6 +37,7 @@ dev/testenv/status.sh    # pod/container state and health probes; exit 1 if some
 dev/testenv/down.sh      # stop and remove the pod; volumes and secrets are kept
 dev/testenv/reset.sh --yes   # also delete the volumes and the secrets: start from scratch
 dev/testenv/smoke.sh     # DESTRUCTIVE: reset + up + seed, then automated checks
+dev/testenv/e2e.sh       # up + seed, then the Playwright login tests (keeps the data)
 ```
 
 - `up.sh` builds the image with `nix build .#image` and loads it into Podman only when the build
@@ -81,7 +82,7 @@ callback URLs except on loopback hosts such as `localhost` (checked: an authoriz
 BrinkeTask (`app.env`): `BRINKETASK_PUBLIC_URL=http://localhost:8080`,
 `DATABASE_URL=postgres://brinketask:…@localhost:5432/brinketask` and the OIDC variables of
 SPEC-MVP.md §6 (`BRINKETASK_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URI`,
-`_ALLOWED_GROUP`). The app does not read the OIDC variables yet (P0-T3 adds the login). The
+`_ALLOWED_GROUP`), so the login works as soon as `seed.sh` has created the client. The
 container is hardened like in `compose.yaml` (read-only root, no capabilities,
 `no-new-privileges`).
 
@@ -153,6 +154,14 @@ passkeys' relying party and the cookies are bound to `localhost`.
 4. From now on alice signs in at `http://localhost:1411` with the passkey. Do the same for bob
    (with another browser profile, or after signing out) to test the "not in the group" case.
 
+### Logging in to BrinkeTask
+
+With the tunnel open, browse to `http://localhost:8080` and click **Sign in**. BrinkeTask
+redirects to Pocket ID (`http://localhost:1411`); sign in there (passkey, or a one-time link from
+`seed.sh`), accept the consent screen the first time, and you are back in BrinkeTask, signed in.
+alice lands in the app (her name is shown); bob gets **Access denied** (403) and no account is
+created for him. **Sign out** ends the BrinkeTask session only (not the Pocket ID one).
+
 Passkeys live in the Pocket ID volume: `down.sh`/`up.sh` keep them, `reset.sh --yes` and
 `smoke.sh` delete them (and the browser keeps a passkey that no longer exists on the server;
 delete it in the browser's or the OS's passkey manager).
@@ -171,6 +180,31 @@ lookups fail with status 125, and checks that `up.sh` stops, names the volume an
 changes nothing even with a secret missing. If the test exits while a secret is hidden and cannot
 put it back, it keeps the backup, prints where it is and exits non-zero. One-time login codes are redacted from its output. It exits non-zero
 on any failure.
+
+## End-to-end login test
+
+`dev/testenv/e2e.sh` (non-interactive, **not** destructive) runs `up.sh` (pass `--skip-build` to
+reuse the loaded image) and `seed.sh --no-links`, checks that `/auth/login` redirects to Pocket
+ID, then runs the Playwright tests in `dev/testenv/e2e/` with headless Chromium:
+
+- **alice**: the test asks the Pocket ID admin API for a one-time access token, opens
+  `/lc/<code>` to sign in to Pocket ID (no passkey needed), clicks **Sign in** in BrinkeTask and
+  accepts the consent screen if Pocket ID shows it. It asserts the callback's 302, the session
+  cookie (`__Host-` prefix, `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`, both in
+  the `Set-Cookie` header and in the browser's cookie jar), her name on the page, 200 with her
+  profile on `/api/v1/me`, then **Sign out** and 401.
+- **bob**: same flow; the callback answers 403 with the "Access denied" page, no session cookie
+  is set and `/api/v1/me` answers 401.
+
+Afterwards it checks the database through `podman exec`: exactly one user (alice, by issuer and
+Pocket ID user id), no user for bob, exactly one Inbox, owned by alice. The data is kept, so
+running it again must give the same counts. Playwright traces of failed tests go to
+`dev/testenv/.e2e-results/`.
+
+The browsers come from nixpkgs (`playwright-driver.browsers`, exposed by `nix develop` through
+`PLAYWRIGHT_BROWSERS_PATH`); `@playwright/test` is pinned to the same version, and nothing is
+downloaded at run time. Outside `nix develop`, `e2e.sh` re-runs itself inside it. It is not run in
+CI (it needs the Podman pod).
 
 ## Troubleshooting
 
@@ -192,6 +226,10 @@ on any failure.
   fails again, run it again.
 - **Pocket ID logs `Failed to download the FIDO metadata … 429`**: harmless; the FIDO metadata only
   provides authenticator names and icons.
+- **`e2e.sh`: `/auth/login does not redirect to Pocket ID`**: the app has no OIDC settings
+  or cannot reach Pocket ID; check `podman logs brinketask-test-app` for `OIDC discovery failed`.
+- **The login ends on "Sign-in expired"**: the attempt took more than 10 minutes, was started in
+  another browser, or the callback page was reloaded; click **Try again**.
 - **Starting over**: `dev/testenv/reset.sh --yes && dev/testenv/up.sh && dev/testenv/seed.sh`.
 
 ## Known limitations
