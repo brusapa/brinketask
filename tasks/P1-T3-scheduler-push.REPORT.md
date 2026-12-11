@@ -109,3 +109,20 @@ Addressed all 12 items from the PR #13 review round 1 (GPT-6 Codex and Claude Op
 - `nix flake check -L`: pass (including `brinketask`, `quality`, `nixos` VM with `LoadCredential` VAPID key, `nixos-login` VM, `format`, `shellcheck`, and `module-eval`).
 - `drizzle-kit check` (in `apps/server`): clean.
 - `git diff --check origin/main...HEAD`: clean.
+
+## Fix round 2
+
+Addressed all 3 items from PR #13 review round 2 (GPT-6 Codex and Claude Opus 5.5), each with real Postgres regression tests verified to fail before the fix:
+
+1. **Scheduler lock-order deadlock (`apps/server/src/scheduler/scheduler.ts`)**: Aligned both scheduler delivery transactions with the global lock hierarchy (`task -> reminder_jobs -> notification_action_tokens -> notification_deliveries`). Prepare now reads `notification_deliveries.job_id` without a lock, locks `reminder_jobs` first (`FOR SHARE SKIP LOCKED`, skipping cleanly if locked), then locks `notification_deliveries` (`FOR UPDATE SKIP LOCKED`), re-checks delivery state and attempt fence, and delegates any post-close job finalization to a follow-up `FOR UPDATE SKIP LOCKED` transaction (avoiding `FOR SHARE` -> `FOR UPDATE` lock upgrades). Outcome locks `reminder_jobs` (`FOR UPDATE`) before the fenced delivery `UPDATE`, retryable lease extension, and finalization. Verified all other job/delivery paths (`cancelPendingReminderJobs`, `snoozeReminder`/`snoozeFromJobInTx`, `executeNotificationAction`, `claimDueJobsBatch`) follow the same order. Added a deterministic two-connection regression test covering prepare + complete, prepare + snooze, outcome + complete, outcome + snooze, and `SKIP LOCKED` skip behavior (failed with `40P01` deadlock / 500 before the fix; passes cleanly after).
+2. **App snooze source selection & chain resolution (`apps/server/src/tasks/service.ts`, `docs/api.md`)**: Without `jobId`, `snoozeReminder` now locks each root firing (`snoozed_from_job_id IS NULL`) for the current occurrence in deterministic order and walks its `snoozed_from_job_id` chain locking each link `FOR UPDATE`. Selects the latest fired job (`dispatching`/`done`, or `pending` with `fire_at <= now`, including a completed firing even when a newer future pending generation exists for the same occurrence), returns `200 already_handled` when the chain ends in an unfired pending snooze child (`fire_at > now`), and returns `409 not_fired` when no job has fired and a future pending source exists. Updated `docs/api.md` and added regression tests for multi-generation rescheduling and multi-step `root -> C1 -> C2` snooze chains (both failed before the fix; pass after).
+3. **Log and count `job_handled` in claim path (`apps/server/src/scheduler/scheduler.ts`)**: Added `info`-level logging (`jobId`, `taskId`, `closedDeliveries`, no secrets) and a `handledJobs` counter on `SchedulerTickSummary` when `claimDueJobsBatch` closes deliveries of an already-handled job. Added a regression test verifying the counter, structured info log, and preserved terminal deliveries.
+
+### Fix round 2 verification
+
+- `pnpm -r typecheck`: pass (`packages/core`, `apps/server`, `apps/web`).
+- `pnpm lint`: pass (`eslint . && prettier --check .`, 0 errors/warnings).
+- `pnpm -r test` (with throwaway local Postgres): pass — **771 passed / 0 failed / 0 skipped** (`@brinketask/core` 10 files / 422, `@brinketask/server` 20 files / 343, `@brinketask/web` 2 files / 6).
+- `pnpm -r build`: pass (`core`, `server`, `web`).
+- `drizzle-kit check` (in `apps/server`): clean.
+- `git diff --check origin/main...HEAD` and secret/path greps: clean.
