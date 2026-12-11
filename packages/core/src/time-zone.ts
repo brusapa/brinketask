@@ -24,14 +24,43 @@ const UTC_ALIASES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Explicit CLDR-legacy → IANA-primary table applied after `Intl.DateTimeFormat`
+ * resolution. V8/ICU may return CLDR canonical ids (such as `Asia/Calcutta` or
+ * `Europe/Kiev`), whereas BrinkeTask stores IANA primary ids independently of
+ * the runtime's ICU data.
+ */
+const CLDR_LEGACY_TO_IANA_PRIMARY: Readonly<Record<string, string>> = {
+  'Africa/Asmera': 'Africa/Asmara',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'America/Catamarca': 'America/Argentina/Catamarca',
+  'America/Coral_Harbour': 'America/Atikokan',
+  'America/Cordoba': 'America/Argentina/Cordoba',
+  'America/Godthab': 'America/Nuuk',
+  'America/Indianapolis': 'America/Indiana/Indianapolis',
+  'America/Jujuy': 'America/Argentina/Jujuy',
+  'America/Louisville': 'America/Kentucky/Louisville',
+  'America/Mendoza': 'America/Argentina/Mendoza',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'Pacific/Enderbury': 'Pacific/Kanton',
+  'Pacific/Ponape': 'Pacific/Pohnpei',
+  'Pacific/Truk': 'Pacific/Chuuk',
+};
+
+/**
  * Validates and normalizes an IANA time zone that follows a region's civil time (for example
  * `Europe/Madrid`) or `UTC`.
  *
  * - Rejects empty strings, unknown identifiers, fixed numeric offsets (`+01:00`, `-0530`, `Z`),
  *   and `Etc/GMT±N` / `GMT±N` fixed-offset aliases by returning `null`.
  * - Maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, etc.) to `UTC`.
- * - Resolves IANA links to their primary identifier where the runtime allows it (`US/Eastern` →
- *   `America/New_York`) and normalizes letter casing (`europe/madrid` → `Europe/Madrid`).
+ * - Resolves IANA links and CLDR legacy aliases to their IANA primary identifier (`US/Eastern` →
+ *   `America/New_York`, `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`) and
+ *   normalizes letter casing (`europe/madrid` → `Europe/Madrid`).
  */
 export function normalizeRegionTimeZone(value: string): string | null {
   const id = value.trim();
@@ -58,7 +87,7 @@ export function normalizeRegionTimeZone(value: string): string | null {
   if (UTC_ALIASES.has(resolved.toLowerCase())) {
     return 'UTC';
   }
-  return resolved;
+  return CLDR_LEGACY_TO_IANA_PRIMARY[resolved] ?? resolved;
 }
 
 /**
