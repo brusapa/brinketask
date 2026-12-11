@@ -115,8 +115,8 @@ Pocket ID OIDC discovery     http://127.0.0.1:1411/.well-known/openid-configurat
 Status: OK
 exit=0
 $ ss -ltn | grep -E ':(8080|1411)\b'
-LISTEN 0      128        127.0.0.1:8080       0.0.0.0:*   
-LISTEN 0      128        127.0.0.1:1411       0.0.0.0:*   
+LISTEN 0      128        127.0.0.1:8080       0.0.0.0:*
+LISTEN 0      128        127.0.0.1:1411       0.0.0.0:*
 $ podman info --format rootless/network
 rootless=true network=netavark pasta=passt_0.0~git20250503.587980c-2+deb13u1_amd64
 ```
@@ -131,7 +131,7 @@ rootless=true network=netavark pasta=passt_0.0~git20250503.587980c-2+deb13u1_amd
 ==> removing dev/testenv/.state/
 ==> test environment reset
 
-### up.sh 
+### up.sh
 ==> generating postgres-password
 ==> generating pocket-id-encryption-key
 ==> generating pocket-id-api-key
@@ -185,7 +185,7 @@ PASS  a wrong client secret is rejected
 PASS  .state/oidc-client.env has the client id
 PASS  .state/ and its files are private (0700/0600)
 PASS  seed.sh printed 2 one-time login links
-      listeners on 8080/1411: 127.0.0.1:1411 127.0.0.1:8080 
+      listeners on 8080/1411: 127.0.0.1:1411 127.0.0.1:8080
 PASS  port 8080 listens on 127.0.0.1
 PASS  port 1411 listens on 127.0.0.1
 PASS  no non-loopback listener on 8080/1411
@@ -219,7 +219,7 @@ SMOKE TEST PASSED
 ==> removing dev/testenv/.state/
 ==> test environment reset
 
-### up.sh 
+### up.sh
 ==> generating postgres-password
 ==> generating pocket-id-encryption-key
 ==> generating pocket-id-api-key
@@ -273,7 +273,7 @@ PASS  a wrong client secret is rejected
 PASS  .state/oidc-client.env has the client id
 PASS  .state/ and its files are private (0700/0600)
 PASS  seed.sh printed 2 one-time login links
-      listeners on 8080/1411: 127.0.0.1:1411 127.0.0.1:8080 
+      listeners on 8080/1411: 127.0.0.1:1411 127.0.0.1:8080
 PASS  port 8080 listens on 127.0.0.1
 PASS  port 1411 listens on 127.0.0.1
 PASS  no non-loopback listener on 8080/1411
@@ -293,6 +293,137 @@ One-time login links (valid for 1h; open them through the SSH tunnel, then add a
 PASS  second seed.sh run kept the same users, groups, clients and secrets
 PASS  second seed.sh run reported no changes
       {"users":2,"groups":1,"clients":1,"secrets":1}
+
+SMOKE TEST PASSED
+```
+
+## Fix round 1
+
+Review: `reviews/PR4-r1-gpt-6.2-astra.md` (CHANGES_REQUESTED). All findings accepted.
+
+| Item | Change | Evidence |
+|---|---|---|
+| IMPORTANT: client secret in process arguments (`seed.sh`, `lib.sh`) | `jq` reads the client secret from `.state/oidc-client-secret` with `--rawfile` (install body, prefix match and stale-secret filter); `api()` sends request bodies to `curl` with `--data-binary @-` on standard input. The API key already reached `curl` through a header file. | `seed.sh` traced with `strace -f -e trace=execve -s 100000` (see below): 0 occurrences of any of the four secrets (nor of their first 8 characters) in 67 `execve` argument lists. Control: the previous `seed.sh`/`lib.sh` traced the same way leaked the client secret 4 times. |
+| IMPORTANT: state-loss guard bypassed by a single missing secret (`up.sh`) | New `check_volume_secrets`, run first in `ensure_state`, before `mkdir`, secret generation or env-file rewrites: DB volume → `postgres-password`; Pocket ID volume → `pocket-id-encryption-key`, `pocket-id-api-key`, `oidc-client-secret`. Missing or empty → exit 1, naming each file and the volume, telling the operator to restore it or run `reset.sh --yes`. Replaces the old "whole `.state/` missing" check. | New `smoke.sh` section "State-loss guard": with the pod and volumes up, each secret is moved away in turn; `up.sh --skip-build` exits 1, names the file, and a fingerprint of `.state/` (file names, modes, content hashes) and of the containers (names, ids, states) is unchanged. An empty file is also rejected. After restoring, `up.sh` succeeds, keeps `.state/` and the containers, and `/healthz` answers 200. |
+| MINOR: image cache could reuse another checkout's build (`up.sh`) | The cache file (now `.state/app-image`) holds the archive path **and** the image id read after `podman load`; the load is skipped only if both match the current `brinketask:dev`. The old `app-image-archive` file is removed. | Manual run: first `up.sh` loads; second says "up to date"; after `podman tag postgres:18-alpine localhost/brinketask:dev`, `up.sh` loads again and the tag points back at the build's image id; `status.sh` OK. |
+| MINOR: trailing whitespace in this report | Trimmed; `smoke.sh` no longer prints trailing spaces (`### up.sh` heading, listeners line). | `git diff --check origin/main...HEAD`: no output. |
+
+Also documented in `dev/testenv/README.md` (secret guard, image cache, no secrets in argv,
+troubleshooting entry, smoke-test description).
+
+### Commands run and results
+
+```text
+$ nix develop -c shellcheck -x dev/testenv/*.sh          -> exit 0, no findings
+$ nix flake check                                          -> all checks passed!
+$ git diff --check origin/main...HEAD                      -> no output
+$ dev/testenv/smoke.sh   (run A, before committing)        -> SMOKE TEST PASSED
+$ dev/testenv/smoke.sh   (run B, committed tree)           -> SMOKE TEST PASSED, 41 PASS, 0 FAIL
+$ dev/testenv/smoke.sh   (run C, right after run B)        -> SMOKE TEST PASSED, 41 PASS, 0 FAIL
+```
+
+No RAM-related failures (checksum errors, exit 139) occurred in this round.
+
+Argument trace (fresh environment: `reset.sh --yes`, `up.sh --skip-build`, then):
+
+```text
+$ strace -f -s 100000 -e trace=execve -o TRACE dev/testenv/seed.sh --no-links
+==> client brinketask-test: created
+==> client brinketask-test: secret from .state/oidc-client-secret installed
+==> client brinketask-test: removed a secret not generated by up.sh
+==> client credentials written to .state/oidc-client.env
+execve calls: 67 (curl: 15, jq: 20)
+oidc-client-secret       full: 0  prefix8: 0
+pocket-id-api-key        full: 0  prefix8: 0
+pocket-id-encryption-key full: 0  prefix8: 0
+postgres-password        full: 0  prefix8: 0
+control, previous seed.sh/lib.sh (client deleted first): client secret hits: 4
+```
+
+### Smoke log tail, run B
+
+```text
+### Assertions after the second seed.sh run
+PASS  second seed.sh run kept the same users, groups, clients and secrets
+PASS  second seed.sh run reported no changes
+      {"users":2,"groups":1,"clients":1,"secrets":1}
+
+### State-loss guard
+      | ERROR: missing or empty secret: dev/testenv/.state/postgres-password (needed by volume brinketask-test-db-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/postgres-password
+PASS  up.sh names the missing .state/postgres-password
+PASS  up.sh without .state/postgres-password changed nothing
+      | ERROR: missing or empty secret: dev/testenv/.state/pocket-id-encryption-key (needed by volume brinketask-test-pocket-id-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/pocket-id-encryption-key
+PASS  up.sh names the missing .state/pocket-id-encryption-key
+PASS  up.sh without .state/pocket-id-encryption-key changed nothing
+      | ERROR: missing or empty secret: dev/testenv/.state/pocket-id-api-key (needed by volume brinketask-test-pocket-id-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/pocket-id-api-key
+PASS  up.sh names the missing .state/pocket-id-api-key
+PASS  up.sh without .state/pocket-id-api-key changed nothing
+      | ERROR: missing or empty secret: dev/testenv/.state/oidc-client-secret (needed by volume brinketask-test-pocket-id-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/oidc-client-secret
+PASS  up.sh names the missing .state/oidc-client-secret
+PASS  up.sh without .state/oidc-client-secret changed nothing
+PASS  up.sh fails with an empty .state/pocket-id-encryption-key
+      | ==> reusing the loaded localhost/brinketask:dev image
+      | ==> starting PostgreSQL
+      | ==> starting Pocket ID and BrinkeTask
+      | ==> test environment is up
+      |   BrinkeTask: http://localhost:8080
+      |   Pocket ID:  http://localhost:1411
+      | Next: dev/testenv/seed.sh creates the test users and the OIDC client.
+PASS  up.sh succeeds once the secrets are restored
+PASS  the restored up.sh run kept .state/ and the containers
+PASS  BrinkeTask /healthz answers 200 after the restored up.sh run
+
+SMOKE TEST PASSED
+```
+
+### Smoke log tail, run C (immediately after run B)
+
+```text
+### Assertions after the second seed.sh run
+PASS  second seed.sh run kept the same users, groups, clients and secrets
+PASS  second seed.sh run reported no changes
+      {"users":2,"groups":1,"clients":1,"secrets":1}
+
+### State-loss guard
+      | ERROR: missing or empty secret: dev/testenv/.state/postgres-password (needed by volume brinketask-test-db-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/postgres-password
+PASS  up.sh names the missing .state/postgres-password
+PASS  up.sh without .state/postgres-password changed nothing
+      | ERROR: missing or empty secret: dev/testenv/.state/pocket-id-encryption-key (needed by volume brinketask-test-pocket-id-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/pocket-id-encryption-key
+PASS  up.sh names the missing .state/pocket-id-encryption-key
+PASS  up.sh without .state/pocket-id-encryption-key changed nothing
+      | ERROR: missing or empty secret: dev/testenv/.state/pocket-id-api-key (needed by volume brinketask-test-pocket-id-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/pocket-id-api-key
+PASS  up.sh names the missing .state/pocket-id-api-key
+PASS  up.sh without .state/pocket-id-api-key changed nothing
+      | ERROR: missing or empty secret: dev/testenv/.state/oidc-client-secret (needed by volume brinketask-test-pocket-id-data)
+      | ERROR: restore the missing file(s) from a backup, or run reset.sh --yes to start over (deletes all test data)
+PASS  up.sh fails without .state/oidc-client-secret
+PASS  up.sh names the missing .state/oidc-client-secret
+PASS  up.sh without .state/oidc-client-secret changed nothing
+PASS  up.sh fails with an empty .state/pocket-id-encryption-key
+      | ==> reusing the loaded localhost/brinketask:dev image
+      | ==> starting PostgreSQL
+      | ==> starting Pocket ID and BrinkeTask
+      | ==> test environment is up
+      |   BrinkeTask: http://localhost:8080
+      |   Pocket ID:  http://localhost:1411
+      | Next: dev/testenv/seed.sh creates the test users and the OIDC client.
+PASS  up.sh succeeds once the secrets are restored
+PASS  the restored up.sh run kept .state/ and the containers
+PASS  BrinkeTask /healthz answers 200 after the restored up.sh run
 
 SMOKE TEST PASSED
 ```
