@@ -252,3 +252,48 @@ $ cd spikes/recurrence && nix shell nixpkgs#nodejs_24 -c bash -c 'pnpm test'
       Tests  205 passed (205)
    (test/rrule.test.ts: 87 passed; test/recurrence.test.ts: 118 passed)
 ```
+
+---
+
+## Fix round 4 (2026-12-11)
+
+Addressed both items from the round-4 review arbitration (`reviews/PR2-r4-claude-opus-5.5.md` and `reviews/PR2-r4-gpt-6.2-astra.md`).
+
+### Changes & Test Traceability
+
+| Item | Change (files) | Test / verification |
+| --- | --- | --- |
+| **1. (GPT IMPORTANT = Claude M2) Enforce strict create/update interval cap in `assertHasOccurrence` for `ParsedRRule` inputs too** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — `assertHasOccurrence` now enforces `1 <= parsed.interval <= MAX_RRULE_INTERVAL_BY_FREQ[parsed.freq]` (throwing `RRuleParseError`) for pre-parsed `ParsedRRule` inputs as well as strings, closing the bypass where a `{ mode: 'stored' }` rule could pass create/update validation. Stored-mode completion (`nextOccurrence`) remains unchanged and still ends those series cleanly. | `test/rrule.test.ts`: `assertHasOccurrence enforces strict create/update interval cap for both string and ParsedRRule inputs` (asserts both `'FREQ=YEARLY;INTERVAL=300;COUNT=5'` and `parseRRule('FREQ=YEARLY;INTERVAL=300;COUNT=5', { mode: 'stored' })` plus `INTERVAL=400` throw `RRuleParseError` from `2026-02-01`, while `INTERVAL=200` passes); `test/recurrence.test.ts`: updated stored-rule exhaustion test to assert both string and `{ mode: 'stored' }` parsed inputs fail `assertHasOccurrence` while all stored-mode completion tests continue to pass. |
+| **2. (GPT MINOR = Claude M1) Bound `horizonYears` to `1..1000` in `validateHorizonYears`** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/src/index.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — exported `MAX_HORIZON_YEARS = 1000` and bounded `validateHorizonYears` to `1..1000`, throwing `RecurrenceValidationError` for values above `1000` before any Temporal arithmetic (`anchor.add({ years })` / `completionDate.add({ years })`) can raise a raw `RangeError`. | `test/rrule.test.ts`: `rejects invalid horizonYears (outside 1..1000, non-integers) in iterateCivilDates and assertHasOccurrence and accepts 1..1000` (tests `1001` and `300000` throw `RecurrenceValidationError` and `1000` succeeds in both `iterateCivilDates` and `assertHasOccurrence`); `test/recurrence.test.ts`: `validates horizonYears in 1..1000 before consuming a position in both modes and accepts 1000` (tests `1001` and `300000` throw `RecurrenceValidationError` and `1000` succeeds in both `due` and `completion` modes). |
+
+### Fix Round 4 Verification Commands & Results
+
+```text
+# Node v26.12.1 (native Temporal)
+$ cd spikes/recurrence && pnpm typecheck
+$ tsc --noEmit
+(exit 0, 0 errors)
+
+$ cd spikes/recurrence && pnpm test
+ Test Files  2 passed (2)
+      Tests  206 passed (206)
+   (test/rrule.test.ts: 88 passed; test/recurrence.test.ts: 118 passed)
+
+$ cd spikes/recurrence && TZ=UTC pnpm eval
+=== Environment: Node v26.12.1, TZ=UTC, Temporal=native ===
+=== Native Temporal vs temporal-polyfill parity check ===
+native   fire_at = 2026-03-28T08:00:00Z
+polyfill fire_at = 2026-03-28T08:00:00Z
+identical        = true
+(all 5 scored cases PASS for hand-written engine; rrule-temporal FAIL on Day 31 & both DST spring-forward cases; rrule NOT COMPARABLE on DST and FAIL on Day 31 & UNTIL)
+
+$ cd spikes/recurrence && TZ=Europe/Madrid pnpm eval
+=== Environment: Node v26.12.1, TZ=Europe/Madrid, Temporal=native ===
+(identical PASS/FAIL/NOT COMPARABLE verdicts; identical=true)
+
+# Node v24.22.3 (stock Node 24 via nix shell nixpkgs#nodejs_24, guarded polyfill)
+$ cd spikes/recurrence && nix shell nixpkgs#nodejs_24 -c bash -c 'pnpm test'
+ Test Files  2 passed (2)
+      Tests  206 passed (206)
+   (test/rrule.test.ts: 88 passed; test/recurrence.test.ts: 118 passed)
+```
