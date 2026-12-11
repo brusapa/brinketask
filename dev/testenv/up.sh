@@ -64,8 +64,30 @@ check_volume_secrets() {
   fi
 }
 
+# Pocket ID migrates its data volume forward on start and cannot run on data written by a newer
+# version, so the volume is tied to the version that created it: .state/pocket-id-version records
+# it, and up.sh refuses, before changing anything, to start another version on that volume. (A
+# volume without the record predates it; it was created by Pocket ID v3.0.0.)
+readonly POCKET_ID_VERSION_FILE="$STATE_DIR/pocket-id-version"
+
+check_pocket_id_version() {
+  podman_exists volume "$POCKET_ID_VOLUME" || return 0
+  local recorded=""
+  [[ -s $POCKET_ID_VERSION_FILE ]] && recorded=$(<"$POCKET_ID_VERSION_FILE")
+  [[ $recorded == "$POCKET_ID_VERSION" ]] && return 0
+  printf 'ERROR: Pocket ID version changed: volume %s holds data of Pocket ID %s, lib.sh pins %s\n' \
+    "$POCKET_ID_VOLUME" "${recorded:-"(unknown, not recorded)"}" "$POCKET_ID_VERSION" >&2
+  die "run dev/testenv/reset.sh --yes to start over with $POCKET_ID_VERSION (deletes all test data; up.sh and seed.sh recreate it)"
+}
+
+record_pocket_id_version() {
+  [[ -s $POCKET_ID_VERSION_FILE && $(<"$POCKET_ID_VERSION_FILE") == "$POCKET_ID_VERSION" ]] && return
+  (umask 077 && printf '%s\n' "$POCKET_ID_VERSION" >"$POCKET_ID_VERSION_FILE")
+}
+
 ensure_state() {
   check_volume_secrets
+  check_pocket_id_version
   umask 077
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
@@ -238,12 +260,16 @@ ensure_image "$POCKET_ID_IMAGE"
 ensure_pod
 ensure_volume "$DB_VOLUME"
 ensure_volume "$POCKET_ID_VOLUME"
+record_pocket_id_version
 
 ensure_container "$DB_CONTAINER" "$POSTGRES_IMAGE" "$STATE_DIR/db.env" \
   --volume "$DB_VOLUME:/var/lib/postgresql"
 
+# The v2 image starts as root and chowns /app/data before dropping to uid 1000 with su-exec, which
+# needs capabilities. Started directly as 1000:1000 it skips that step; Podman gives it the volume
+# (`U`: chowned to the container user, from outside the container).
 ensure_container "$POCKET_ID_CONTAINER" "$POCKET_ID_IMAGE" "$STATE_DIR/pocket-id.env" \
-  --volume "$POCKET_ID_VOLUME:/app/data" \
+  --volume "$POCKET_ID_VOLUME:/app/data:U" --user 1000:1000 \
   --cap-drop ALL --security-opt no-new-privileges
 
 # Same hardening as compose.yaml: read-only root, no capabilities, no privilege escalation.

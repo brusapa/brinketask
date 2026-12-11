@@ -62,9 +62,9 @@ psql_value() {
 }
 
 pocket_id_api_init
-bob_id=$(api GET '/api/admin/users?search=bob&pagination[limit]=100' |
+bob_id=$(api GET '/api/users?search=bob&pagination[limit]=100' |
   jq -r '.data[] | select(.username == "bob") | .id')
-alice_id=$(api GET '/api/admin/users?search=alice&pagination[limit]=100' |
+alice_id=$(api GET '/api/users?search=alice&pagination[limit]=100' |
   jq -r '.data[] | select(.username == "alice") | .id')
 [[ -n $bob_id && -n $alice_id ]] || die "could not find alice and bob in Pocket ID"
 

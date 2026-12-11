@@ -29,33 +29,37 @@ async function pocketId<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** A one-time login URL for a Pocket ID user (valid for 15 minutes, single use). */
+/**
+ * A one-time login URL for a Pocket ID user (valid for 16 minutes, single use). Pocket ID v2 gives
+ * a 6-character code for a TTL of up to 15 minutes, but its login code page expects the
+ * 12-character format when email login codes are disabled and then never submits a short one.
+ */
 async function oneTimeLoginUrl(username: string): Promise<string> {
   const users = await pocketId<{ data: { id: string; username: string }[] }>(
-    `/api/admin/users?search=${encodeURIComponent(username)}&pagination[limit]=100`,
+    `/api/users?search=${encodeURIComponent(username)}&pagination[limit]=100`,
   );
   const user = users.data.find((candidate) => candidate.username === username);
   if (!user) throw new Error(`Pocket ID user ${username} not found; run dev/testenv/seed.sh`);
   const { token } = await pocketId<{ token: string }>(
-    `/api/admin/users/${user.id}/one-time-access-token`,
-    { method: 'POST', body: JSON.stringify({ ttl: '15m' }) },
+    `/api/users/${user.id}/one-time-access-token`,
+    { method: 'POST', body: JSON.stringify({ ttl: '16m' }) },
   );
   return `${POCKET_ID_URL}/lc/${token}`;
 }
 
 /**
- * Signs `username` in to Pocket ID in this browser context. Pocket ID v3 sends /lc/<code> to its
- * "Enter code" page with the code filled in; its Sign in button redeems it.
+ * Signs `username` in to Pocket ID in this browser context. Pocket ID v2 sends /lc/<code> to its
+ * login code page (/login/alternative/code?code=...), which redeems the code by itself
+ * (POST /api/one-time-access-token/<code>).
  */
 async function signInToPocketId(page: Page, username: string): Promise<void> {
-  await page.goto(await oneTimeLoginUrl(username));
-  await page.waitForURL((url) => url.pathname === '/login/alternative/code');
+  const url = await oneTimeLoginUrl(username);
   const redeemed = page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname === '/api/one-time-access-token' &&
+      new URL(response.url()).pathname.startsWith('/api/one-time-access-token/') &&
       response.request().method() === 'POST',
   );
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.goto(url);
   expect((await redeemed).status()).toBe(200);
 }
 
@@ -69,8 +73,9 @@ async function loginToApp(page: Page): Promise<Response> {
   );
   await page.goto('/');
   await page.getByRole('link', { name: 'Sign in' }).click();
-  // Pocket ID asks for consent ("Allow access") the first time a user authorizes the client.
-  const consent = page.getByRole('button', { name: /^Continue to BrinkeTask/ });
+  // Pocket ID v2 shows a "Sign in to <client>" page with the requested scopes (consent) the first
+  // time a user authorizes the client; its Sign in button grants them.
+  const consent = page.getByRole('button', { name: 'Sign in', exact: true });
   const first = await Promise.race([
     callback.then(() => 'callback' as const),
     consent.waitFor({ state: 'visible' }).then(() => 'consent' as const),
