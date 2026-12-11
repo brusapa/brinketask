@@ -383,6 +383,26 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     });
     expect(mismatch.status).toBe(409);
     expect(await mismatch.json()).toEqual({ error: 'id_conflict' });
+
+    // A retry matches the original create payload: returns the current task even after edits,
+    // and returns 409 id_conflict once the task is deleted.
+    const editedRes = await apiRequest(alice, 'PATCH', `/tasks/${clientId}`, {
+      version: firstBody.version,
+      title: 'Edited title',
+    });
+    expect(editedRes.status).toBe(200);
+    const editedBody = (await editedRes.json()) as TaskDto;
+
+    const retryAfterEdit = await apiRequest(alice, 'POST', '/tasks', payload);
+    expect(retryAfterEdit.status).toBe(200);
+    expect(await retryAfterEdit.json()).toEqual(editedBody);
+
+    const delRes = await apiRequest(alice, 'DELETE', `/tasks/${clientId}`);
+    expect(delRes.status).toBe(200);
+
+    const retryAfterDelete = await apiRequest(alice, 'POST', '/tasks', payload);
+    expect(retryAfterDelete.status).toBe(409);
+    expect(await retryAfterDelete.json()).toEqual({ error: 'id_conflict' });
   });
 
   it('POST /tasks retry returns 200 with identical body for reverse-sorted checklist items and multiple reminders created together', async () => {
