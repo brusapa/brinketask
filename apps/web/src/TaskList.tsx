@@ -171,7 +171,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                     disabled={busy}
                     onChange={() => complete(row)}
                   />
-                  <button aria-current={selected === row.id ? true : undefined} onClick={() => select(row.id)}>
+                  <button id={'task-' + row.id} aria-current={selected === row.id ? true : undefined} onClick={() => select(row.id)}>
                     {row.title}
                     {row.dueDate && <small>{row.dueDate}</small>}
                   </button>
@@ -188,10 +188,12 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
       </main>
       {active && (
         <Detail
-          key={active.id + active.version}
           task={active}
           busy={busy}
-          close={() => select(undefined)}
+          close={() => {
+            select(undefined);
+            document.getElementById('task-' + active.id)?.focus();
+          }}
           remove={() => remove(active)}
           save={(body) =>
             void run(async () => {

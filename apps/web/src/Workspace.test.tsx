@@ -190,6 +190,23 @@ it('keeps the newly selected draft when an earlier delete finishes', async () =>
   expect(screen.getByLabelText('Title')).toHaveValue(other.title);
 });
 
+it('scopes Escape to details and returns focus to the most recently opened row', async () => {
+  await workspace([task, other]);
+  fireEvent.click(screen.getByText(task.title));
+  const panel = screen.getByLabelText('Task details');
+  const secondRow = screen.getByRole('button', { name: other.title });
+  secondRow.focus();
+  fireEvent.keyDown(secondRow, { key: 'Escape' });
+  expect(panel).toBeInTheDocument();
+  fireEvent.click(secondRow);
+  expect(screen.getByLabelText('Task details')).toBe(panel);
+  const title = screen.getByLabelText('Title');
+  title.focus();
+  fireEvent.keyDown(title, { key: 'Escape' });
+  expect(panel).not.toBeInTheDocument();
+  expect(secondRow).toHaveFocus();
+});
+
 it('keeps details open while a recurring task advances', async () => {
   const recurring = { ...task, rrule: 'FREQ=DAILY' };
   await workspace([recurring]);
@@ -218,9 +235,12 @@ it('refreshes a conflicted edit and displays the authoritative version', async (
   const reads = await workspace();
   mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
   fireEvent.click(screen.getByRole('button', { name: task.title }));
+  const panel = screen.getByLabelText('Task details');
+  screen.getByLabelText('Title').focus();
   fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'My draft' } });
   fireEvent.click(screen.getByText('Save changes'));
-  await screen.findByDisplayValue('Updated draft');
+  expect(await screen.findByDisplayValue('Updated draft')).toHaveFocus();
+  expect(screen.getByLabelText('Task details')).toBe(panel);
   expect(screen.getByRole('status')).toHaveTextContent('This task changed');
   expect(reads.slice(3)).toEqual([taskPath]);
   expect(mutations.mock.calls).toEqual([

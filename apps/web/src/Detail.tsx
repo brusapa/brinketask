@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import type { TaskDto, TaskPriority, UpdateTaskInput } from '@brinketask/core';
@@ -18,22 +18,14 @@ export function Detail({
 }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    const trigger = document.activeElement;
+  const replacedField = useRef<string | null>(null);
+  useLayoutEffect(() => {
     heading.current?.focus();
-    return () => {
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
-    };
-  }, []);
-  useEffect(() => {
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [close]);
+  }, [task.id]);
   return (
-    <aside className="detail" aria-label={t('detail.heading')}>
+    <aside className="detail" aria-label={t('detail.heading')} onKeyDown={(e) => {
+      if (e.key === 'Escape') close();
+    }}>
       <header>
         <h2 ref={heading} tabIndex={-1}>
           {t('detail.heading')}
@@ -43,6 +35,18 @@ export function Detail({
         </button>
       </header>
       <form
+        key={task.id + ':' + task.version}
+        id="edit-task"
+        ref={(form) => {
+          if (!form) return;
+          const previous = replacedField.current && form.elements.namedItem(replacedField.current);
+          if (previous instanceof HTMLElement) previous.focus();
+          replacedField.current = null;
+          return () => {
+            const focused = document.activeElement;
+            if (focused && form.contains(focused)) replacedField.current = focused.getAttribute('name');
+          };
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
@@ -89,10 +93,10 @@ export function Detail({
           {t('detail.date')}
           <input type="date" name="dueDate" defaultValue={task.dueDate ?? ''} />
         </label>
-        <button className="primary" disabled={busy}>
+      </form>
+        <button className="primary" form="edit-task" aria-disabled={busy}>
           {t('detail.save')}
         </button>
-      </form>
       {task.subtasks.length > 0 && (
         <section>
           <h2>{t('detail.subtasks')}</h2>
