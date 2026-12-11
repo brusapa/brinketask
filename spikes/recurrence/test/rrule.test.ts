@@ -9,6 +9,7 @@ import {
   RecurrenceValidationError,
   RRuleParseError,
   type EditorRRulePreset,
+  type ParsedRRule,
 } from '../src/rrule.ts';
 
 const pd = (s: string) => Temporal.PlainDate.from(s);
@@ -126,6 +127,29 @@ describe('parseRRule & formatRRule', () => {
       expect(() => parseRRule('FREQ=DAILY;UNTIL=20261231')).toThrow(ReferenceError);
     } finally {
       (Temporal.PlainDate as { from: typeof Temporal.PlainDate.from }).from = originalFrom;
+    }
+  });
+
+  it('mode: "stored" accepts INTERVAL in 1..999 for every FREQ while still rejecting >999 and malformed syntax', () => {
+    expect(parseRRule('FREQ=YEARLY;INTERVAL=300;COUNT=5', { mode: 'stored' }).interval).toBe(300);
+    expect(
+      parseRRule('FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2', { mode: 'stored' })
+        .interval,
+    ).toBe(400);
+    expect(parseRRule('FREQ=YEARLY;INTERVAL=999', { mode: 'stored' }).interval).toBe(999);
+    expect(parseRRule('FREQ=MONTHLY;INTERVAL=999', { mode: 'stored' }).interval).toBe(999);
+    expect(parseRRule('FREQ=WEEKLY;INTERVAL=999', { mode: 'stored' }).interval).toBe(999);
+    expect(parseRRule('FREQ=DAILY;INTERVAL=999', { mode: 'stored' }).interval).toBe(999);
+
+    // Still rejects INTERVAL outside 1..999 and malformed rules
+    for (const invalid of [
+      'FREQ=YEARLY;INTERVAL=1000',
+      'FREQ=YEARLY;INTERVAL=0',
+      'FREQ=YEARLY;INTERVAL=-5',
+      'FREQ=YEARLY;INTERVAL=abc',
+      'NOT_AN_RRULE',
+    ]) {
+      expect(() => parseRRule(invalid, { mode: 'stored' })).toThrow(RRuleParseError);
     }
   });
 });
@@ -290,13 +314,45 @@ describe('iterateCivilDates horizon cap, exhaustion & assertHasOccurrence', () =
     ).not.toThrow();
   });
 
+  it('rejects invalid horizonYears (0, negatives, non-integers) in iterateCivilDates and assertHasOccurrence', () => {
+    const rule = parseRRule('FREQ=DAILY');
+    const invalidHorizons = [
+      -1,
+      -100,
+      0,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ];
+    for (const horizonYears of invalidHorizons) {
+      expect(() => iterateCivilDates(rule, pd('2026-01-01'), { horizonYears })).toThrow(
+        RecurrenceValidationError,
+      );
+      expect(() => assertHasOccurrence(rule, pd('2026-01-01'), { horizonYears })).toThrow(
+        RecurrenceValidationError,
+      );
+      expect(() => assertHasOccurrence('FREQ=DAILY', pd('2026-01-01'), { horizonYears })).toThrow(
+        RecurrenceValidationError,
+      );
+    }
+
+    // Positive safe integer (minimum = 1) succeeds
+    expect(() => assertHasOccurrence(rule, pd('2026-01-01'), { horizonYears: 1 })).not.toThrow();
+    expect(
+      iterateCivilDates(rule, pd('2026-01-01'), { horizonYears: 1 }).next().value?.toString(),
+    ).toBe('2026-01-01');
+  });
+
   it('defensively omits nonexistent negative days if passed programmatically (never clamps to day 1)', () => {
-    const syntheticRule = {
-      skip: 'OMIT' as const,
-      freq: 'MONTHLY' as const,
+    const syntheticRule: ParsedRRule = {
+      skip: 'OMIT',
+      freq: 'MONTHLY',
       interval: 1,
       byMonthDay: [-31],
-      wkst: 'MO' as const,
+      wkst: 'MO',
+      presentParts: ['FREQ', 'BYMONTHDAY'],
     };
     const gen = iterateCivilDates(syntheticRule, pd('2026-01-01'), { after: pd('2026-01-01') });
     // Feb 2026 has 28 days (no -31st day), so next valid match is Mar 1, 2026 (not Feb 1)

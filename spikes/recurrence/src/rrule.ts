@@ -5,7 +5,8 @@
  *
  * Implements BrinkeTask SPEC-MVP §5.4 and P0-S1 review decisions:
  * - Frequencies: DAILY, WEEKLY, MONTHLY, YEARLY with INTERVAL capped within the
- *   200-year horizon (DAILY/WEEKLY/MONTHLY in 1..999, YEARLY in 1..200).
+ *   200-year horizon on create/update (DAILY/WEEKLY/MONTHLY in 1..999, YEARLY in 1..200)
+ *   and lenient stored-rule parsing (1..999 for all FREQ) reserved for complete/skip.
  * - Calendar scaling (RFC 7529): optional RSCALE=GREGORIAN with SKIP=OMIT|BACKWARD
  *   (default OMIT). Day 29-31 clamping to the last day of the month happens ONLY
  *   when SKIP=BACKWARD; without it, standard RFC 5545 omit semantics apply.
@@ -61,6 +62,18 @@ export interface ByDayRule {
   readonly weekday: WeekdayCode;
 }
 
+export type ParseRRuleMode = 'strict' | 'stored';
+
+export interface ParseRRuleOptions {
+  /**
+   * - `'strict'` (default): create/update validation; enforces per-FREQ interval caps
+   *   within the 200-year horizon (`YEARLY <= 200`, others `<= 999`).
+   * - `'stored'`: lenient parse path used ONLY by completion/skip (`nextOccurrence`)
+   *   for already-stored rules; accepts any `INTERVAL` in `1..999` for every `FREQ`.
+   */
+  readonly mode?: ParseRRuleMode;
+}
+
 export interface ParsedRRule {
   readonly rscale?: RRuleRScale;
   readonly skip: RRuleSkip;
@@ -77,7 +90,7 @@ export interface ParsedRRule {
    * Used by `validateRepeatFromRule` to enforce the `repeat_from=completion` allowlist
    * even when a disallowed part matches its default (e.g. `WKST=MO`, `RSCALE=GREGORIAN;SKIP=OMIT`).
    */
-  readonly presentParts?: readonly RRulePartKey[];
+  readonly presentParts: readonly RRulePartKey[];
 }
 
 export class RecurrenceValidationError extends Error {
@@ -277,10 +290,28 @@ function parseUntilCivilDate(raw: string): Temporal.PlainDate {
 }
 
 /**
- * Parses and strictly validates an RFC 5545 / RFC 7529 RRULE string
- * (with or without leading `RRULE:`).
+ * Validates `horizonYears` as a positive safe integer (>= 1).
+ * Rejects 0, negatives, non-integers, NaN, Infinity, and unsafe integers.
  */
-export function parseRRule(input: string): ParsedRRule {
+export function validateHorizonYears(horizonYears: number): number {
+  if (!Number.isSafeInteger(horizonYears) || horizonYears < 1) {
+    throw new RecurrenceValidationError(
+      `horizonYears must be a positive safe integer, got ${horizonYears}`,
+    );
+  }
+  return horizonYears;
+}
+
+/**
+ * Parses and validates an RFC 5545 / RFC 7529 RRULE string
+ * (with or without leading `RRULE:`).
+ *
+ * Defaults to `mode: 'strict'` (create/update validation, capping `YEARLY` intervals
+ * at 200). Pass `{ mode: 'stored' }` ONLY from completion/skip (`nextOccurrence`) so
+ * stored rules with intervals up to 999 end cleanly rather than throwing on strict limits.
+ */
+export function parseRRule(input: string, options: ParseRRuleOptions = {}): ParsedRRule {
+  const mode = options.mode ?? 'strict';
   const trimmed = input.trim();
   if (trimmed.length === 0) {
     throw new RRuleParseError('RRULE string cannot be empty');
@@ -363,7 +394,7 @@ export function parseRRule(input: string): ParsedRRule {
   const freq = freqRaw as RRuleFreq;
 
   const intervalRaw = parts.get('INTERVAL');
-  const maxInterval = MAX_RRULE_INTERVAL_BY_FREQ[freq];
+  const maxInterval = mode === 'stored' ? MAX_RRULE_INTERVAL : MAX_RRULE_INTERVAL_BY_FREQ[freq];
   const interval =
     intervalRaw !== undefined
       ? parseBoundedPositiveInt(intervalRaw, 'INTERVAL', maxInterval)
@@ -512,6 +543,21 @@ export type EditorRRulePreset =
       readonly byDay: ByDayRule;
     } & EditorRRuleBounds);
 
+function derivePresentParts(rule: Omit<ParsedRRule, 'presentParts'>): RRulePartKey[] {
+  const keys: RRulePartKey[] = [];
+  if (rule.rscale !== undefined) keys.push('RSCALE');
+  if (rule.skip !== 'OMIT') keys.push('SKIP');
+  keys.push('FREQ');
+  if (rule.interval !== 1) keys.push('INTERVAL');
+  if (rule.byMonth && rule.byMonth.length > 0) keys.push('BYMONTH');
+  if (rule.byMonthDay && rule.byMonthDay.length > 0) keys.push('BYMONTHDAY');
+  if (rule.byDay && rule.byDay.length > 0) keys.push('BYDAY');
+  if (rule.wkst !== 'MO') keys.push('WKST');
+  if (rule.count !== undefined) keys.push('COUNT');
+  if (rule.until !== undefined) keys.push('UNTIL');
+  return keys;
+}
+
 /**
  * Builds the canonical, interoperable RFC 5545 / RFC 7529 stored RRULE string
  * for BrinkeTask editor presets (`repeat_from=due`).
@@ -544,7 +590,7 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
     throw new RRuleParseError(`UNTIL year must be <= ${MAX_RRULE_UNTIL_YEAR}, got ${until.toString()}`);
   }
 
-  let candidate: ParsedRRule;
+  let candidate: Omit<ParsedRRule, 'presentParts'>;
 
   switch (preset.preset) {
     case 'daily':
@@ -689,7 +735,11 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
   }
 
   // Round-trip through parseRRule to guarantee every invariant holds.
-  return formatRRule(parseRRule(formatRRule(candidate)));
+  const candidateWithParts: ParsedRRule = {
+    ...candidate,
+    presentParts: derivePresentParts(candidate),
+  };
+  return formatRRule(parseRRule(formatRRule(candidateWithParts)));
 }
 
 function monthDaysByWeekday(
@@ -793,15 +843,24 @@ export interface IterateCivilDatesOptions {
  * Callers may pass `options.until` (e.g. `rule.until`) so finite UNTIL-bounded series
  * terminate cleanly even when trailing periods have no matching dates.
  */
-export function* iterateCivilDates(
+export function iterateCivilDates(
   rule: ParsedRRule,
   anchor: Temporal.PlainDate,
   options: IterateCivilDatesOptions = {},
 ): Generator<Temporal.PlainDate, void, undefined> {
+  const horizonYears = validateHorizonYears(options.horizonYears ?? DEFAULT_HORIZON_YEARS);
+  return iterateCivilDatesImpl(rule, anchor, { ...options, horizonYears });
+}
+
+function* iterateCivilDatesImpl(
+  rule: ParsedRRule,
+  anchor: Temporal.PlainDate,
+  options: IterateCivilDatesOptions & { readonly horizonYears: number },
+): Generator<Temporal.PlainDate, void, undefined> {
   const {
     after,
     until,
-    horizonYears = DEFAULT_HORIZON_YEARS,
+    horizonYears,
     maxPeriods = 100_000,
   } = options;
   const interval = rule.interval;
@@ -1019,10 +1078,11 @@ export function assertHasOccurrence(
   anchor: Temporal.PlainDate,
   options: AssertHasOccurrenceOptions = {},
 ): void {
+  const horizonYears = validateHorizonYears(options.horizonYears ?? DEFAULT_HORIZON_YEARS);
   const parsed = typeof rule === 'string' ? parseRRule(rule) : rule;
   const gen = iterateCivilDates(parsed, anchor, {
     ...(parsed.until !== undefined ? { until: parsed.until } : {}),
-    ...(options.horizonYears !== undefined ? { horizonYears: options.horizonYears } : {}),
+    horizonYears,
     ...(options.maxPeriods !== undefined ? { maxPeriods: options.maxPeriods } : {}),
   });
   const first = gen.next();

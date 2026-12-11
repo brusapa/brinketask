@@ -7,6 +7,7 @@ import {
   buildEditorRRule,
   computeReminderFireAt,
   nextOccurrence,
+  parseRRule,
   RecurrenceExhaustedError,
   RecurrenceValidationError,
   resolveEffectiveZone,
@@ -557,24 +558,29 @@ describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressio
   });
 
   it('UNTIL-bounded series ends cleanly when final period has no match (GPT-I1 regression)', () => {
-    // Feb 2026 has no 5th Monday; INTERVAL=200 jumps to 2226 (> UNTIL=20260228).
-    const res = nextOccurrence(
-      {
-        dateKind: 'allday',
-        dueDate: pd('2026-02-01'),
-        rrule: 'FREQ=YEARLY;INTERVAL=200;BYMONTH=2;BYDAY=5MO;UNTIL=20260228',
-        repeatFrom: 'due',
-        seriesStart: pd('2026-02-01'),
-        occurrenceCount: 0,
-      },
-      { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
-    );
-    expect(res).toEqual({
-      status: 'ended',
-      reason: 'until',
-      occurrenceCount: 1,
-      skippedOverdueCount: 0,
-    });
+    // Feb 2026 has no 5th Monday; INTERVAL=200 and stored INTERVAL=400 both jump past UNTIL=20260228.
+    for (const rrule of [
+      'FREQ=YEARLY;INTERVAL=200;BYMONTH=2;BYDAY=5MO;UNTIL=20260228',
+      'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;UNTIL=20260228',
+    ]) {
+      const res = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule,
+          repeatFrom: 'due',
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      );
+      expect(res).toEqual({
+        status: 'ended',
+        reason: 'until',
+        occurrenceCount: 1,
+        skippedOverdueCount: 0,
+      });
+    }
 
     // Also monthly SKIP=OMIT ending in a short month with no day 31
     const shortMonthEnd = nextOccurrence(
@@ -749,25 +755,119 @@ describe('repeat_from=due with overdue occurrences, COUNT/UNTIL & edge regressio
       skippedOverdueCount: 0,
     });
 
-    // Rules whose YEARLY INTERVAL exceeds the 200-year horizon are rejected up front at parse time
+    // Stored rules whose YEARLY INTERVAL exceeds the 200-year create/update cap (201..999)
+    // MUST end cleanly through nextOccurrence instead of throwing, while create/update
+    // validation (parseRRule default + assertHasOccurrence) still rejects them.
+    const stored400Due = nextOccurrence(
+      {
+        dateKind: 'allday',
+        dueDate: pd('2026-02-01'),
+        rrule: 'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2',
+        repeatFrom: 'due',
+        seriesStart: pd('2026-02-01'),
+        occurrenceCount: 0,
+      },
+      { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+    );
+    expect(stored400Due).toEqual({
+      status: 'ended',
+      reason: 'count',
+      occurrenceCount: 1,
+      skippedOverdueCount: 0,
+    });
+
+    for (const repeatFrom of ['due', 'completion'] as const) {
+      const stored300Count = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule: 'FREQ=YEARLY;INTERVAL=300;COUNT=5',
+          repeatFrom,
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      );
+      expect(stored300Count).toEqual({
+        status: 'ended',
+        reason: 'count',
+        occurrenceCount: 1,
+        skippedOverdueCount: 0,
+      });
+
+      const stored300Unbounded = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: pd('2026-02-01'),
+          rrule: 'FREQ=YEARLY;INTERVAL=300',
+          repeatFrom,
+          seriesStart: pd('2026-02-01'),
+          occurrenceCount: 0,
+        },
+        { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+      );
+      expect(stored300Unbounded).toEqual({
+        status: 'ended',
+        reason: 'exhausted',
+        occurrenceCount: 1,
+        skippedOverdueCount: 0,
+      });
+    }
+
+    // Create/update validation still rejects YEARLY INTERVAL > 200
     for (const rrule of [
       'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2',
       'FREQ=YEARLY;INTERVAL=300;COUNT=5',
     ]) {
-      for (const repeatFrom of ['due', 'completion'] as const) {
-        expect(() =>
-          nextOccurrence(
-            {
-              dateKind: 'allday',
-              dueDate: pd('2026-02-01'),
-              rrule,
-              repeatFrom,
-              seriesStart: pd('2026-02-01'),
-              occurrenceCount: 0,
-            },
-            { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
-          ),
-        ).toThrow(RRuleParseError);
+      expect(() => parseRRule(rrule)).toThrow(RRuleParseError);
+      expect(() => assertHasOccurrence(rrule, pd('2026-02-01'))).toThrow(RRuleParseError);
+    }
+
+    // Truly malformed rules or INTERVAL > 999 still throw RRuleParseError in nextOccurrence
+    for (const badRrule of ['NOT_AN_RRULE', 'FREQ=YEARLY;INTERVAL=abc', 'FREQ=YEARLY;INTERVAL=1000']) {
+      expect(() =>
+        nextOccurrence(
+          {
+            dateKind: 'allday',
+            dueDate: pd('2026-02-01'),
+            rrule: badRrule,
+            repeatFrom: 'due',
+            seriesStart: pd('2026-02-01'),
+            occurrenceCount: 0,
+          },
+          { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+        ),
+      ).toThrow(RRuleParseError);
+    }
+  });
+
+  it('validates horizonYears as a positive safe integer before consuming a position in both modes', () => {
+    const invalidHorizons = [
+      -1,
+      0,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ];
+    for (const repeatFrom of ['due', 'completion'] as const) {
+      for (const rrule of ['FREQ=DAILY', 'FREQ=DAILY;COUNT=1']) {
+        for (const horizonYears of invalidHorizons) {
+          expect(() =>
+            nextOccurrence(
+              {
+                dateKind: 'allday',
+                dueDate: pd('2026-02-01'),
+                rrule,
+                repeatFrom,
+                seriesStart: pd('2026-02-01'),
+                occurrenceCount: 0,
+              },
+              { completedAt: inst('2026-02-01T10:00:00Z'), userTimeZone: 'Europe/Madrid' },
+              { horizonYears },
+            ),
+          ).toThrow(RecurrenceValidationError);
+        }
       }
     }
   });
@@ -1110,13 +1210,16 @@ describe('repeat_from=completion', () => {
   });
 });
 
-describe('IANA time zone validation (canonicalization & rejects fixed offsets / Etc/GMT±N)', () => {
-  it('accepts regional IANA time zones and UTC and returns canonical timeZoneId (case-folding)', () => {
+describe('IANA time zone validation (case-normalization & rejects fixed offsets / Etc/GMT±N)', () => {
+  it('accepts regional IANA time zones and UTC, returns case-normalized timeZoneId, and preserves links', () => {
     expect(validateIanaTimeZone('UTC')).toBe('UTC');
     expect(validateIanaTimeZone('utc')).toBe('UTC');
     expect(validateIanaTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
     expect(validateIanaTimeZone('europe/madrid')).toBe('Europe/Madrid');
     expect(validateIanaTimeZone('AMERICA/NEW_YORK')).toBe('America/New_York');
+    // Temporal case-normalizes link names without resolving them to primary IDs (deferred to packages/core)
+    expect(validateIanaTimeZone('US/Eastern')).toBe('US/Eastern');
+    expect(validateIanaTimeZone('us/eastern')).toBe('US/Eastern');
     expect(resolveEffectiveZone(null, 'utc')).toBe('UTC');
     expect(resolveEffectiveZone(null, 'europe/madrid')).toBe('Europe/Madrid');
     expect(resolveEffectiveZone('america/new_york', 'utc')).toBe('America/New_York');

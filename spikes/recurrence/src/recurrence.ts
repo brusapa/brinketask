@@ -4,6 +4,7 @@ import {
   parseRRule,
   RecurrenceExhaustedError,
   RecurrenceValidationError,
+  validateHorizonYears,
   type ParsedRRule,
   type RRulePartKey,
 } from './rrule.ts';
@@ -138,8 +139,13 @@ const COMPLETION_MODE_ALLOWED_PARTS: ReadonlySet<RRulePartKey> = new Set<RRulePa
 /**
  * Validates that `timeZone` is a recognized regional IANA time zone (or `UTC`),
  * rejecting fixed-offset identifiers (`+01:00`, `-05:00`, `Z`, `Etc/GMT±N`) and
- * unknown names. Returns the canonical IANA `timeZoneId` (e.g. `"europe/madrid"` →
- * `"Europe/Madrid"`, `"utc"` → `"UTC"`).
+ * unknown names.
+ *
+ * Returns the case-normalized Temporal `timeZoneId` (e.g. `"europe/madrid"` →
+ * `"Europe/Madrid"`, `"utc"` → `"UTC"`). Does NOT resolve IANA links (`"US/Eastern"`
+ * stays `"US/Eastern"`); link → primary-id resolution and mapping UTC aliases
+ * (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`) to `UTC` is deferred to the
+ * `packages/core` port.
  */
 export function validateIanaTimeZone(timeZone: string): string {
   if (
@@ -191,11 +197,9 @@ export function validateRepeatFromRule(rule: ParsedRRule, repeatFrom: RepeatFrom
   }
 
   const disallowed = new Set<string>();
-  if (rule.presentParts !== undefined) {
-    for (const key of rule.presentParts) {
-      if (!COMPLETION_MODE_ALLOWED_PARTS.has(key)) {
-        disallowed.add(key);
-      }
+  for (const key of rule.presentParts) {
+    if (!COMPLETION_MODE_ALLOWED_PARTS.has(key)) {
+      disallowed.add(key);
     }
   }
   if (rule.rscale !== undefined) disallowed.add('RSCALE');
@@ -213,8 +217,9 @@ export function validateRepeatFromRule(rule: ParsedRRule, repeatFrom: RepeatFrom
 }
 
 /**
- * Resolves the effective canonical IANA time zone for a task (pinned zone if set,
- * else user's profile zone). Validates both zones as regional IANA identifiers (or `UTC`).
+ * Resolves the effective case-normalized IANA time zone for a task (pinned zone if set,
+ * else user's profile zone). Validates both zones as regional IANA identifiers (or `UTC`);
+ * does not resolve IANA links (deferred to the `packages/core` port).
  */
 export function resolveEffectiveZone(
   taskTimeZone: string | null | undefined,
@@ -283,8 +288,8 @@ export function nextOccurrence(
     );
   }
 
-  const horizonYears = options.horizonYears ?? DEFAULT_HORIZON_YEARS;
-  const rule = parseRRule(task.rrule);
+  const horizonYears = validateHorizonYears(options.horizonYears ?? DEFAULT_HORIZON_YEARS);
+  const rule = parseRRule(task.rrule, { mode: 'stored' });
   validateRepeatFromRule(rule, task.repeatFrom);
 
   const canonicalUserZone = validateIanaTimeZone(completion.userTimeZone);
