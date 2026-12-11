@@ -16,7 +16,7 @@
 
 2. **Unified regional IANA time zone validator & `DECISIONS.md` update:**
    - Updated `packages/core/src/time-zone.ts` so `normalizeRegionTimeZone` is the single shared validator across server config, `/api/v1/me` (`meSchema` via `regionTimeZoneSchema`), Zod schemas, and recurrence (`validateIanaTimeZone` / `resolveEffectiveZone`).
-   - Canonicalizes IANA backward links and CLDR legacy aliases to their IANA primary identifier (e.g. `US/Eastern` / `EST5EDT` → `America/New_York`, `CST6CDT` → `America/Chicago`, `MST7MDT` → `America/Denver`, `PST8PDT` → `America/Los_Angeles`, `Europe/Belfast` → `Europe/London`, `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`) before any membership check, maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, `Etc/GMT`, `GMT0`, `Greenwich`, `Etc/Greenwich`, `Etc/UCT`, `Etc/Universal`, `Etc/Zulu`) to `UTC`, case-normalizes regional zones, accepts every valid id `Temporal` resolves (falling back to the normalized `Intl.supportedValuesOf('timeZone')` set when `Temporal` is unavailable), and rejects fixed offsets (`+01:00`, `-0530`, `Z`), `Etc/GMT±N` / `GMT±N`, and `SystemV/*`.
+   - Canonicalizes all IANA backward links (135 regional links generated from official IANA tzdata `2026a` `https://data.iana.org/time-zones/releases/tzdata2026a.tar.gz` via `packages/core/scripts/gen-zone-links.mjs` into `packages/core/src/zone-links.generated.ts`, preserving `zone.tab` / ECMA-402 primaries) to their IANA primary identifier (e.g. `US/Eastern` / `EST5EDT` → `America/New_York`, `Canada/Eastern` → `America/Toronto`, `Japan` → `Asia/Tokyo`, `EST` → `America/Panama`, `GB` → `Europe/London`, `CET` → `Europe/Brussels`, `Europe/Belfast` → `Europe/London`, `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`) before validation, maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, `Etc/GMT`, `GMT0`, `Greenwich`, `Etc/Greenwich`, `Etc/UCT`, `Etc/Universal`, `Etc/Zulu`) to `UTC`, case-normalizes regional zones, accepts every valid id `Temporal` resolves (falling back to the normalized `Intl.supportedValuesOf('timeZone')` set when `Temporal` is unavailable), and rejects fixed offsets (`+01:00`, `-0530`, `Z`), `Etc/GMT±N` / `GMT±N`, and `SystemV/*`.
    - Updated `DECISIONS.md` ("Regional IANA time zones") in place, preserving Bruno's approval and marking link + UTC-alias resolution as implemented in P1-T1.
 
 3. **Pure domain modules in `packages/core/src/` (exported from `index.ts`):**
@@ -52,11 +52,11 @@
 
 ## Decisions Flagged for Review
 
-- **[Approved] `computeSnoozeTomorrow` semantics (`DECISIONS.md`):** Target civil date is the civil date of the action instant `now` in the task's `effectiveZone` (`task.timeZone` if pinned, else `userTimeZone`; `userTimeZone` for all-day tasks) plus 1 day. Target wall-clock time is `reminderFireAt`'s wall-clock time in that zone for timed tasks, or `defaultAllDayReminderTime` (default `06:00`) for all-day tasks, resolved with `disambiguation: 'compatible'` (always strictly after `now`). *(Pre-fix draft resolved at `task.dueTime`; refined in Fix rounds 1 and 2 and approved by Bruno 2026-12-11.)*
+- **[Approved] `computeSnoozeTomorrow` semantics (`DECISIONS.md`):** Target civil date is the civil date of the action instant `now` in the task's `effectiveZone` (`task.timeZone` if pinned, else `userTimeZone`; `userTimeZone` for all-day tasks) plus 1 day. Target wall-clock time is `reminderFireAt`'s wall-clock time in that zone for timed tasks, or `defaultAllDayReminderTime` (default `06:00`) for all-day tasks, resolved with `disambiguation: 'compatible'` — or `'later'` (falling back to the next civil day) if a cross-midnight fall-back overlap puts the `'compatible'` instant at or before `now` — so the result is always strictly after `now`. *(Pre-fix draft resolved at `task.dueTime`; refined in Fix rounds 1–3 and approved by Bruno 2026-12-11.)*
 - **[Review] `isOverdue` boundary at exact instant equality (`dueInstant === now`):** Returns `false` (`Temporal.Instant.compare(dueInstant, now) < 0`), matching SPEC §5.3 ("when its instant has passed"): at the exact scheduled instant a task is due now, and becomes overdue strictly after.
 - **[Review] Reminder upper bounds in Zod schemas:** `MAX_REMINDER_DAYS_BEFORE = 365` and `MAX_REMINDER_OFFSET_MINUTES = 525_600` (365 days) prevent unbounded arithmetic abuse while allowing reminders up to a full year before a task.
 - **[Review] `apps/server/rolldown.config.ts` chunked output (`dir: 'dist'`, `entryFileNames: 'main.js'`):** Allows `temporal-polyfill/global` to live in a separate lazy chunk (`dist/global.esm-*.js`) instead of being eagerly parsed on Node 26+. `nix/package.nix` already copies the entire `apps/server/dist/` directory and executes `dist/main.js`.
-- **[Resolved] IANA primary IDs independent of ICU / ECMA-402 canonicalization:** `normalizeRegionTimeZone` canonicalizes CLDR legacy IDs and IANA backward links to their IANA primary IDs (`Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`, `US/Eastern` / `EST5EDT` → `America/New_York`, `CST6CDT` → `America/Chicago`, `MST7MDT` → `America/Denver`, `PST8PDT` → `America/Los_Angeles`) before any membership check, accepts every valid non-`SystemV`/non-fixed-offset ID that `Temporal` resolves, and falls back to the normalized `Intl.supportedValuesOf('timeZone')` set when `Temporal` is unavailable. *(Pre-fix draft returned raw CLDR IDs such as `Europe/Kiev` and `Asia/Calcutta` from `Intl.DateTimeFormat`; superseded in Fix rounds 1 and 2.)*
+- **[Resolved] IANA primary IDs independent of ICU / ECMA-402 canonicalization:** `normalizeRegionTimeZone` canonicalizes all IANA backward links via the generated tzdata `2026a` table (`zone-links.generated.ts`, 135 links) before validation (`Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`, `US/Eastern` / `EST5EDT` → `America/New_York`, `Canada/Eastern` → `America/Toronto`, `Japan` → `Asia/Tokyo`, `EST` → `America/Panama`, `GB` → `Europe/London`, `CET` → `Europe/Brussels`, etc.), accepts every valid non-`SystemV`/non-fixed-offset ID that `Temporal` resolves, and falls back to the normalized `Intl.supportedValuesOf('timeZone')` set when `Temporal` is unavailable. *(Pre-fix draft returned raw CLDR IDs such as `Europe/Kiev` and `Asia/Calcutta` from `Intl.DateTimeFormat`; superseded in Fix rounds 1–3.)*
 
 ## Test Counts (Node 24 vs Node 26)
 
@@ -69,7 +69,7 @@ Counts are identical across Node 24 (polyfill) and Node 26 (native).
 
 ## Core Bundle Size Impact
 
-Re-measured identically on `origin/main` and `HEAD` (after Fix round 1) using `rolldown@1.4.0` (`format: 'esm'`, `minify: true`, `external: ['zod']`) and Node 24 `zlib.gzipSync`:
+Measured identically across `origin/main` and the branch commits using `rolldown@1.4.0` (`format: 'esm'`, `minify: true`, `external: ['zod']`) and Node 24 `zlib.gzipSync`:
 
 ```sh
 nix develop -c sh -c '
@@ -93,10 +93,13 @@ node --input-type=module -e "
 | Bundle | Minified | Gzipped | Notes |
 | --- | ---: | ---: | --- |
 | `origin/main` baseline (`packages/core/src/index.ts`, `zod` external) | `0.7 kB` (673 B) | `0.4 kB` (427 B) | Measured directly from `origin/main` with the command above |
-| Spike-equivalent (`rrule` + `recurrence` + `reminders` + `temporal` + `time-zone` + `errors`, 0 deps) | `24.4 kB` (24,986 B) | `7.3 kB` (7,456 B) | Includes CLDR→IANA table, Temporal check, memoization, O(1) overdue fast-skip |
-| Pure domain engine (`+ dates.ts`, 0 deps) | `26.1 kB` (26,677 B) | `7.6 kB` (7,777 B) | Includes `isOverdue`, `taskCivilDateInProfileZone`, snooze helpers |
-| Full `@brinketask/core` at HEAD (`packages/core/src/index.ts`, `zod` external) | `29.6 kB` (30,317 B) | `8.4 kB` (8,649 B) | Exact delta over `origin/main`: **`+29,644 B` min (`+28.9 kB`) / `+8,222 B` gz (`+8.0 kB`)** |
-| `apps/web` production bundle (`vite build`) | `430.65 kB` | `132.47 kB` | Down from `431.38 kB` / `132.78 kB` after splitting `/me` response schema (0 B overhead while recurrence is unused) |
+| Spike-equivalent at Fix round 1 (`07e5730`; `rrule` + `recurrence` + `reminders` + `temporal` + `time-zone` + `errors`, 0 deps) | `24.4 kB` (24,986 B) | `7.3 kB` (7,456 B) | Historical (Fix round 1): CLDR→IANA table, Temporal check, memoization, O(1) overdue fast-skip |
+| Pure domain engine at Fix round 1 (`07e5730`; `+ dates.ts`, 0 deps) | `26.1 kB` (26,677 B) | `7.6 kB` (7,777 B) | Historical (Fix round 1): includes `isOverdue`, `taskCivilDateInProfileZone`, snooze helpers |
+| Full `@brinketask/core` at Fix round 1 (`07e5730`, historical) | `29.6 kB` (30,317 B) | `8.4 kB` (8,649 B) | Historical delta over `origin/main`: `+29,644 B` min / `+8,222 B` gz |
+| Full `@brinketask/core` at Fix round 2 (`8032b70`, historical) | `30.5 kB` (31,224 B) | `8.8 kB` (8,989 B) | Historical delta over `origin/main`: `+30,551 B` min / `+8,562 B` gz |
+| Standalone generated link table (`zone-links.generated.ts`, tzdata `2026a`, 135 links) | `4.5 kB` (4,614 B) | `1.6 kB` (1,656 B) | Net impact over previous hand-written table (`6a4a361` → `7e1b6d3`): **`+3,124 B` min / `+1,101 B` gz** |
+| **Full `@brinketask/core` at Fix round 3 (`7e1b6d3`, current)** | **`33.8 kB` (34,563 B)** | **`9.9 kB` (10,141 B)** | Exact delta over `origin/main`: **`+33,890 B` min (`+33.1 kB`) / `+9,714 B` gz (`+9.5 kB`)** |
+| `apps/web` production bundle (`vite build`) | `430.65 kB` | `132.47 kB` | Unchanged from Fix round 1 (0 B overhead while recurrence is unused) |
 | `apps/server` lazy polyfill chunk (`dist/global.esm-*.js`) | `178.66 kB` (unminified ESM) | — | Loaded at runtime only when `globalThis.Temporal === undefined` |
 
 ## Zero `Date` Usage Check
@@ -221,5 +224,46 @@ Addressed every finding from `reviews/PR9-r2-gpt.md` and `reviews/PR9-r2-claude.
 | --- | --- | ---: | ---: |
 | `packages/core` on Node `v26.12.1` | Native `globalThis.Temporal` | 7 passed (7) | **371 passed (371)** |
 | `packages/core` on Node `v24.22.3` (`nix shell nixpkgs#nodejs_24`) | `temporal-polyfill@1.0.9` | 7 passed (7) | **371 passed (371)** |
+| `apps/server` (`pnpm -r test`, Node `v24.22.3`) | `temporal-polyfill@1.0.9` | 13 passed \| 2 skipped (15) | **147 passed \| 53 skipped (200)** |
+| `apps/web` (`pnpm -r test`, Node `v24.22.3`) | — | 2 passed (2) | **6 passed (6)** |
+
+## Fix round 3
+
+Addressed every finding from `reviews/PR9-r3-gpt.md` and `reviews/PR9-r3-claude.md`.
+
+### Items & Commits
+
+| # | Item | Commit(s) |
+| -: | --- | --- |
+| 1 | Tomorrow snooze across cross-midnight fall-back overlaps (`computeSnoozeTomorrow`, timed and all-day paths): resolve with `disambiguation: 'compatible'` first; if at or before `now`, resolve the same wall-clock date-time with `disambiguation: 'later'` (and fall back to the next civil day if still not after `now`) so `result > now` always holds; added `America/St_Johns` 2009-11-01 regression tests through `computeSnoozeFireAt` and updated `docs/domain/recurrence.md` | `6a4a361` |
+| 2 | Complete, versioned IANA link → primary mapping: added `packages/core/scripts/gen-zone-links.mjs` and generated `packages/core/src/zone-links.generated.ts` (135 regional links, frozen & sorted, chain-resolved, excluding `Etc/*` targets) from official IANA tzdata `2026a` (`https://data.iana.org/time-zones/releases/tzdata2026a.tar.gz`, matching the Node 24 runtime's ICU tzdata, with `PACKRATDATA=backzone PACKRATLIST=zone.tab` primary preservation); replaced the hand-written table in `packages/core/src/time-zone.ts`, canonicalized via the table before validation, fixed the stale cache comment, updated `docs/domain/recurrence.md`, and extended tests | `7e1b6d3` |
+| 3 | Report consistency: labelled historical round-1 (`07e5730`) and round-2 (`8032b70`) bundle rows with their commits, recorded current round-3 (`7e1b6d3`) measurements and generated-table bundle impact against the `673` / `427 B` `origin/main` baseline, and added this "Fix round 3" section | this commit |
+
+### Generated Table Bundle-Size Impact
+
+Measured with `rolldown@1.4.0` (`format: 'esm'`, `minify: true`, `external: ['zod']`) and Node 24 `zlib.gzipSync`:
+
+- `zone-links.generated.ts` standalone (135 links, tzdata `2026a`): **`4,614 B` min (`4.5 kB`) / `1,656 B` gz (`1.6 kB`)**.
+- Net impact on `@brinketask/core` replacing the hand-written table (`6a4a361`: `31,439` / `9,040 B` → `7e1b6d3`: `34,563` / `10,141 B`): **`+3,124 B` min (`+3.1 kB`) / `+1,101 B` gz (`+1.1 kB`)**.
+- Total `@brinketask/core` at `7e1b6d3` vs `origin/main` (`673` / `427 B`): **`34,563 B` min / `10,141 B` gz** (delta **`+33,890 B` min / `+9,714 B` gz**).
+- `apps/web` production bundle (`vite build`): unchanged at **`430.65 kB` / `132.47 kB` gz** (0 B overhead).
+
+### Tests Added (+29 core tests: 371 → 400)
+
+- `packages/core/src/dates.test.ts` (+2 tests, both exercised through `computeSnoozeTomorrow` and `computeSnoozeFireAt`):
+  - Timed task in `America/St_Johns`, reminder fired at local `2009-11-01T00:00` (`02:30Z`), action at `2009-11-01T02:40Z` (`2009-10-31 23:10-03:30` after rollback) → `2009-11-01T03:30Z` (`> now`).
+  - All-day task in `America/St_Johns` with `defaultAllDayReminderTime: 00:00`, same firing and action instants → `2009-11-01T03:30Z` (`> now`).
+- `packages/core/src/time-zone.test.ts` (+27 tests):
+  - Table-driven normalization tests for `Canada/Eastern` → `America/Toronto`, `Japan` → `Asia/Tokyo`, `EST` → `America/Panama`, `GB` → `Europe/London`, `CET` / `MET` → `Europe/Brussels`, `EET` → `Europe/Athens`, `WET` → `Europe/Lisbon`, `MST` → `America/Phoenix`, `HST` → `Pacific/Honolulu`, `Australia/ACT` → `Australia/Sydney`, `Brazil/East` → `America/Sao_Paulo`, `America/Montreal` → `America/Toronto`, `NZ` → `Pacific/Auckland`, `ROC` → `Asia/Taipei`, `Iceland` → `Atlantic/Reykjavik`, plus ECMA-402 / `zone.tab` primary preservation (`Europe/Amsterdam`, `Europe/Stockholm`, `Europe/Oslo`, `Atlantic/Reykjavik`).
+  - Rejection tests for `Factory`, `Etc/Unknown`, and `constructor` (prototype-key safety via `Object.hasOwn`).
+  - Extended the stubbed newer-ECMA-402 two-mode test (with and without `Temporal`) with `Canada/Eastern` → `America/Toronto`, `Japan` → `Asia/Tokyo`, `EST` → `America/Panama`, `GB` → `Europe/London`, and `CET` → `Europe/Brussels`.
+  - Added table-invariant test verifying `IANA_ZONE_LINKS` is frozen, lowercase-sorted, every value is a valid primary (never itself a key in the table, normalizes to itself, valid in `Temporal`), no value starts with `Etc/`, and every key normalizes to its mapped primary.
+
+### Final Test Counts (Fix round 3)
+
+| Suite / Runtime | Temporal Source | Test Files | Tests |
+| --- | --- | ---: | ---: |
+| `packages/core` on Node `v26.12.1` | Native `globalThis.Temporal` | 7 passed (7) | **400 passed (400)** |
+| `packages/core` on Node `v24.22.3` (`nix shell nixpkgs#nodejs_24`) | `temporal-polyfill@1.0.9` | 7 passed (7) | **400 passed (400)** |
 | `apps/server` (`pnpm -r test`, Node `v24.22.3`) | `temporal-polyfill@1.0.9` | 13 passed \| 2 skipped (15) | **147 passed \| 53 skipped (200)** |
 | `apps/web` (`pnpm -r test`, Node `v24.22.3`) | — | 2 passed (2) | **6 passed (6)** |
