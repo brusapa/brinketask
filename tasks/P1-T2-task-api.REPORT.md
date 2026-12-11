@@ -187,3 +187,25 @@ Addressed both arbitrated items from the PR #11 round-3 review (`reviews/PR11-r3
 | `apps/server` (with real Postgres) | 17 passed (17) | **234 passed (234)** |
 | `apps/web` | 2 passed (2) | **6 passed (6)** |
 | **Total** | **28 passed (28)** | **659 passed (659)** |
+
+## Fix round 4
+
+Addressed both arbitrated items from the PR #11 round-4 review (`reviews/PR11-r4-gpt.md` and `reviews/PR11-r4-claude.md`). Migration `0002_tasks_and_reminders` required no changes (`drizzle-kit check` clean, `0001 -> 0002` upgrade test passing).
+
+| # | Item | Commit | Regression Test(s) |
+| ---: | --- | --- | --- |
+| 1 | Run both `createTask` retry paths (explicit-`id` pre-write lookup and `tasks_pkey` unique-violation recovery) via a shared `resolveCreateTaskRetry` helper inside a dedicated `REPEATABLE READ READ ONLY` transaction so visible-row lookup, deletion check, fingerprint comparison, and `hydrateTasks` collection hydration all come from one database snapshot; preserve all round-3 semantics and concurrent identical create recovery | `26bedec` | `apps/server/src/tasks/tasks.integration.test.ts` — `POST /tasks retry stays snapshot-consistent under concurrent parent cascade delete on both pre-write and tasks_pkey paths` (two Postgres connections using narrowly scoped, production-inert `CreateTaskTestHooks`, plus 6-way concurrent identical subtask create race) |
+| 2 | Document in `docs/api.md` that `POST /tasks` retry matching compares `listId` as sent (omitting it vs sending a parent's list are different payloads, so clients must resend the exact original body) and pin the behavior with integration assertions | `cbb0d33` | `apps/server/src/tasks/tasks.integration.test.ts` — `POST /tasks retry stays idempotent after moving a task or its parent to another list and returns 409 after parent cascade delete` |
+
+### Fix round 4 Verification & Test Counts
+
+- `pnpm -r typecheck`, `pnpm lint`, `pnpm -r build`, `pnpm -r test` (throwaway Postgres via `BRINKETASK_TEST_DATABASE_URL`), and `drizzle-kit check`: all passed (`Everything's fine`).
+- `nix build --no-link .#checks.x86_64-linux.quality -L`: exit 0 (`core` 419/419, `server` 235/235 incl. 31 task integration + 4 DB migration tests, `web` 6/6).
+- `git diff --check origin/main...HEAD` and diff hygiene scan (no absolute paths, hostnames, private IPs, secrets, or file URLs): clean.
+
+| Package | Test Files | Tests |
+| --- | ---: | ---: |
+| `packages/core` | 9 passed (9) | **419 passed (419)** |
+| `apps/server` (with real Postgres) | 17 passed (17) | **235 passed (235)** |
+| `apps/web` | 2 passed (2) | **6 passed (6)** |
+| **Total** | **28 passed (28)** | **660 passed (660)** |
