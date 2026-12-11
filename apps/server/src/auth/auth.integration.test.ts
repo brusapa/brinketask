@@ -7,7 +7,8 @@ import { createApp } from '../app.js';
 import { migrationsFolder } from '../config.js';
 import { createDb, createSql } from '../db/client.js';
 import { runMigrations } from '../db/migrate.js';
-import { createLogger } from '../logger.js';
+import { createLogger, type Logger } from '../logger.js';
+import { captureLogger } from '../test/capture-logger.js';
 import {
   startFakeIdp,
   type FakeIdp,
@@ -50,7 +51,7 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
   const now = () => new Date(Date.now() + clockOffset);
   let app: ReturnType<typeof createApp>;
 
-  function buildApp() {
+  function buildApp(log: Logger = logger) {
     const oidc = new OidcProvider(
       {
         issuer: idp.issuer,
@@ -59,10 +60,10 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
         redirectUri: `${PUBLIC_URL}/auth/callback`,
         allowedGroup: 'brinketask',
       },
-      logger,
+      log,
     );
     return createApp({
-      logger,
+      logger: log,
       staticDir,
       checkDatabase: () => Promise.resolve(),
       publicUrl: PUBLIC_URL,
@@ -91,6 +92,7 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
   beforeEach(async () => {
     clockOffset = 0;
     idp.available = true;
+    idp.metadataOverrides = {};
     await sql`TRUNCATE users, sessions, oidc_login_states, folders, lists, list_members CASCADE`;
     app = buildApp();
   });
@@ -203,6 +205,30 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
       expect((await app.request('/auth/login')).status).toBe(302);
       expect(idp.discoveryRequests).toBe(before + 1); // cached after the first success
     });
+
+    it.each([
+      ['token_endpoint', 'http://idp.example/token'],
+      ['authorization_endpoint', 'http://idp.example/authorize'],
+      ['userinfo_endpoint', 'http://192.0.2.1/userinfo'],
+      ['jwks_uri', 'http://idp.example/jwks'],
+    ])(
+      'refuses a loopback discovery document advertising a remote http %s (503, logged)',
+      async (endpoint, url) => {
+        idp.metadataOverrides = { [endpoint]: url };
+        const captured = captureLogger();
+        app = buildApp(captured.logger);
+        const response = await app.request('/auth/login');
+        expect(response.status).toBe(503);
+        expect(await sql`SELECT * FROM oidc_login_states`).toHaveLength(0);
+        expect(cookieValue(response, LOGIN_BINDING_COOKIE)).toBeUndefined();
+        const refused = captured.lines
+          .map((line) => JSON.parse(line) as { msg: string; reason?: string })
+          .find((line) => line.msg.startsWith('OIDC provider configuration refused'));
+        expect(refused?.reason).toContain(endpoint);
+        // Still refused on the next attempt: nothing insecure is cached.
+        expect((await app.request('/auth/login')).status).toBe(503);
+      },
+    );
   });
 
   describe('GET /auth/callback', () => {

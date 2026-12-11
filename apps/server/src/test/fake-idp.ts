@@ -44,6 +44,8 @@ export interface FakeIdp {
   available: boolean;
   /** Number of discovery requests served. */
   discoveryRequests: number;
+  /** Fields merged into the discovery document (e.g. a misconfigured endpoint). */
+  metadataOverrides: Record<string, unknown>;
   /**
    * Plays the browser at the authorization endpoint: validates the authorization request and
    * returns the callback URL (redirect URI + code, state and iss) the provider would redirect to.
@@ -82,6 +84,7 @@ export async function startFakeIdp(
     clientSecret,
     available: true,
     discoveryRequests: 0,
+    metadataOverrides: {},
     authorize(authorizationUrl, user, overrides = {}) {
       const url = new URL(authorizationUrl);
       if (`${url.origin}${url.pathname}` !== `${issuer}/authorize`) {
@@ -174,6 +177,7 @@ export async function startFakeIdp(
           token_endpoint_auth_methods_supported: ['client_secret_basic'],
           authorization_response_iss_parameter_supported: true,
           scopes_supported: ['openid', 'profile', 'email', 'groups'],
+          ...idp.metadataOverrides,
         });
       case 'GET /jwks':
         return json(res, 200, { keys: [publicJwk] });

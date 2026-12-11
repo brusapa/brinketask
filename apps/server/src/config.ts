@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { normalizeRegionTimeZone } from '@brinketask/core';
 import { z } from 'zod';
 import { parseTrustedProxies } from './http/client-ip.js';
+import { isSecureOrLoopback } from './http/secure-url.js';
 
 /**
  * Environment variables that hold secrets. Each one may instead be provided through a
@@ -161,13 +162,6 @@ export function loadConfig(env: Env = process.env): Config {
     defaultTimeZone: data.BRINKETASK_DEFAULT_TIME_ZONE,
     trustProxy: data.BRINKETASK_TRUST_PROXY,
   };
-}
-
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-/** Plain HTTP is only accepted for an issuer on the loopback interface (local test setups). */
-function isSecureOrLoopback(url: URL): boolean {
-  return url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname);
 }
 
 function oidcConfig(
