@@ -289,3 +289,9 @@
     max-width: 92vw;
   }
 }
+.task-list [role='checkbox'],
+.task-list input[type='checkbox'],
+.delete {
+  min-width: 24px;
+  min-height: 24px;
+}
