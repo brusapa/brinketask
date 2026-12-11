@@ -354,5 +354,114 @@ export const reminderJobs = pgTable(
     index('reminder_jobs_pending_user_id_idx')
       .on(t.userId)
       .where(sql`${t.status} = 'pending'`),
+    index('reminder_jobs_dispatching_claim_expires_idx')
+      .on(t.claimExpiresAt)
+      .where(sql`${t.status} = 'dispatching'`),
+    index('reminder_jobs_dispatching_task_id_idx')
+      .on(t.taskId)
+      .where(sql`${t.status} = 'dispatching'`),
+    uniqueIndex('reminder_jobs_snoozed_from_job_id_key')
+      .on(t.snoozedFromJobId)
+      .where(sql`${t.snoozedFromJobId} IS NOT NULL`),
+  ],
+);
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: id(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent').notNull(),
+    deviceLabel: text('device_label'),
+    platform: text('platform').notNull().default('webpush'),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+    lastSuccessAt: timestamptz('last_success_at'),
+    failureCount: smallint('failure_count').notNull().default(0),
+    revokedAt: timestamptz('revoked_at'),
+  },
+  (t) => [
+    check(
+      'push_subscriptions_platform_check',
+      sql`${t.platform} IN ('webpush', 'fcm', 'unifiedpush')`,
+    ),
+    check('push_subscriptions_failure_count_check', sql`${t.failureCount} >= 0`),
+    // Partial unique index: at most one active subscription per endpoint, while preserving
+    // revoked rows so delivery history keeps its FK intact across device user reassignment.
+    uniqueIndex('push_subscriptions_active_endpoint_key')
+      .on(t.endpoint)
+      .where(sql`${t.revokedAt} IS NULL`),
+    index('push_subscriptions_active_user_id_idx')
+      .on(t.userId)
+      .where(sql`${t.revokedAt} IS NULL`),
+  ],
+);
+
+export const notificationDeliveries = pgTable(
+  'notification_deliveries',
+  {
+    id: id(),
+    jobId: uuid('job_id')
+      .notNull()
+      .references(() => reminderJobs.id, { onDelete: 'cascade' }),
+    subscriptionId: uuid('subscription_id')
+      .notNull()
+      .references(() => pushSubscriptions.id),
+    status: text('status').notNull().default('pending'),
+    attempts: smallint('attempts').notNull().default(0),
+    nextRetryAt: timestamptz('next_retry_at'),
+    claimExpiresAt: timestamptz('claim_expires_at'),
+    sentAt: timestamptz('sent_at'),
+    statusCode: integer('status_code'),
+    error: text('error'),
+    tag: text('tag').notNull(),
+    clickedAt: timestamptz('clicked_at'),
+    action: text('action'),
+  },
+  (t) => [
+    check(
+      'notification_deliveries_status_check',
+      sql`${t.status} IN ('pending', 'sending', 'accepted', 'gone', 'failed')`,
+    ),
+    check('notification_deliveries_attempts_check', sql`${t.attempts} >= 0`),
+    uniqueIndex('notification_deliveries_job_subscription_key').on(t.jobId, t.subscriptionId),
+    index('notification_deliveries_pending_retry_idx')
+      .on(t.nextRetryAt)
+      .where(sql`${t.status} = 'pending'`),
+    index('notification_deliveries_sending_claim_expires_idx')
+      .on(t.claimExpiresAt)
+      .where(sql`${t.status} = 'sending'`),
+  ],
+);
+
+export const notificationActionTokens = pgTable(
+  'notification_action_tokens',
+  {
+    /** SHA-256 of the action token (base64url); the raw token is never stored. */
+    tokenHash: text('token_hash').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    jobId: uuid('job_id')
+      .notNull()
+      .references(() => reminderJobs.id, { onDelete: 'cascade' }),
+    deliveryId: uuid('delivery_id')
+      .notNull()
+      .references(() => notificationDeliveries.id, { onDelete: 'cascade' }),
+    generation: integer('generation').notNull(),
+    allowedActions: text('allowed_actions').array().notNull(),
+    expiresAt: timestamptz('expires_at').notNull(),
+    usedAt: timestamptz('used_at'),
+  },
+  (t) => [
+    index('notification_action_tokens_job_id_idx').on(t.jobId),
+    index('notification_action_tokens_expires_at_idx').on(t.expiresAt),
+    index('notification_action_tokens_used_at_idx')
+      .on(t.usedAt)
+      .where(sql`${t.usedAt} IS NOT NULL`),
   ],
 );
