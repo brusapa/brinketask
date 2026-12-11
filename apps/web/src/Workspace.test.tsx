@@ -109,6 +109,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
 });
+it('adds exactly one row for two submissions of the same draft', async () => {
+  await workspace([]);
+  mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.change(input, { target: { value: 'New draft' } });
+  const form = input.closest('form')!;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await screen.findByRole('button', { name: 'New draft' });
+  const id = mutations.mock.calls[0]![2].id;
+  expect(id).toMatch(/^019b76da-a800-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/tasks', 'POST', { id, listId, title: 'New draft' }],
+  ]);
+});
 it('submits one UUIDv7 create and reuses the body after an uncertain result', async () => {
   await workspace([]);
   mutations
