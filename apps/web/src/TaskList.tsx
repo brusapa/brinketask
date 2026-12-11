@@ -12,6 +12,8 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
   const [loaded, setLoaded] = useState(false);
   const [attempt, retry] = useState(0);
   const [selected, select] = useState<string>();
+  const [completing, setCompleting] = useState<string>();
+  const visibleRows = rows.filter((row) => row.id !== completing);
   const [title, setTitle] = useState('');
   const pendingCreate = useRef<{ id: string; title: string; listId: string } | null>(null);
   const lock = useRef(false);
@@ -92,11 +94,12 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
   }
   function complete(task: TaskDto) {
     void run(async () => {
-      setRows((prev) => prev.filter((r) => r.id !== task.id));
+      setCompleting(task.id);
       try {
         const result = await api.complete(task.id, task.version);
         replace(result.task);
-        select(undefined);
+        if (result.task.status !== 'open' || result.task.listId !== list.id)
+          select((current) => (current === task.id ? undefined : current));
         notify({
           text: t('shell.completed'),
           duration: 6000,
@@ -112,9 +115,8 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
               }
             }, task.id),
         });
-      } catch (e) {
-        replace(task);
-        throw e;
+      } finally {
+        setCompleting(undefined);
       }
     }, task.id);
   }
@@ -122,7 +124,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
     void run(async () => {
       const deleted = await api.remove(task.id, task.version);
       setRows((prev) => prev.filter((r) => r.id !== task.id));
-      select(undefined);
+      select((current) => (current === task.id ? undefined : current));
       notify({
         text: t('shell.deleted'),
         duration: 60000,
@@ -158,9 +160,9 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
         </form>
         {loaded ? (
           <>
-            <h2>{t('shell.count', { count: rows.length })}</h2>
+            <h2>{t('shell.count', { count: visibleRows.length })}</h2>
             <ul>
-              {rows.map((row) => (
+              {visibleRows.map((row) => (
                 <li className={selected === row.id ? 'selected' : ''} key={row.id}>
                   <input
                     type="checkbox"
@@ -176,7 +178,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                 </li>
               ))}
             </ul>
-            {!rows.length && <p>{t('shell.empty')}</p>}
+            {!visibleRows.length && <p>{t('shell.empty')}</p>}
           </>
         ) : notice ? (
           <button onClick={() => retry(attempt + 1)}>{t('shell.retry')}</button>

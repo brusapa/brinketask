@@ -96,7 +96,7 @@ async function workspace(rows: TaskDto[] = [task]) {
       <App />
     </I18nextProvider>,
   );
-  await screen.findByText(rows.length ? '1 open task' : '0 open tasks');
+  await screen.findByText(rows.length === 1 ? '1 open task' : `${rows.length} open tasks`);
   expect(reads).toEqual(['/api/v1/me', '/api/v1/lists', '/api/v1/lists/' + listId + '/tasks']);
   return reads;
 }
@@ -164,6 +164,46 @@ it('completes and undoes once using the returned completion id', async () => {
     [taskPath + '/undo', 'POST', { completionId: eventId }],
   ]);
 });
+const other = { ...task, id: '0193b5a0-0000-7000-8000-000000000004', title: 'Second draft' };
+
+it('preserves an unrelated draft when another task completes', async () => {
+  await workspace([task, other]);
+  fireEvent.click(screen.getByText(task.title));
+  fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Unsaved title' } });
+  mutations.mockReturnValueOnce(Response.json({
+    task: { ...other, status: 'completed', version: 2 }, completion: { ...event, taskId: other.id }, seriesEnded: false,
+  }));
+  fireEvent.click(screen.getByLabelText('Complete Second draft'));
+  await screen.findByText('Task completed');
+  expect(screen.getByLabelText('Title')).toHaveValue('Unsaved title');
+});
+
+it('keeps the newly selected draft when an earlier delete finishes', async () => {
+  await workspace([task, other]);
+  fireEvent.click(screen.getByText(task.title));
+  const pending = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByText('Delete task'));
+  fireEvent.click(screen.getByText(other.title));
+  pending.resolve(Response.json({ id: taskId, version: 2, deletedAt: stamp }));
+  await screen.findByText('Task deleted');
+  expect(screen.getByLabelText('Title')).toHaveValue(other.title);
+});
+
+it('keeps details open while a recurring task advances', async () => {
+  const recurring = { ...task, rrule: 'FREQ=DAILY' };
+  await workspace([recurring]);
+  fireEvent.click(screen.getByText(task.title));
+  const panel = screen.getByLabelText('Task details');
+  const pending = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByLabelText('Complete Review draft'));
+  expect(panel).toBeInTheDocument();
+  pending.resolve(Response.json({ task: { ...recurring, version: 2 }, completion: event, seriesEnded: false }));
+  await screen.findByText('Task completed');
+  expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+});
+
 it('restores an optimistically hidden row on failure', async () => {
   await workspace();
   const pending = Promise.withResolvers<Response>();
