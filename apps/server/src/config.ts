@@ -2,15 +2,17 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { normalizeRegionTimeZone } from '@brinketask/core';
 import { z } from 'zod';
+import secretVariables from './secret-variables.json' with { type: 'json' };
 import { parseTrustedProxies } from './http/client-ip.js';
 import { isSecureOrLoopback } from './http/secure-url.js';
 
 /**
  * Environment variables that hold secrets. Each one may instead be provided through a
  * `<NAME>_FILE` variable pointing to a file with the value (Docker/Podman secrets,
- * systemd credentials, sops/agenix...).
+ * systemd credentials, sops/agenix...). The list lives in `secret-variables.json` because the
+ * NixOS module reads it too: none of these may be set through `services.brinketask.settings`.
  */
-export const SECRET_VARIABLES = ['DATABASE_URL', 'BRINKETASK_OIDC_CLIENT_SECRET'] as const;
+export const SECRET_VARIABLES: readonly string[] = secretVariables;
 
 const booleanFlag = (defaultValue: boolean) =>
   z

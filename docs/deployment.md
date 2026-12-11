@@ -220,7 +220,7 @@ new pnpm dependency hash if your nixpkgs ships a different pnpm version.
 | `port` | `8080` | Listen port. |
 | `publicUrl` | `null` | Public URL (sets `BRINKETASK_PUBLIC_URL`). |
 | `environmentFile` | `null` | systemd `EnvironmentFile` for secrets, e.g. `DATABASE_URL=...`. An absolute path string outside the Nix store (`"/run/secrets/brinketask.env"`); path literals such as `./secrets.env` are rejected because Nix would copy them into the store. |
-| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). `HOST`, `PORT`, `BRINKETASK_PUBLIC_URL` and `DATABASE_URL` are rejected; use the options above or `environmentFile`. |
+| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). `HOST`, `PORT` and `BRINKETASK_PUBLIC_URL` are rejected (use the options above), and so is every secret variable the server knows (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`; the list is `apps/server/src/secret-variables.json`): put them in `environmentFile`, or set the `<NAME>_FILE` variant to a runtime path such as `/run/secrets/oidc-client-secret`. |
 | `database.createLocally` | `false` | Provision a local PostgreSQL database and role (peer auth over the Unix socket). |
 | `database.name` / `database.user` | `"brinketask"` | Database name; `user` is always the service's (dynamic) system user and, with `createLocally`, also the database role (both names must then be equal). |
 | `openFirewall` | `false` | Open `port` in the firewall (not needed behind a local reverse proxy). |
