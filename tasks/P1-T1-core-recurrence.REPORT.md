@@ -69,15 +69,34 @@ Counts are identical across Node 24 (polyfill) and Node 26 (native).
 
 ## Core Bundle Size Impact
 
-Measured identically to `spikes/recurrence/VERDICT.md` using `rolldown@1.4.0` (`format: 'esm', minify: true`) + Node `zlib.gzipSync`:
+Re-measured identically on `origin/main` and `HEAD` (after Fix round 1) using `rolldown@1.4.0` (`format: 'esm'`, `minify: true`, `external: ['zod']`) and Node 24 `zlib.gzipSync`:
+
+```sh
+nix develop -c sh -c '
+TMP_BASE=$(mktemp -d); trap "rm -rf \"$TMP_BASE\"" EXIT
+git archive origin/main packages/core/src | tar -x -C "$TMP_BASE"
+node --input-type=module -e "
+  import { gzipSync } from \"node:zlib\";
+  import { rolldown } from \"./apps/server/node_modules/rolldown/dist/index.mjs\";
+  for (const [label, input] of [
+    [\"origin/main\", \"$TMP_BASE/packages/core/src/index.ts\"],
+    [\"HEAD\", \"packages/core/src/index.ts\"],
+  ]) {
+    const b = await rolldown({ input, external: [\"zod\"] });
+    const { output } = await b.generate({ format: \"esm\", minify: true });
+    const code = Buffer.from(output[0].code, \"utf8\");
+    console.log(label, code.length, \"B min /\", gzipSync(code).length, \"B gz\");
+  }
+"'
+```
 
 | Bundle | Minified | Gzipped | Notes |
 | --- | ---: | ---: | --- |
-| Pre-P1-T1 baseline (`version` + `meta` + `me` + `time-zone`, `zod` external) | `1.5 kB` (1,499 B) | `0.8 kB` (845 B) | Baseline before P1-T1 |
-| Spike-equivalent (`rrule` + `recurrence` + `reminders` + `temporal` + `time-zone` + `errors`, 0 deps) | `21.6 kB` (22,085 B) | `6.4 kB` (6,580 B) | Spike was `18.8 kB` / `5.6 kB`; delta from `custom` preset, ISO parsers, UTC/link zone logic, typed error codes |
-| Pure domain engine (`+ dates.ts`, 0 deps) | `23.1 kB` (23,656 B) | `6.7 kB` (6,888 B) | Includes `isOverdue`, `taskCivilDateInProfileZone`, snooze helpers |
-| Full `@brinketask/core` (`dist/index.js`, `zod` external) | `26.0 kB` (26,662 B) | `7.4 kB` (7,572 B) | Net impact over baseline: **`+24.5 kB` min / `+6.6 kB` gz** |
-| `apps/web` production bundle (`vite build`) | `431.38 kB` | `132.78 kB` | Baseline was `432.14 kB` / `132.86 kB` (0 B overhead while unused, tree-shaken via `"sideEffects": false`) |
+| `origin/main` baseline (`packages/core/src/index.ts`, `zod` external) | `0.7 kB` (673 B) | `0.4 kB` (427 B) | Measured directly from `origin/main` with the command above |
+| Spike-equivalent (`rrule` + `recurrence` + `reminders` + `temporal` + `time-zone` + `errors`, 0 deps) | `24.4 kB` (24,986 B) | `7.3 kB` (7,456 B) | Includes CLDR→IANA table, Temporal check, memoization, O(1) overdue fast-skip |
+| Pure domain engine (`+ dates.ts`, 0 deps) | `26.1 kB` (26,677 B) | `7.6 kB` (7,777 B) | Includes `isOverdue`, `taskCivilDateInProfileZone`, snooze helpers |
+| Full `@brinketask/core` at HEAD (`packages/core/src/index.ts`, `zod` external) | `29.6 kB` (30,317 B) | `8.4 kB` (8,649 B) | Exact delta over `origin/main`: **`+29,644 B` min (`+28.9 kB`) / `+8,222 B` gz (`+8.0 kB`)** |
+| `apps/web` production bundle (`vite build`) | `430.65 kB` | `132.47 kB` | Down from `431.38 kB` / `132.78 kB` after splitting `/me` response schema (0 B overhead while recurrence is unused) |
 | `apps/server` lazy polyfill chunk (`dist/global.esm-*.js`) | `178.66 kB` (unminified ESM) | — | Loaded at runtime only when `globalThis.Temporal === undefined` |
 
 ## Zero `Date` Usage Check
@@ -122,3 +141,50 @@ Measured identically to `spikes/recurrence/VERDICT.md` using `rolldown@1.4.0` (`
   - `git diff --stat origin/main -- spikes/` → clean (0 files touched)
   - `git diff --check origin/main...HEAD` → clean
   - Secret / internal IP / home path grep on diff → clean
+
+## Fix round 1
+
+Addressed every IMPORTANT and MINOR finding from `reviews/PR9-r1-gpt.md` and `reviews/PR9-r1-claude.md`.
+
+### Items & Commits
+
+| # | Item | Commit(s) |
+| -: | --- | --- |
+| 1 | Time-zone canonicalization: IANA primary ids, never CLDR legacy names (`CLDR_LEGACY_TO_IANA_PRIMARY` table after `Intl` resolution) | `df4bbdf` |
+| 2 | Reject zones outside the supported primary zone set or rejected by lazy `Temporal` construction (e.g. `SystemV/EST5`) | `4773f7a` |
+| 3 | Performance: bounded `Map` memoization in `normalizeRegionTimeZone`, internal non-validating `resolveWallClockValidated`, O(1) civil fast-skip + near-cutoff instant comparison in `nextOccurrence` | `63970db`, `c582aa2` |
+| 4 | Strict input schemas (`z.strictObject`) rejecting unknown/misspelled keys (`unknown_field`) and mixed reminder shapes (`invalid_reminder_shape`) | `42f7f7d` |
+| 5 | "Tomorrow" snooze keeps the fired reminder's wall-clock time (`reminderFireAt`) in effective zone (all-day keeps user default); decision recorded in `DECISIONS.md` | `00aee5f`, `c582aa2` |
+| 6 | `custom` editor preset unconditionally emits `RSCALE=GREGORIAN;SKIP=BACKWARD` for MONTHLY/YEARLY and never emits `RSCALE`/`SKIP` for DAILY/WEEKLY; removed `skip` option | `8f034f2` |
+| 7 | Stable error codes on reminder and date literal discriminators (`invalid_reminder_kind`, `invalid_date_kind`) + full Zod leak audit | `a10df99` |
+| 8 | Split `/me` schemas: `meResponseSchema` (`meSchema` alias, used by `apps/web`) accepts `timeZone` as plain non-empty string; `meInputSchema` keeps `regionTimeZoneSchema` | `07e5730` |
+| 9 | Re-measured `origin/main` vs `HEAD` bundle size with the exact same Rolldown 1.4.0 command and corrected table & delta above | this commit |
+| 10 | Added this "Fix round 1" section to the report | this commit |
+
+### Tests Added (+59 core tests: 298 → 357; +1 web test: 5 → 6)
+
+- `packages/core/src/time-zone.test.ts` (+47 tests): table-driven tests verifying modern IANA primary ids (`Asia/Kolkata`, `Europe/Kyiv`, `Asia/Ho_Chi_Minh`, `America/Argentina/Buenos_Aires`, `Pacific/Kanton`, etc.) return unchanged, all CLDR legacy aliases (including Argentina `America/*` ids, `Asia/Calcutta`, `Europe/Kiev`, `Asia/Saigon`, `Pacific/Enderbury`, `Asia/Katmandu`, `Asia/Rangoon`, `America/Godthab`, `Atlantic/Faeroe`, `Pacific/Truk`, `Pacific/Ponape`, `Africa/Asmera`) map to their IANA primaries, and `SystemV/EST5` / `SystemV/EST5EDT` / `SystemV/CST6` are rejected with `code: 'invalid_time_zone'`.
+- `packages/core/src/schemas.test.ts` (+3 tests): carrying parsed zones from `taskDateInputSchema` through `computePinnedDueAt`, `resolveTaskInstant`, `taskCivilDateInProfileZone`, and `isOverdue`; `SystemV/EST5` rejection with `'invalid_time_zone'`; unknown/misspelled keys (`timezone`, `bogus`) and mixed reminder shapes (`{kind:'offset', offsetMinutes:0, daysBefore:2}`, `{kind:'offset', offsetMinutes:10, atTime:'09:00'}`) rejected with `'unknown_field'` / `'invalid_reminder_shape'`; direct tests on `offsetReminderInputSchema` and `allDayReminderInputSchema` verifying `'invalid_reminder_kind'` and zero English Zod leaks; split `meResponseSchema` vs `meInputSchema` tests.
+- `packages/core/src/recurrence.test.ts` (+3 tests): overdue fast-skip correctness regression (`COUNT`, `UNTIL`, `skippedOverdueCount`, `WEEKLY` with `INTERVAL=2`/`BYDAY`/`WKST=SU`, pinned `America/New_York`, `Europe/Madrid` spring-forward landing); performance guard tests (< 150 ms for 10 years overdue daily, < 1000 ms for 100 years overdue daily).
+- `packages/core/src/dates.test.ts` (+4 tests): "30 min before 09:00" snoozed to Tomorrow → 08:30 next day; non-zero offset across both `Europe/Madrid` spring-forward and fall-back transitions (including gap shift and overlap first-instant selection); pinned NY 30-min offset snooze; end-to-end `computeReminderFireAt` → `computeSnoozeTomorrow` across both Madrid DST transitions.
+- `packages/core/src/rrule.test.ts` (+2 tests): `custom` daily preset never emits `RSCALE`/`SKIP`; runtime `skip` override ignored for `MONTHLY`/`YEARLY` (always `BACKWARD`) and `DAILY`/`WEEKLY` (never emitted).
+- `apps/web/src/App.test.tsx` (+1 test): `/api/v1/me` response carrying a server-accepted zone string unknown to browser ICU renders cleanly without throwing.
+
+### Performance Timings (Before vs After)
+
+Measured against built `packages/core/dist/index.js` on Node `v26.12.1` (native `Temporal`) and Node `v24.22.3` (`temporal-polyfill@1.0.9`):
+
+| Benchmark | Node 26 Before | Node 26 After | Node 24 Before | Node 24 After |
+| --- | ---: | ---: | ---: | ---: |
+| Daily 09:00 `Europe/Madrid`, 10y overdue (`2016-01-01` → `2026-12-11`, 3,997 skipped, cold first call incl. ICU init) | 374.2 ms | **20.3 ms** | 535.0 ms | **26.7 ms** |
+| Daily 09:00 `Europe/Madrid`, 100y overdue (`1926-01-01` → `2026-01-01`, 36,525 skipped) | 3,777.8 ms | **0.3 ms** | 5,393.6 ms | **1.3 ms** |
+| `normalizeRegionTimeZone('Europe/Madrid')` × 10,000 | 787.3 ms | **2.5 ms** | 1,177.1 ms | **2.3 ms** |
+
+### Final Test Counts (Fix round 1)
+
+| Suite / Runtime | Temporal Source | Test Files | Tests |
+| --- | --- | ---: | ---: |
+| `packages/core` on Node `v26.12.1` | Native `globalThis.Temporal` | 7 passed (7) | **357 passed (357)** |
+| `packages/core` on Node `v24.22.3` (`nix shell nixpkgs#nodejs_24`) | `temporal-polyfill@1.0.9` | 7 passed (7) | **357 passed (357)** |
+| `apps/server` (`pnpm -r test`, Node `v24.22.3`) | `temporal-polyfill@1.0.9` | 13 passed \| 2 skipped (15) | **147 passed \| 53 skipped (200)** |
+| `apps/web` (`pnpm -r test`, Node `v24.22.3`) | — | 2 passed (2) | **6 passed (6)** |
