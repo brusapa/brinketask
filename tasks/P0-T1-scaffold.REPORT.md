@@ -214,3 +214,28 @@ see the earlier limitations; Podman Compose covers the compose file).
 - The `/healthz` limitation in "Known limitations" item 5 above is resolved by item 2.
 - `docker load` of the new image renamed a previously loaded `brinketask:dev` to an untagged
   image in the local Docker store; it was left in place.
+
+## Fix round 2
+
+Addresses the round-2 reviews (`reviews/PR1-r2-*.md`): Gemini approved with no findings; the
+IMPORTANT finding from the GPT review was accepted by Hermes. Its MINOR CI concurrency note was
+not part of the fix brief and is left unchanged.
+
+### Item → change → evidence
+
+| # | Item | Change (commit) | Test / command |
+| --- | --- | --- | --- |
+| 1 | Readiness probe retains one promise reaction per request during a DB stall | `createProbe` now creates the deadline-bound outcome once per query (one timer, one `then` on the query) and returns that same promise to every caller until the query settles; after the deadline callers get the cached `DatabaseTimeoutError` immediately. The cache is cleared on success and on failure, so the next probe sends one fresh query (`fix(server): cache the readiness probe's timeout outcome …`) | `client.test.ts`, new "after the deadline" tests with fake timers: after the timeout, 1000 further probes return the identical rejected promise with the same error, no timer is pending, and exactly one reaction is attached to the stalled query; after it settles, three concurrent probes share exactly one fresh query (one reaction on it). A second test shows the cache is also cleared when the stalled query fails. Both tests fail against the previous implementation. The existing sequential/concurrent stall test still passes. |
+| 2 | Report | This section (`docs(tasks): P0-T1 fix round 2 report`) | — |
+
+Note: a caller that arrives shortly before the shared deadline now times out at that deadline
+rather than a full `timeoutMs` after its own arrival; the readiness answer is the same.
+
+### Verification on the final tree
+
+| Command | Result |
+| --- | --- |
+| `nix develop -c pnpm typecheck && pnpm lint && pnpm test` | pass (core 2, server 22 + 3 DB tests skipped without a DB, web 2) |
+| `nix build .#checks.x86_64-linux.quality -L` | pass (core 2, server 25/25 incl. 3 DB integration tests, web 2) |
+
+No Node/Nix segfaults occurred in this round.
