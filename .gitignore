@@ -12,3 +12,6 @@ dist/
 coverage/
 .pgdata/
 .pgsocket/
+
+# Test environment state (generated secrets, client credentials)
+dev/testenv/.state/
