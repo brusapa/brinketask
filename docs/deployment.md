@@ -16,7 +16,8 @@ provider: see [Login (OIDC)](#login-oidc).
 ## Login (OIDC)
 
 BrinkeTask has no passwords or local accounts: users log in through an OpenID Connect identity
-provider (tested with [Pocket ID](https://pocket-id.org)) with the Authorization Code flow and
+provider (tested with [Pocket ID](https://pocket-id.org) 2.19.3, the version in nixpkgs
+nixos-26.11; see DECISIONS.md) with the Authorization Code flow and
 PKCE (S256). Only members of one group get in.
 
 ### Identity provider client

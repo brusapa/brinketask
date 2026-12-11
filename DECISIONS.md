@@ -125,6 +125,9 @@ The full reviews are in `reviews/`. From now on `research/` is **frozen**: it is
 - **Regional IANA time zones (case-normalized; link resolution deferred):** `validateIanaTimeZone` returns the case-normalized Temporal `timeZoneId` (e.g. `europe/madrid` → `Europe/Madrid`, `utc` → `UTC`) and does **not** resolve IANA links (`US/Eastern` stays `US/Eastern`); it rejects fixed offsets (`+01:00`, `Z`) as well as `Etc/GMT±N` fixed-offset aliases. **Follow-up for the `packages/core` port:** add IANA link → primary-id resolution and map UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`) to `UTC`. **Approved by Bruno 2026-12-11.**
 - **Server runtime and Temporal polyfill:** Node >= 26 with native `globalThis.Temporal` is the target server runtime. The guarded `await import('temporal-polyfill/global')` bootstrap is the only supported fallback (e.g. if a host or CI runner uses Node 24 LTS). `--harmony-temporal` is not recommended because it is experimental and rejected by Node in `NODE_OPTIONS`.
 
+## Pocket ID version (P0-T3 review, 2026-12-11)
+- **Supported/tested Pocket ID = the version in the targeted nixpkgs release (26.11: 2.19.3).** Production runs the `pocket-id` package of nixpkgs nixos-26.11; the test environment (`dev/testenv`) pins `ghcr.io/pocket-id/pocket-id:v2.19.3` by tag and digest, and the smoke and e2e tests run against it. Moving to another Pocket ID version follows the nixpkgs release BrinkeTask targets. **Approved by Bruno 2026-12-11.**
+
 ## Technical consequences
 - Reminders on web: they need Web Push sent from the server (Service Worker + VAPID). The server has a reminder scheduler from the MVP.
 - Web Push on iOS only works with the PWA installed on the home screen (verify current status).
