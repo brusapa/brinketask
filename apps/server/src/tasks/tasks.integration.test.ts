@@ -435,10 +435,19 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
       dueDate: '2026-06-01',
       rrule: 'FREQ=DAILY;COUNT=3',
       repeatFrom: 'due',
-      reminders: [{ kind: 'allday', daysBefore: 0, atTime: '09:00' }],
+      reminders: [
+        { kind: 'allday', daysBefore: 0, atTime: '09:00' },
+        { kind: 'allday', daysBefore: 0, atTime: '18:00' },
+      ],
     });
     expect(createRes.status).toBe(201);
     let task = (await createRes.json()) as TaskDto;
+
+    const pendingBeforeSkip = (await queryReminderJobs(task.id)).filter(
+      (j) => j.status === 'pending',
+    );
+    expect(pendingBeforeSkip).toHaveLength(2);
+    expect(pendingBeforeSkip.map((j) => j.occurrence_date)).toEqual(['2026-06-01', '2026-06-01']);
 
     // Occurrence 1: skip → consumes COUNT (occurrenceCount: 1), advances to 2026-06-02.
     const skipRes = await apiRequest(alice, 'POST', `/tasks/${task.id}/skip`, {
@@ -452,6 +461,25 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(skipped.task.occurrenceCount).toBe(1);
     task = skipped.task;
 
+    // Complete pending-job set immediately after skip: 0 for 2026-06-01, exactly 2 for 2026-06-02.
+    const jobsAfterSkip = await queryReminderJobs(task.id);
+    const pendingSkippedOcc = jobsAfterSkip.filter(
+      (j) => j.status === 'pending' && j.occurrence_date === '2026-06-01',
+    );
+    const cancelledSkippedOcc = jobsAfterSkip.filter(
+      (j) => j.status === 'cancelled' && j.occurrence_date === '2026-06-01',
+    );
+    const pendingAfterSkip = jobsAfterSkip.filter((j) => j.status === 'pending');
+    expect(pendingSkippedOcc).toHaveLength(0);
+    expect(cancelledSkippedOcc).toHaveLength(2);
+    expect(pendingAfterSkip).toHaveLength(2);
+    expect(pendingAfterSkip.map((j) => j.occurrence_date)).toEqual(['2026-06-02', '2026-06-02']);
+    expect(pendingAfterSkip.map((j) => j.fire_at.toISOString())).toEqual([
+      '2026-06-02T07:00:00.000Z',
+      '2026-06-02T16:00:00.000Z',
+    ]);
+    expect(pendingAfterSkip.every((j) => j.generation === task.version)).toBe(true);
+
     // Occurrence 2: complete → occurrenceCount: 2, advances to 2026-06-03.
     currentInstant = Temporal.Instant.from('2026-06-02T08:00:00Z');
     const c2Res = await apiRequest(alice, 'POST', `/tasks/${task.id}/complete`, {
@@ -463,6 +491,10 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(c2.task.dueDate).toBe('2026-06-03');
     expect(c2.task.occurrenceCount).toBe(2);
     task = c2.task;
+
+    const pendingAfterC2 = (await queryReminderJobs(task.id)).filter((j) => j.status === 'pending');
+    expect(pendingAfterC2).toHaveLength(2);
+    expect(pendingAfterC2.map((j) => j.occurrence_date)).toEqual(['2026-06-03', '2026-06-03']);
 
     // Occurrence 3 (final): complete → seriesEnded: true, task completed for good, 0 pending jobs.
     currentInstant = Temporal.Instant.from('2026-06-03T08:00:00Z');
@@ -479,7 +511,7 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     const jobsEnded = await queryReminderJobs(task.id);
     expect(jobsEnded.filter((j) => j.status === 'pending')).toHaveLength(0);
 
-    // Undo final completion → back to open on 2026-06-03 with 1 pending job.
+    // Undo final completion → back to open on 2026-06-03 with exactly 2 pending jobs.
     currentInstant = Temporal.Instant.from('2026-06-03T08:00:15Z');
     const undoFinal = await apiRequest(alice, 'POST', `/tasks/${task.id}/undo`, {
       completionId: c3.completion.id,
@@ -489,8 +521,9 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(undoneFinal.task.status).toBe('open');
     expect(undoneFinal.task.dueDate).toBe('2026-06-03');
     expect(undoneFinal.task.occurrenceCount).toBe(2);
-    const jobsReopened = await queryReminderJobs(task.id);
-    expect(jobsReopened.filter((j) => j.status === 'pending')).toHaveLength(1);
+    const jobsReopened = (await queryReminderJobs(task.id)).filter((j) => j.status === 'pending');
+    expect(jobsReopened).toHaveLength(2);
+    expect(jobsReopened.map((j) => j.occurrence_date)).toEqual(['2026-06-03', '2026-06-03']);
 
     // Skip on non-recurring task returns 400.
     const plainRes = await apiRequest(alice, 'POST', '/tasks', {
@@ -652,16 +685,32 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     const pinned = (await pinnedRes.json()) as TaskDto;
     expect(pinned.dueAt).toBe('2026-06-15T13:00:00Z');
 
-    // Before zone change: Madrid CEST (UTC+2)
-    expect((await queryReminderJobs(floating.id))[0]?.fire_at.toISOString()).toBe(
+    // Second user (Bob) also has a floating task in Europe/Madrid — must stay untouched.
+    const bobFloatingRes = await apiRequest(bob, 'POST', '/tasks', {
+      listId: bob.inboxId,
+      title: 'Bob floating 09:00',
+      dateKind: 'datetime',
+      dueDate: '2026-06-15',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const bobFloating = (await bobFloatingRes.json()) as TaskDto;
+
+    // Before zone change: Madrid CEST (UTC+2) — assert full pending set per task.
+    const floatingBefore = (await queryReminderJobs(floating.id)).filter(
+      (j) => j.status === 'pending',
+    );
+    const alldayBefore = (await queryReminderJobs(allday.id)).filter((j) => j.status === 'pending');
+    const pinnedBefore = (await queryReminderJobs(pinned.id)).filter((j) => j.status === 'pending');
+    const bobBefore = (await queryReminderJobs(bobFloating.id)).filter(
+      (j) => j.status === 'pending',
+    );
+    expect(floatingBefore.map((j) => j.fire_at.toISOString())).toEqual([
       '2026-06-15T07:00:00.000Z',
-    );
-    expect((await queryReminderJobs(allday.id))[0]?.fire_at.toISOString()).toBe(
-      '2026-06-15T04:00:00.000Z',
-    );
-    expect((await queryReminderJobs(pinned.id))[0]?.fire_at.toISOString()).toBe(
-      '2026-06-15T13:00:00.000Z',
-    );
+    ]);
+    expect(alldayBefore.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T04:00:00.000Z']);
+    expect(pinnedBefore.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T13:00:00.000Z']);
+    expect(bobBefore.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T07:00:00.000Z']);
 
     // Reject invalid fixed-offset timeZone
     const badZone = await apiRequest(alice, 'PATCH', '/me', { timeZone: '+02:00' });
@@ -674,16 +723,23 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     const me = (await patchMe.json()) as Me;
     expect(me.timeZone).toBe('America/New_York');
 
-    // Floating & all-day jobs recomputed in America/New_York; pinned unchanged.
-    expect((await queryReminderJobs(floating.id))[0]?.fire_at.toISOString()).toBe(
-      '2026-06-15T13:00:00.000Z',
+    // Assert full pending set per task: Alice's floating & all-day jobs recomputed, pinned keeps
+    // exact same job identity & fire_at, and Bob's floating job is completely untouched.
+    const floatingAfter = (await queryReminderJobs(floating.id)).filter(
+      (j) => j.status === 'pending',
     );
-    expect((await queryReminderJobs(allday.id))[0]?.fire_at.toISOString()).toBe(
-      '2026-06-15T10:00:00.000Z',
+    const alldayAfter = (await queryReminderJobs(allday.id)).filter((j) => j.status === 'pending');
+    const pinnedAfter = (await queryReminderJobs(pinned.id)).filter((j) => j.status === 'pending');
+    const bobAfter = (await queryReminderJobs(bobFloating.id)).filter(
+      (j) => j.status === 'pending',
     );
-    expect((await queryReminderJobs(pinned.id))[0]?.fire_at.toISOString()).toBe(
-      '2026-06-15T13:00:00.000Z',
-    );
+
+    expect(floatingAfter.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T13:00:00.000Z']);
+    expect(alldayAfter.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T10:00:00.000Z']);
+    expect(pinnedAfter.map((j) => j.id)).toEqual(pinnedBefore.map((j) => j.id));
+    expect(pinnedAfter.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T13:00:00.000Z']);
+    expect(bobAfter.map((j) => j.id)).toEqual(bobBefore.map((j) => j.id));
+    expect(bobAfter.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T07:00:00.000Z']);
   });
 
   it('enforces optimistic concurrency (409), 60 s undo window, and task edit invalidating undo', async () => {
