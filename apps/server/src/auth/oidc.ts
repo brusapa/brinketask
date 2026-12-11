@@ -57,6 +57,9 @@ export class OidcProvider {
         },
       );
       configuration.timeout = REQUEST_TIMEOUT_SECONDS;
+      // By default openid-client trusts an ID token received from the token endpoint over TLS
+      // without checking its signature (OIDC Core 3.1.3.7). Verify it against the JWKS anyway.
+      client.enableNonRepudiationChecks(configuration);
       this.configuration = configuration;
       this.logger.info({ issuer: this.settings.issuer }, 'OIDC discovery succeeded');
       return configuration;
