@@ -41,7 +41,8 @@ describe('sanitizeRedirectTo', () => {
     ['/auth/callback?code=x', 'callback'],
     ['/auth', 'auth root'],
     [`/${'a'.repeat(2048)}`, 'overlong'],
-  ])('rejects %j (%s) with /', (input) => {
+  ])('rejects %j (%s) with /', (input, why) => {
+    expect(why).not.toBe('');
     expect(sanitizeRedirectTo(input)).toBe('/');
   });
 });
