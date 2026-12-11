@@ -101,15 +101,17 @@ pocket_id_api_init() {
 }
 
 # api METHOD PATH [JSON_BODY] -> prints the response body; fails on any non-2xx status.
+# The body is sent to curl on standard input, never as an argument: bodies can carry secrets and
+# process arguments are visible to every local user (ps, /proc/PID/cmdline).
 api() {
   local method=$1 path=$2 body=${3-} status
   local args=(--silent --show-error --globoff --max-time 30 --request "$method"
     --header @"$API_WORK_DIR/auth-header" --header 'Accept: application/json'
     --output "$API_WORK_DIR/response" --write-out '%{http_code}')
   if [[ -n $body ]]; then
-    args+=(--header 'Content-Type: application/json' --data-binary "$body")
+    args+=(--header 'Content-Type: application/json' --data-binary @-)
   fi
-  status=$(curl "${args[@]}" "$POCKET_ID_LOCAL$path")
+  status=$(curl "${args[@]}" "$POCKET_ID_LOCAL$path" <<<"$body")
   if [[ $status != 2?? ]]; then
     printf 'ERROR: %s %s -> HTTP %s\n' "$method" "$path" "$status" >&2
     cat "$API_WORK_DIR/response" >&2
