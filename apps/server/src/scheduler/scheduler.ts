@@ -57,22 +57,21 @@ interface PreparedDeliverySend {
 }
 
 async function finalizeJobIfAllDeliveriesTerminal(tx: Tx, jobId: string): Promise<void> {
-  const remaining = await tx
-    .select({ id: notificationDeliveries.id })
+  const deliveries = await tx
+    .select({ status: notificationDeliveries.status, error: notificationDeliveries.error })
     .from(notificationDeliveries)
-    .where(
-      and(
-        eq(notificationDeliveries.jobId, jobId),
-        sql`${notificationDeliveries.status} NOT IN ('accepted', 'gone', 'failed')`,
-      ),
-    )
-    .limit(1);
-  if (remaining.length === 0) {
-    await tx
-      .update(reminderJobs)
-      .set({ status: 'done', claimExpiresAt: null })
-      .where(and(eq(reminderJobs.id, jobId), eq(reminderJobs.status, 'dispatching')));
-  }
+    .where(eq(notificationDeliveries.jobId, jobId));
+  if (deliveries.length === 0) return;
+  const allTerminal = deliveries.every((d) =>
+    (TERMINAL_DELIVERY_STATUSES as readonly string[]).includes(d.status),
+  );
+  if (!allTerminal) return;
+
+  const hasExpiredDelivery = deliveries.some((d) => d.status === 'failed' && d.error === 'expired');
+  await tx
+    .update(reminderJobs)
+    .set({ status: hasExpiredDelivery ? 'expired' : 'done', claimExpiresAt: null })
+    .where(and(eq(reminderJobs.id, jobId), eq(reminderJobs.status, 'dispatching')));
 }
 
 export function computeRetryBackoffSeconds(attempts: number, retryAfterSeconds?: number): number {
@@ -291,18 +290,72 @@ export class ReminderScheduler {
 
         if (job.status === 'dispatching' && isOverdueExpired) {
           const existingDeliveries = await tx
+            .select({ status: notificationDeliveries.status })
+            .from(notificationDeliveries)
+            .where(eq(notificationDeliveries.jobId, job.id));
+
+          if (
+            existingDeliveries.length > 0 &&
+            existingDeliveries.every((d) =>
+              (TERMINAL_DELIVERY_STATUSES as readonly string[]).includes(d.status),
+            )
+          ) {
+            await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
+            continue;
+          }
+
+          const expiredDeliveries = await tx
+            .update(notificationDeliveries)
+            .set({
+              status: 'failed',
+              error: 'expired',
+              claimExpiresAt: null,
+              nextRetryAt: null,
+            })
+            .where(
+              and(
+                eq(notificationDeliveries.jobId, job.id),
+                sql`(${notificationDeliveries.status} = 'pending' OR (${notificationDeliveries.status} = 'sending' AND (${notificationDeliveries.claimExpiresAt} IS NULL OR ${notificationDeliveries.claimExpiresAt} <= ${nowIso}::timestamptz)))`,
+              ),
+            )
+            .returning({ id: notificationDeliveries.id });
+
+          const stillActive = await tx
             .select({ id: notificationDeliveries.id })
             .from(notificationDeliveries)
-            .where(eq(notificationDeliveries.jobId, job.id))
+            .where(
+              and(
+                eq(notificationDeliveries.jobId, job.id),
+                sql`${notificationDeliveries.status} NOT IN ('accepted', 'gone', 'failed')`,
+              ),
+            )
             .limit(1);
-          if (existingDeliveries.length === 0) {
+
+          const overdueSeconds = Math.floor(
+            (nowInstant.epochMilliseconds - fireAtInstant.epochMilliseconds) / 1000,
+          );
+          if (stillActive.length === 0) {
             await tx
               .update(reminderJobs)
               .set({ status: 'expired', claimedAt: nowTs, claimExpiresAt: null })
               .where(eq(reminderJobs.id, job.id));
             expired += 1;
-            continue;
+            this.logger.info(
+              {
+                jobId: job.id,
+                taskId: job.task_id,
+                overdueSeconds,
+                expiredDeliveries: expiredDeliveries.length,
+              },
+              'reminder job expired during recovery (overdue by more than 1 hour)',
+            );
+          } else {
+            await tx
+              .update(reminderJobs)
+              .set({ claimedAt: nowTs, claimExpiresAt: claimExpiresTs })
+              .where(eq(reminderJobs.id, job.id));
           }
+          continue;
         }
 
         await tx
@@ -447,6 +500,29 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
+        return null;
+      }
+
+      const expiryCutoff = nowInstant.subtract({ seconds: JOB_EXPIRY_OVERDUE_SECONDS });
+      const fireAtInstant = dbTimestampToInstant(job.fireAt);
+      if (Temporal.Instant.compare(fireAtInstant, expiryCutoff) < 0) {
+        await tx
+          .update(notificationDeliveries)
+          .set({
+            status: 'failed',
+            error: 'expired',
+            claimExpiresAt: null,
+            nextRetryAt: null,
+          })
+          .where(eq(notificationDeliveries.id, delivery.id));
+        await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
+        const overdueSeconds = Math.floor(
+          (nowInstant.epochMilliseconds - fireAtInstant.epochMilliseconds) / 1000,
+        );
+        this.logger.info(
+          { jobId: job.id, taskId: job.taskId, deliveryId: delivery.id, overdueSeconds },
+          'notification delivery expired before send (overdue by more than 1 hour)',
+        );
         return null;
       }
 
@@ -684,7 +760,16 @@ export class ReminderScheduler {
   private async finalizeCompletedJobs(): Promise<void> {
     await this.db.execute(sql`
       UPDATE reminder_jobs j
-      SET status = 'done', claim_expires_at = NULL
+      SET status = CASE
+            WHEN EXISTS (
+              SELECT 1 FROM notification_deliveries d
+              WHERE d.job_id = j.id
+                AND d.status = 'failed'
+                AND d.error = 'expired'
+            ) THEN 'expired'
+            ELSE 'done'
+          END,
+          claim_expires_at = NULL
       WHERE j.status = 'dispatching'
         AND EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.job_id = j.id)
         AND NOT EXISTS (

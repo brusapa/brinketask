@@ -1391,4 +1391,137 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     expect(followUp.sentDeliveries).toBe(0);
     expect(providerSendCount).toBe(2);
   });
+
+  it('overdue recovery (>1h) expires unfinished deliveries on dispatching jobs without sending and preserves terminal history', async () => {
+    const devA = await subscribeDevice(alice, 'overdue-a');
+    const devB = await subscribeDevice(alice, 'overdue-b');
+    const devC = await subscribeDevice(alice, 'overdue-c');
+
+    // Case 1: Restart with an overdue dispatching job (>1h past fire_at) that already has delivery rows
+    // (one accepted, one pending, one expired sending).
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Overdue restart recovery',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await taskRes.json()) as TaskDto;
+    const [job] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${task.id}`;
+
+    await sql`
+      UPDATE reminder_jobs
+      SET status = 'dispatching', claimed_at = '2026-06-01T07:00:00Z', claim_expires_at = '2026-06-01T07:02:00Z'
+      WHERE id = ${job!.id}
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, sent_at, status_code, tag)
+      VALUES ('01950000-0000-7000-8000-000000000401', ${job!.id}, ${devA.id}, 'accepted', 1, '2026-06-01T07:00:05Z', 201, ${`reminder:${job!.id}`})
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, next_retry_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000402', ${job!.id}, ${devB.id}, 'pending', 0, '2026-06-01T07:00:00Z', ${`reminder:${job!.id}`})
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, claim_expires_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000403', ${job!.id}, ${devC.id}, 'sending', 1, '2026-06-01T07:02:00Z', ${`reminder:${job!.id}`})
+    `;
+
+    capturedLogs.length = 0;
+    currentInstant = Temporal.Instant.from('2026-06-01T08:05:00Z'); // 1h 5m past fire_at
+    const tick1 = await scheduler.tick();
+    expect(tick1.expiredJobs).toBe(1);
+    expect(tick1.sentDeliveries).toBe(0);
+    expect(pushServer.requests).toHaveLength(0);
+
+    const [jobAfter1] = await sql<{ status: string; claim_expires_at: Date | null }[]>`
+      SELECT status, claim_expires_at FROM reminder_jobs WHERE id = ${job!.id}
+    `;
+    expect(jobAfter1).toEqual({ status: 'expired', claim_expires_at: null });
+
+    const deliveriesAfter1 = await sql<
+      {
+        subscription_id: string;
+        status: string;
+        error: string | null;
+        next_retry_at: Date | null;
+        claim_expires_at: Date | null;
+      }[]
+    >`
+      SELECT subscription_id, status, error, next_retry_at, claim_expires_at
+      FROM notification_deliveries
+      WHERE job_id = ${job!.id}
+      ORDER BY id ASC
+    `;
+    expect(deliveriesAfter1).toEqual([
+      {
+        subscription_id: devA.id,
+        status: 'accepted',
+        error: null,
+        next_retry_at: null,
+        claim_expires_at: null,
+      },
+      {
+        subscription_id: devB.id,
+        status: 'failed',
+        error: 'expired',
+        next_retry_at: null,
+        claim_expires_at: null,
+      },
+      {
+        subscription_id: devC.id,
+        status: 'failed',
+        error: 'expired',
+        next_retry_at: null,
+        claim_expires_at: null,
+      },
+    ]);
+
+    const logsText = capturedLogs.join('\n');
+    expect(logsText).toContain(job!.id);
+    expect(logsText).toContain('expired');
+    expect(logsText).not.toContain(vapid.privateKey);
+    expect(logsText).not.toContain(devB.endpoint);
+
+    // Case 2: Retrying delivery whose job lease has NOT expired yet, but fire_at is > 1h in the past at send time.
+    const taskRes2 = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Overdue retry cutoff',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task2 = (await taskRes2.json()) as TaskDto;
+    const [job2] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${task2.id}`;
+
+    await sql`
+      UPDATE reminder_jobs
+      SET status = 'dispatching', claimed_at = '2026-06-01T07:59:00Z', claim_expires_at = '2026-06-01T08:10:00Z'
+      WHERE id = ${job2!.id}
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, next_retry_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000404', ${job2!.id}, ${devB.id}, 'pending', 1, '2026-06-01T08:01:00Z', ${`reminder:${job2!.id}`})
+    `;
+
+    currentInstant = Temporal.Instant.from('2026-06-01T08:01:00Z'); // 1h 1m past fire_at, job lease still active
+    const tick2 = await scheduler.tick();
+    expect(tick2.sentDeliveries).toBe(0);
+    expect(pushServer.requests).toHaveLength(0);
+
+    const [del2] = await sql<{ status: string; error: string | null }[]>`
+      SELECT status, error FROM notification_deliveries WHERE job_id = ${job2!.id}
+    `;
+    expect(del2).toEqual({ status: 'failed', error: 'expired' });
+    const [job2After] = await sql<{ status: string; claim_expires_at: Date | null }[]>`
+      SELECT status, claim_expires_at FROM reminder_jobs WHERE id = ${job2!.id}
+    `;
+    expect(job2After).toEqual({ status: 'expired', claim_expires_at: null });
+  });
 });
