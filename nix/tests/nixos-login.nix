@@ -27,6 +27,7 @@ let
   # Browserless OIDC test driver executed inside the VM. Reads secrets from /run/secrets/ so they
   # never appear in process arguments or test-driver command lines.
   loginHelper = pkgs.writers.writePython3Bin "nixos-login-helper" { flakeIgnore = [ "E501" ]; } ''
+    import base64
     import http.client
     import json
     import os
@@ -382,22 +383,86 @@ let
         print("alice logout ok: POST /auth/logout=204 /api/v1/me=401")
 
 
+    def parse_json_lines(journal: str) -> list[dict]:
+        records: list[dict] = []
+        for line in journal.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                records.append(parsed)
+        return records
+
+
     def cmd_check_journals() -> None:
-        secrets = {
-            "oidc-client-secret": read_secret(CLIENT_SECRET_FILE),
-            "pocket-id-api-key": read_secret(API_KEY_FILE),
-            "pocket-id-encryption-key": read_secret(ENCRYPTION_KEY_FILE),
-        }
+        journals: dict[str, str] = {}
         for unit in ("brinketask.service", "pocket-id.service"):
             journal = subprocess.check_output(
                 ["journalctl", "-u", unit, "--output=cat", "--no-pager"],
                 text=True,
             )
             assert journal.strip(), f"journal for {unit} is unexpectedly empty"
+            journals[unit] = journal
+
+        # Require evidence that both services logged the actual OIDC traffic before scanning, so
+        # the secret scan cannot pass vacuously on systemd lifecycle messages alone.
+        pocket_id_token_entries = [
+            line
+            for line in journals["pocket-id.service"].splitlines()
+            if "HTTP request completed" in line and "method=POST" in line and "path=/api/oidc/token" in line
+        ]
+        assert len(pocket_id_token_entries) >= 1, (
+            "pocket-id.service journal has no /api/oidc/token request log entry"
+        )
+
+        brinketask_records = parse_json_lines(journals["brinketask.service"])
+        callback_entries = [
+            rec
+            for rec in brinketask_records
+            if rec.get("msg") == "request" and rec.get("path") == "/auth/callback"
+        ]
+        assert len(callback_entries) >= 1, (
+            "brinketask.service journal has no /auth/callback request log entry"
+        )
+
+        client_secret = read_secret(CLIENT_SECRET_FILE)
+        api_key = read_secret(API_KEY_FILE)
+        encryption_key = read_secret(ENCRYPTION_KEY_FILE)
+
+        client_id_quoted = urllib.parse.quote(CLIENT_ID, safe="")
+        client_secret_quoted = urllib.parse.quote(client_secret, safe="")
+        api_key_quoted = urllib.parse.quote(api_key, safe="")
+        basic_auth = base64.b64encode(
+            f"{CLIENT_ID}:{client_secret}".encode("utf-8")
+        ).decode("ascii")
+        basic_auth_quoted = base64.b64encode(
+            f"{client_id_quoted}:{client_secret_quoted}".encode("utf-8")
+        ).decode("ascii")
+        api_key_b64 = base64.b64encode(api_key.encode("utf-8")).decode("ascii")
+
+        secrets = {
+            "oidc-client-secret": client_secret,
+            "oidc-client-secret (basic)": basic_auth,
+            "oidc-client-secret (basic-urlencoded)": basic_auth_quoted,
+            "oidc-client-secret (urlencoded)": client_secret_quoted,
+            "pocket-id-api-key": api_key,
+            "pocket-id-api-key (base64)": api_key_b64,
+            "pocket-id-api-key (urlencoded)": api_key_quoted,
+            "pocket-id-encryption-key": encryption_key,
+        }
+        for unit, journal in journals.items():
             for label, secret in secrets.items():
                 count = journal.count(secret)
                 assert count == 0, f"{label} appeared {count} time(s) in {unit} journal"
-        print("journals ok: 0 secret occurrences in brinketask.service and pocket-id.service")
+        print(
+            f"journals ok: token_entries={len(pocket_id_token_entries)} "
+            f"callback_entries={len(callback_entries)} "
+            "0 secret occurrences in brinketask.service and pocket-id.service"
+        )
 
 
     COMMANDS = {
