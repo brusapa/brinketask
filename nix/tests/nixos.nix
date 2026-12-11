@@ -9,6 +9,8 @@
 
 let
   domain = "brinketask.test";
+  # Not a secret: only proves that variables from environmentFile reach the service.
+  envMarker = "BRINKETASK_TEST_MARKER=from-environment-file";
 
   # Generated at build time; only ever used inside the test VM.
   tlsCert = runCommand "brinketask-test-cert" { nativeBuildInputs = [ openssl ]; } ''
@@ -31,6 +33,16 @@ testers.runNixOSTest {
         publicUrl = "https://${domain}";
         database.createLocally = true;
         settings.BRINKETASK_LOG_LEVEL = "debug";
+        environmentFile = "/run/secrets/brinketask.env";
+      };
+
+      # A root-owned, owner-read-only environment file created at boot, as a secrets manager
+      # (sops-nix, agenix) would do. systemd reads it before dropping privileges.
+      systemd.tmpfiles.settings."10-brinketask-test"."/run/secrets/brinketask.env".f = {
+        user = "root";
+        group = "root";
+        mode = "0400";
+        argument = "${envMarker}";
       };
 
       services.nginx = {
@@ -88,6 +100,13 @@ testers.runNixOSTest {
         machine.succeed("systemctl show brinketask -p ProtectSystem | grep -qx ProtectSystem=strict")
         machine.succeed("ss -ltnH 'sport = :8080' | grep -q '127.0.0.1:8080'")
 
+    with subtest("environmentFile is loaded into the service environment"):
+        machine.succeed("stat -c '%U:%G %a' /run/secrets/brinketask.env | grep -qx 'root:root 400'")
+        machine.succeed(
+            "tr '\\0' '\\n' < /proc/$(systemctl show -p MainPID --value brinketask)/environ"
+            " | grep -qx '${envMarker}'"
+        )
+
     with subtest("health reports 503 when the database is unreachable"):
         psql = "sudo -u postgres psql -v ON_ERROR_STOP=1 -tAc"
         machine.succeed(
@@ -100,6 +119,9 @@ testers.runNixOSTest {
         )
         body = json.loads(machine.succeed(f"curl --silent {base}/healthz"))
         assert body["checks"]["database"]["status"] == "error", body
+        # Only a stable code reaches clients; the driver error stays in the journal.
+        assert body["checks"]["database"]["error"] in ("database_unreachable", "timeout"), body
+        machine.succeed("journalctl -u brinketask.service | grep -q 'health check failed'")
         machine.succeed(f"curl --fail --silent {base}/livez")
         machine.succeed(f"{psql} 'ALTER DATABASE brinketask ALLOW_CONNECTIONS true'")
         machine.wait_until_succeeds(f"curl --fail --silent {base}/healthz", timeout=60)
