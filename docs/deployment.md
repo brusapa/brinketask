@@ -237,11 +237,25 @@ DATABASE_URL=postgres://brinketask:secret@db.example.com:5432/brinketask
 
 ### Tests
 
-`nix flake check` boots a NixOS VM with the module (`database.createLocally = true`) behind nginx
-with a self-signed certificate and checks `/livez`, `/healthz`, the API and the SPA over HTTPS,
-that `/auth/login` redirects to the configured issuer (a static discovery document served by
-nginx) with the expected login cookie, that `/api/v1/me` answers 401 and the `Origin` check,
-that a variable from a root-owned `environmentFile` reaches the service, and the sanitized 503
-health response when PostgreSQL refuses connections. An evaluation-only check
-(`checks.module-eval`) proves that `environmentFile` accepts runtime path strings and rejects path
-literals and store paths, and that the `settings` assertions fire.
+`nix flake check` boots a NixOS VM (`checks.<system>.nixos`) with the module
+(`database.createLocally = true`) behind nginx with a self-signed certificate and checks `/livez`,
+`/healthz`, the API and the SPA over HTTPS, that `/auth/login` redirects to the configured issuer
+(a static discovery document served by nginx) with the expected login cookie, that `/api/v1/me`
+answers 401 and the `Origin` check, that a variable from a root-owned `environmentFile` reaches the
+service, and the sanitized 503 health response when PostgreSQL refuses connections.
+
+The identity provider integration itself is tested in a separate VM check
+(`checks.<system>.nixos-login`) against nixpkgs's `services.pocket-id` (v2.19.3 on nixos-26.11) and
+`services.brinketask`. It provisions secrets via root-owned files, seeds the group, users and
+confidential OIDC client through Pocket ID's v2 API, and drives the authorization-code + PKCE flow
+without a browser: checking member login and `__Host-` session cookie attributes, 403 rejection for
+non-members without creating a user, logout with `Origin` validation, and that neither the OIDC
+client secret nor the Pocket ID API key appears in either service's journal. Run it as part of
+`nix flake check` or on its own with:
+
+```sh
+nix build .#checks.x86_64-linux.nixos-login -L
+```
+
+An evaluation-only check (`checks.module-eval`) proves that `environmentFile` accepts runtime path
+strings and rejects path literals and store paths, and that the `settings` assertions fire.
