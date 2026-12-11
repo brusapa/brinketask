@@ -1631,6 +1631,63 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(dupInlineReminders.status).toBe(400);
     expect(await dupInlineReminders.json()).toEqual({ error: 'duplicate_reminder_ids' });
 
+    // 5. Mixed-case duplicate inline UUIDs return 400 (not 404), and case-only create retries return 200.
+    const mixedChecklistId = '01950000-0000-7abc-8def-0000000000a1';
+    const mixedDupChecklist = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Mixed-case dup checklist',
+      checklist: [
+        { id: mixedChecklistId, text: 'lower' },
+        { id: mixedChecklistId.toUpperCase(), text: 'upper' },
+      ],
+    });
+    expect(mixedDupChecklist.status).toBe(400);
+    expect(await mixedDupChecklist.json()).toEqual({ error: 'duplicate_checklist_item_ids' });
+
+    const mixedReminderId = '01950000-0000-7abc-8def-0000000000b2';
+    const mixedDupReminders = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Mixed-case dup reminders',
+      dateKind: 'datetime',
+      dueDate: '2026-06-15',
+      dueTime: '11:00',
+      reminders: [
+        { id: mixedReminderId, kind: 'offset', offsetMinutes: 0 },
+        { id: mixedReminderId.toUpperCase(), kind: 'offset', offsetMinutes: 15 },
+      ],
+    });
+    expect(mixedDupReminders.status).toBe(400);
+    expect(await mixedDupReminders.json()).toEqual({ error: 'duplicate_reminder_ids' });
+
+    const caseTaskId = '01950000-0000-7abc-8def-0000000000c3';
+    const caseChecklistId = '01950000-0000-7abc-8def-0000000000d4';
+    const caseReminderId = '01950000-0000-7abc-8def-0000000000e5';
+    const caseCreate = await apiRequest(alice, 'POST', '/tasks', {
+      id: caseTaskId,
+      listId: alice.inboxId,
+      title: 'Case-normalized retry',
+      dateKind: 'datetime',
+      dueDate: '2026-06-15',
+      dueTime: '12:00',
+      checklist: [{ id: caseChecklistId, text: 'item' }],
+      reminders: [{ id: caseReminderId, kind: 'offset', offsetMinutes: 10 }],
+    });
+    expect(caseCreate.status).toBe(201);
+    const caseCreateBody = (await caseCreate.json()) as TaskDto;
+
+    const caseRetry = await apiRequest(alice, 'POST', '/tasks', {
+      id: caseTaskId.toUpperCase(),
+      listId: alice.inboxId.toUpperCase(),
+      title: 'Case-normalized retry',
+      dateKind: 'datetime',
+      dueDate: '2026-06-15',
+      dueTime: '12:00',
+      checklist: [{ id: caseChecklistId.toUpperCase(), text: 'item' }],
+      reminders: [{ id: caseReminderId.toUpperCase(), kind: 'offset', offsetMinutes: 10 }],
+    });
+    expect(caseRetry.status).toBe(200);
+    expect(await caseRetry.json()).toEqual(caseCreateBody);
+
     // Confirm Bob's Inbox still only has his original task (none of the colliding POSTs created anything).
     const bobTasks = (await (
       await apiRequest(bob, 'GET', `/lists/${bob.inboxId}/tasks`)

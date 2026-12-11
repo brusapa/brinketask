@@ -19,11 +19,11 @@ function strictObjectError(invalidObjectCode: string) {
     issue.code === 'unrecognized_keys' ? 'unknown_field' : invalidObjectCode;
 }
 
-/** Any valid UUID string (used for lookups, references, and path parameters). Emits `'invalid_uuid'`. */
-export const uuidSchema = z.uuid({ error: 'invalid_uuid' });
+/** Any valid UUID string (used for lookups, references, and path parameters), normalized to lowercase. Emits `'invalid_uuid'`. */
+export const uuidSchema = z.uuid({ error: 'invalid_uuid' }).transform((v) => v.toLowerCase());
 
-/** UUIDv7 string for client-generated primary keys on create. Emits `'invalid_uuid'`. */
-export const uuidv7Schema = z.uuidv7({ error: 'invalid_uuid' });
+/** UUIDv7 string for client-generated primary keys on create, normalized to lowercase. Emits `'invalid_uuid'`. */
+export const uuidv7Schema = z.uuidv7({ error: 'invalid_uuid' }).transform((v) => v.toLowerCase());
 
 /** Task priority: 0 = none, 1 = low, 3 = medium, 5 = high (DATA-MODEL.md). */
 export const taskPrioritySchema = z.union(

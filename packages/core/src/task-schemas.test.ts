@@ -218,4 +218,71 @@ describe('task API schemas', () => {
       expect(dupReminders.error.issues[0]?.message).toBe('duplicate_reminder_ids');
     }
   });
+
+  it('normalizes validated UUIDs to lowercase and rejects mixed-case duplicates', () => {
+    const lowerV7 = '01950000-0000-7abc-8def-0000000000a1';
+    const upperV7 = lowerV7.toUpperCase();
+    const lowerV4 = '550e8400-e29b-41d4-a716-4466554400ab';
+    const upperV4 = lowerV4.toUpperCase();
+
+    expect(uuidSchema.parse(upperV4)).toBe(lowerV4);
+    expect(uuidv7Schema.parse(upperV7)).toBe(lowerV7);
+
+    const parsedTask = createTaskInputSchema.parse({
+      id: upperV7,
+      listId: upperV4,
+      title: 'Normalized IDs',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      checklist: [{ id: '01950000-0000-7ABC-8DEF-0000000000B2', text: 'item' }],
+      reminders: [
+        { id: '01950000-0000-7ABC-8DEF-0000000000C3', kind: 'offset', offsetMinutes: 5 },
+      ],
+    });
+    expect(parsedTask.id).toBe(lowerV7);
+    expect(parsedTask.listId).toBe(lowerV4);
+    expect(parsedTask.checklist?.[0]?.id).toBe('01950000-0000-7abc-8def-0000000000b2');
+    expect(parsedTask.reminders?.[0]?.id).toBe('01950000-0000-7abc-8def-0000000000c3');
+
+    expect(updateTaskInputSchema.parse({ version: 1, listId: upperV4 }).listId).toBe(lowerV4);
+    expect(undoTaskInputSchema.parse({ completionId: upperV4 }).completionId).toBe(lowerV4);
+
+    const dupChecklist = createTaskInputSchema.safeParse({
+      listId: LIST_ID,
+      title: 'mixed-case dup checklist',
+      checklist: [
+        { id: lowerV7, text: 'a' },
+        { id: upperV7, text: 'b' },
+      ],
+    });
+    expect(dupChecklist.success).toBe(false);
+    if (!dupChecklist.success) {
+      expect(dupChecklist.error.issues[0]?.message).toBe('duplicate_checklist_item_ids');
+    }
+
+    const dupReminders = createTaskInputSchema.safeParse({
+      listId: LIST_ID,
+      title: 'mixed-case dup reminders',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [
+        { id: lowerV7, kind: 'offset', offsetMinutes: 0 },
+        { id: upperV7, kind: 'offset', offsetMinutes: 10 },
+      ],
+    });
+    expect(dupReminders.success).toBe(false);
+    if (!dupReminders.success) {
+      expect(dupReminders.error.issues[0]?.message).toBe('duplicate_reminder_ids');
+    }
+
+    const dupReorder = reorderChecklistInputSchema.safeParse({
+      itemIds: [lowerV4, upperV4],
+    });
+    expect(dupReorder.success).toBe(false);
+    if (!dupReorder.success) {
+      expect(dupReorder.error.issues[0]?.message).toBe('duplicate_item_ids');
+    }
+  });
 });
