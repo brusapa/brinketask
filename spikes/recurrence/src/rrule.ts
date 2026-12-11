@@ -4,14 +4,16 @@
  * (no legacy `Date`).
  *
  * Implements BrinkeTask SPEC-MVP §5.4 and P0-S1 review decisions:
- * - Frequencies: DAILY, WEEKLY, MONTHLY, YEARLY with INTERVAL in 1..999.
+ * - Frequencies: DAILY, WEEKLY, MONTHLY, YEARLY with INTERVAL capped within the
+ *   200-year horizon (DAILY/WEEKLY/MONTHLY in 1..999, YEARLY in 1..200).
  * - Calendar scaling (RFC 7529): optional RSCALE=GREGORIAN with SKIP=OMIT|BACKWARD
  *   (default OMIT). Day 29-31 clamping to the last day of the month happens ONLY
  *   when SKIP=BACKWARD; without it, standard RFC 5545 omit semantics apply.
  * - Selectors: BYDAY (weekdays or ordinal weekdays like 1MO, -1FR),
  *   BYMONTHDAY (1..31 or -1 for last day of month), BYMONTH (1..12), WKST (default MO).
  * - Bounds: COUNT (1..10000) or UNTIL (inclusive civil date YYYYMMDD, no Z, year <= 2200).
- * - Horizon cap: anchor + 200 years (default), raising RecurrenceExhaustedError.
+ * - Horizon cap: anchor + 200 years (default), raising RecurrenceExhaustedError for
+ *   non-completion searches (e.g. `iterateCivilDates`, `assertHasOccurrence`, previews).
  */
 
 export type RRuleFreq = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
@@ -25,10 +27,33 @@ export type WeekdayCode = 'MO' | 'TU' | 'WE' | 'TH' | 'FR' | 'SA' | 'SU';
 /** ISO 8601 day of week: 1 = Monday .. 7 = Sunday (matches Temporal.PlainDate.dayOfWeek). */
 export type IsoWeekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
+export type RRulePartKey =
+  | 'RSCALE'
+  | 'SKIP'
+  | 'FREQ'
+  | 'INTERVAL'
+  | 'BYDAY'
+  | 'BYMONTHDAY'
+  | 'BYMONTH'
+  | 'WKST'
+  | 'COUNT'
+  | 'UNTIL';
+
 export const MAX_RRULE_INTERVAL = 999;
 export const MAX_RRULE_COUNT = 10_000;
 export const MAX_RRULE_UNTIL_YEAR = 2200;
 export const DEFAULT_HORIZON_YEARS = 200;
+
+/**
+ * Maximum INTERVAL per FREQ so that `INTERVAL × FREQ unit` never exceeds the
+ * 200-year calendar horizon (while still bounded by `MAX_RRULE_INTERVAL = 999`).
+ */
+export const MAX_RRULE_INTERVAL_BY_FREQ: Readonly<Record<RRuleFreq, number>> = {
+  DAILY: MAX_RRULE_INTERVAL,
+  WEEKLY: MAX_RRULE_INTERVAL,
+  MONTHLY: MAX_RRULE_INTERVAL,
+  YEARLY: DEFAULT_HORIZON_YEARS,
+};
 
 export interface ByDayRule {
   /** Optional ordinal position within month/year: 1..5 or -5..-1. Undefined = every matching weekday. */
@@ -47,6 +72,12 @@ export interface ParsedRRule {
   readonly wkst: WeekdayCode;
   readonly count?: number;
   readonly until?: Temporal.PlainDate;
+  /**
+   * Explicit RRULE part keys present in the parsed source string.
+   * Used by `validateRepeatFromRule` to enforce the `repeat_from=completion` allowlist
+   * even when a disallowed part matches its default (e.g. `WKST=MO`, `RSCALE=GREGORIAN;SKIP=OMIT`).
+   */
+  readonly presentParts?: readonly RRulePartKey[];
 }
 
 export class RecurrenceValidationError extends Error {
@@ -332,9 +363,10 @@ export function parseRRule(input: string): ParsedRRule {
   const freq = freqRaw as RRuleFreq;
 
   const intervalRaw = parts.get('INTERVAL');
+  const maxInterval = MAX_RRULE_INTERVAL_BY_FREQ[freq];
   const interval =
     intervalRaw !== undefined
-      ? parseBoundedPositiveInt(intervalRaw, 'INTERVAL', MAX_RRULE_INTERVAL)
+      ? parseBoundedPositiveInt(intervalRaw, 'INTERVAL', maxInterval)
       : 1;
 
   const wkstRaw = parts.get('WKST');
@@ -382,6 +414,8 @@ export function parseRRule(input: string): ParsedRRule {
   const byMonthDay = byMonthDayRaw !== undefined ? parseByMonthDay(byMonthDayRaw) : undefined;
   const byMonth = byMonthRaw !== undefined ? parseByMonth(byMonthRaw) : undefined;
 
+  const presentParts = [...parts.keys()] as RRulePartKey[];
+
   return {
     ...(rscale !== undefined ? { rscale } : {}),
     skip,
@@ -393,6 +427,7 @@ export function parseRRule(input: string): ParsedRRule {
     ...(byMonth !== undefined ? { byMonth } : {}),
     ...(count !== undefined ? { count } : {}),
     ...(until !== undefined ? { until } : {}),
+    presentParts,
   };
 }
 
@@ -452,12 +487,10 @@ export type EditorRRulePreset =
     } & EditorRRuleBounds)
   | ({
       readonly preset: 'monthly';
-      /** Anchor day of month (1..31); if >= 29, emits RSCALE=GREGORIAN;SKIP=BACKWARD. */
-      readonly anchorDay?: number;
     } & EditorRRuleBounds)
   | ({
       readonly preset: 'monthly_on_day';
-      /** Day of month (1..31, or -1 for last day). Days 29..31 emit RSCALE=GREGORIAN;SKIP=BACKWARD. */
+      /** Day of month (1..31, or -1 for last day). */
       readonly day: number;
     } & EditorRRuleBounds)
   | ({
@@ -466,14 +499,11 @@ export type EditorRRulePreset =
     } & EditorRRuleBounds)
   | ({
       readonly preset: 'yearly';
-      /** Anchor month (1..12) and day (1..31); Feb 29 emits RSCALE=GREGORIAN;SKIP=BACKWARD. */
-      readonly anchorMonth?: number;
-      readonly anchorDay?: number;
     } & EditorRRuleBounds)
   | ({
       readonly preset: 'yearly_on_date';
       readonly month: number;
-      /** Day of month (1..31, or -1 for last day). Feb 29 emits RSCALE=GREGORIAN;SKIP=BACKWARD. */
+      /** Day of month (1..31, or -1 for last day). */
       readonly day: number;
     } & EditorRRuleBounds)
   | ({
@@ -484,18 +514,25 @@ export type EditorRRulePreset =
 
 /**
  * Builds the canonical, interoperable RFC 5545 / RFC 7529 stored RRULE string
- * for BrinkeTask editor presets.
+ * for BrinkeTask editor presets (`repeat_from=due`).
  *
- * Rules whose day can be missing in shorter months (monthly day 29..31 or
- * yearly Feb 29) automatically include `RSCALE=GREGORIAN;SKIP=BACKWARD`.
+ * Monthly and yearly presets unconditionally emit `RSCALE=GREGORIAN;SKIP=BACKWARD`
+ * (including implicit-day `monthly` / `yearly` presets) so clamping never silently
+ * drops when an anchor falls on day 29–31 or Feb 29.
  */
 export function buildEditorRRule(preset: EditorRRulePreset): string {
   const interval = 'interval' in preset && preset.interval !== undefined ? preset.interval : 1;
   const count = preset.count;
   const until = preset.until;
 
-  if (!Number.isSafeInteger(interval) || interval < 1 || interval > MAX_RRULE_INTERVAL) {
-    throw new RRuleParseError(`INTERVAL must be in 1..${MAX_RRULE_INTERVAL}, got ${interval}`);
+  const isYearly =
+    preset.preset === 'yearly' ||
+    preset.preset === 'yearly_on_date' ||
+    preset.preset === 'yearly_on_weekday';
+  const maxInterval = isYearly ? MAX_RRULE_INTERVAL_BY_FREQ.YEARLY : MAX_RRULE_INTERVAL;
+
+  if (!Number.isSafeInteger(interval) || interval < 1 || interval > maxInterval) {
+    throw new RRuleParseError(`INTERVAL must be in 1..${maxInterval}, got ${interval}`);
   }
   if (count !== undefined && until !== undefined) {
     throw new RRuleParseError('COUNT and UNTIL are mutually exclusive in RFC 5545');
@@ -553,10 +590,10 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
       };
       break;
 
-    case 'monthly': {
-      const clamp = preset.anchorDay !== undefined && preset.anchorDay >= 29;
+    case 'monthly':
       candidate = {
-        ...(clamp ? { rscale: 'GREGORIAN' as const, skip: 'BACKWARD' as const } : { skip: 'OMIT' as const }),
+        rscale: 'GREGORIAN',
+        skip: 'BACKWARD',
         freq: 'MONTHLY',
         interval,
         wkst: 'MO',
@@ -564,7 +601,6 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
         ...(until !== undefined ? { until } : {}),
       };
       break;
-    }
 
     case 'monthly_on_day': {
       if (!Number.isSafeInteger(preset.day) || (preset.day !== -1 && (preset.day < 1 || preset.day > 31))) {
@@ -572,9 +608,9 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
           `BYMONTHDAY value must be 1..31 or -1 (last day of month), got ${preset.day}`,
         );
       }
-      const clamp = preset.day >= 29;
       candidate = {
-        ...(clamp ? { rscale: 'GREGORIAN' as const, skip: 'BACKWARD' as const } : { skip: 'OMIT' as const }),
+        rscale: 'GREGORIAN',
+        skip: 'BACKWARD',
         freq: 'MONTHLY',
         interval,
         byMonthDay: [preset.day],
@@ -587,7 +623,8 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
 
     case 'monthly_on_weekday':
       candidate = {
-        skip: 'OMIT',
+        rscale: 'GREGORIAN',
+        skip: 'BACKWARD',
         freq: 'MONTHLY',
         interval,
         byDay: [preset.byDay],
@@ -597,10 +634,10 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
       };
       break;
 
-    case 'yearly': {
-      const clamp = preset.anchorMonth === 2 && preset.anchorDay === 29;
+    case 'yearly':
       candidate = {
-        ...(clamp ? { rscale: 'GREGORIAN' as const, skip: 'BACKWARD' as const } : { skip: 'OMIT' as const }),
+        rscale: 'GREGORIAN',
+        skip: 'BACKWARD',
         freq: 'YEARLY',
         interval,
         wkst: 'MO',
@@ -608,7 +645,6 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
         ...(until !== undefined ? { until } : {}),
       };
       break;
-    }
 
     case 'yearly_on_date': {
       if (!Number.isSafeInteger(preset.month) || preset.month < 1 || preset.month > 12) {
@@ -623,9 +659,9 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
           `Day ${preset.day} is not valid for month ${preset.month} (expected 1..${maxDay} or -1)`,
         );
       }
-      const clamp = preset.month === 2 && preset.day === 29;
       candidate = {
-        ...(clamp ? { rscale: 'GREGORIAN' as const, skip: 'BACKWARD' as const } : { skip: 'OMIT' as const }),
+        rscale: 'GREGORIAN',
+        skip: 'BACKWARD',
         freq: 'YEARLY',
         interval,
         byMonth: [preset.month],
@@ -639,7 +675,8 @@ export function buildEditorRRule(preset: EditorRRulePreset): string {
 
     case 'yearly_on_weekday':
       candidate = {
-        skip: 'OMIT',
+        rscale: 'GREGORIAN',
+        skip: 'BACKWARD',
         freq: 'YEARLY',
         interval,
         byMonth: [preset.month],
@@ -962,4 +999,38 @@ export function* iterateCivilDates(
     }
   }
   throw new RecurrenceExhaustedError(`Recurrence exceeded safety cap of ${maxPeriods} periods`);
+}
+
+export interface AssertHasOccurrenceOptions {
+  readonly horizonYears?: number;
+  readonly maxPeriods?: number;
+}
+
+/**
+ * Create/update-time validation helper: verifies that `rule` produces at least one
+ * civil occurrence on or after `anchor` within the calendar horizon (and on or before
+ * `UNTIL`, if set).
+ *
+ * Throws `RecurrenceExhaustedError` if no occurrence exists within the horizon, or
+ * `RRuleParseError` if a string rule fails parsing.
+ */
+export function assertHasOccurrence(
+  rule: ParsedRRule | string,
+  anchor: Temporal.PlainDate,
+  options: AssertHasOccurrenceOptions = {},
+): void {
+  const parsed = typeof rule === 'string' ? parseRRule(rule) : rule;
+  const gen = iterateCivilDates(parsed, anchor, {
+    ...(parsed.until !== undefined ? { until: parsed.until } : {}),
+    ...(options.horizonYears !== undefined ? { horizonYears: options.horizonYears } : {}),
+    ...(options.maxPeriods !== undefined ? { maxPeriods: options.maxPeriods } : {}),
+  });
+  const first = gen.next();
+  if (first.done || first.value === undefined) {
+    throw new RecurrenceExhaustedError(
+      `Recurrence rule "${formatRRule(parsed)}" yields no occurrence on or after ${anchor.toString()}${
+        parsed.until !== undefined ? ` on or before UNTIL=${parsed.until.toString()}` : ''
+      }`,
+    );
+  }
 }

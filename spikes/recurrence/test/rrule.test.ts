@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assertHasOccurrence,
   buildEditorRRule,
   formatRRule,
   iterateCivilDates,
@@ -33,7 +34,10 @@ describe('parseRRule & formatRRule', () => {
     { name: 'yearly with BYMONTH and ordinal BYDAY', input: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH', canonical: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH' },
     { name: 'yearly with BYMONTHDAY without BYMONTH (all 12 months)', input: 'FREQ=YEARLY;BYMONTHDAY=1', canonical: 'FREQ=YEARLY;BYMONTHDAY=1' },
     { name: 'count bound at max (10000)', input: 'FREQ=DAILY;COUNT=10000', canonical: 'FREQ=DAILY;COUNT=10000' },
-    { name: 'interval bound at max (999)', input: 'FREQ=DAILY;INTERVAL=999', canonical: 'FREQ=DAILY;INTERVAL=999' },
+    { name: 'daily interval bound at max (999)', input: 'FREQ=DAILY;INTERVAL=999', canonical: 'FREQ=DAILY;INTERVAL=999' },
+    { name: 'weekly interval bound at max (999)', input: 'FREQ=WEEKLY;INTERVAL=999', canonical: 'FREQ=WEEKLY;INTERVAL=999' },
+    { name: 'monthly interval bound at max (999)', input: 'FREQ=MONTHLY;INTERVAL=999', canonical: 'FREQ=MONTHLY;INTERVAL=999' },
+    { name: 'yearly interval bound at 200-year horizon (200)', input: 'FREQ=YEARLY;INTERVAL=200', canonical: 'FREQ=YEARLY;INTERVAL=200' },
     { name: 'until civil date bound at max year (2200)', input: 'FREQ=DAILY;UNTIL=22001231', canonical: 'FREQ=DAILY;UNTIL=22001231' },
     { name: 'interval=1 omitted in canonical', input: 'FREQ=DAILY;INTERVAL=1', canonical: 'FREQ=DAILY' },
     { name: 'wkst=MO omitted in canonical', input: 'FREQ=WEEKLY;WKST=MO;BYDAY=MO', canonical: 'FREQ=WEEKLY;BYDAY=MO' },
@@ -53,6 +57,20 @@ describe('parseRRule & formatRRule', () => {
     expect(parseRRule('RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=31').skip).toBe('BACKWARD');
   });
 
+  it('records explicit presentParts including default-valued WKST and RSCALE/SKIP', () => {
+    expect(parseRRule('FREQ=WEEKLY;WKST=MO').presentParts).toEqual(['FREQ', 'WKST']);
+    expect(parseRRule('RSCALE=GREGORIAN;SKIP=OMIT;FREQ=MONTHLY').presentParts).toEqual([
+      'RSCALE',
+      'SKIP',
+      'FREQ',
+    ]);
+    expect(parseRRule('FREQ=DAILY;INTERVAL=2;COUNT=5').presentParts).toEqual([
+      'FREQ',
+      'INTERVAL',
+      'COUNT',
+    ]);
+  });
+
   const invalidCases: ReadonlyArray<{ readonly name: string; readonly input: string }> = [
     { name: 'empty string', input: '' },
     { name: 'missing FREQ', input: 'INTERVAL=2' },
@@ -60,6 +78,10 @@ describe('parseRRule & formatRRule', () => {
     { name: 'INTERVAL=0', input: 'FREQ=DAILY;INTERVAL=0' },
     { name: 'negative INTERVAL', input: 'FREQ=DAILY;INTERVAL=-2' },
     { name: 'INTERVAL above max (1000)', input: 'FREQ=DAILY;INTERVAL=1000' },
+    { name: 'MONTHLY INTERVAL above max (1000)', input: 'FREQ=MONTHLY;INTERVAL=1000' },
+    { name: 'YEARLY INTERVAL above 200-year horizon (201)', input: 'FREQ=YEARLY;INTERVAL=201' },
+    { name: 'YEARLY INTERVAL=300 rejected at parse time (exceeds 200-year horizon)', input: 'FREQ=YEARLY;INTERVAL=300;COUNT=5' },
+    { name: 'YEARLY INTERVAL=400 rejected at parse time (exceeds 200-year horizon)', input: 'FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;COUNT=2' },
     { name: 'huge INTERVAL (999999999)', input: 'FREQ=DAILY;INTERVAL=999999999' },
     { name: 'COUNT=0', input: 'FREQ=DAILY;COUNT=0' },
     { name: 'COUNT above max (10001)', input: 'FREQ=DAILY;COUNT=10001' },
@@ -150,29 +172,24 @@ describe('buildEditorRRule (canonical stored presets)', () => {
       expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=29',
     },
     {
-      name: 'Monthly on day 15 omits RSCALE/SKIP',
+      name: 'Monthly on day 15 unconditionally emits RSCALE=GREGORIAN;SKIP=BACKWARD',
       preset: { preset: 'monthly_on_day', day: 15 },
-      expected: 'FREQ=MONTHLY;BYMONTHDAY=15',
+      expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=15',
     },
     {
-      name: 'Monthly on last day (-1) omits RSCALE/SKIP',
+      name: 'Monthly on last day (-1) unconditionally emits RSCALE=GREGORIAN;SKIP=BACKWARD',
       preset: { preset: 'monthly_on_day', day: -1 },
-      expected: 'FREQ=MONTHLY;BYMONTHDAY=-1',
+      expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=-1',
     },
     {
-      name: 'Monthly implicit with anchorDay 31 emits RSCALE=GREGORIAN;SKIP=BACKWARD',
-      preset: { preset: 'monthly', anchorDay: 31 },
+      name: 'Monthly implicit unconditionally emits RSCALE=GREGORIAN;SKIP=BACKWARD',
+      preset: { preset: 'monthly' },
       expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY',
     },
     {
-      name: 'Monthly implicit with anchorDay 15 omits RSCALE/SKIP',
-      preset: { preset: 'monthly', anchorDay: 15 },
-      expected: 'FREQ=MONTHLY',
-    },
-    {
-      name: 'Monthly on last Friday',
+      name: 'Monthly on last Friday unconditionally emits RSCALE=GREGORIAN;SKIP=BACKWARD',
       preset: { preset: 'monthly_on_weekday', byDay: { nth: -1, weekday: 'FR' } },
-      expected: 'FREQ=MONTHLY;BYDAY=-1FR',
+      expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYDAY=-1FR',
     },
     {
       name: 'Yearly on Feb 29 emits RFC 7529 RSCALE=GREGORIAN;SKIP=BACKWARD',
@@ -180,24 +197,24 @@ describe('buildEditorRRule (canonical stored presets)', () => {
       expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29',
     },
     {
-      name: 'Yearly on Jan 31 omits RSCALE/SKIP',
+      name: 'Yearly on Jan 31 unconditionally emits RSCALE=GREGORIAN;SKIP=BACKWARD',
       preset: { preset: 'yearly_on_date', month: 1, day: 31 },
-      expected: 'FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=31',
+      expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=31',
     },
     {
-      name: 'Yearly implicit on Feb 29 emits RSCALE=GREGORIAN;SKIP=BACKWARD',
-      preset: { preset: 'yearly', anchorMonth: 2, anchorDay: 29 },
+      name: 'Yearly implicit unconditionally emits RSCALE=GREGORIAN;SKIP=BACKWARD',
+      preset: { preset: 'yearly' },
       expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY',
     },
     {
-      name: 'Yearly 4th Thursday of November with UNTIL',
+      name: 'Yearly 4th Thursday of November with UNTIL unconditionally emits RSCALE=GREGORIAN;SKIP=BACKWARD',
       preset: {
         preset: 'yearly_on_weekday',
         month: 11,
         byDay: { nth: 4, weekday: 'TH' },
         until: pd('20301231'),
       },
-      expected: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;UNTIL=20301231',
+      expected: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;UNTIL=20301231',
     },
   ];
 
@@ -214,10 +231,11 @@ describe('buildEditorRRule (canonical stored presets)', () => {
     );
     expect(() => buildEditorRRule({ preset: 'monthly_on_day', day: -2 })).toThrow(RRuleParseError);
     expect(() => buildEditorRRule({ preset: 'daily', interval: 1000 })).toThrow(RRuleParseError);
+    expect(() => buildEditorRRule({ preset: 'yearly', interval: 201 })).toThrow(RRuleParseError);
   });
 });
 
-describe('iterateCivilDates horizon cap & exhaustion', () => {
+describe('iterateCivilDates horizon cap, exhaustion & assertHasOccurrence', () => {
   it('raises typed RecurrenceExhaustedError (never raw RangeError) for unsatisfiable FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU from 2027', () => {
     const rule = parseRRule('FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU');
     const gen = iterateCivilDates(rule, pd('2027-01-01'));
@@ -231,7 +249,7 @@ describe('iterateCivilDates horizon cap & exhaustion', () => {
   });
 
   it('terminates cleanly without throwing when UNTIL precedes next period', () => {
-    const rule = parseRRule('FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;UNTIL=20260228');
+    const rule = parseRRule('FREQ=YEARLY;INTERVAL=200;BYMONTH=2;BYDAY=5MO;UNTIL=20260228');
     const yielded = [
       ...iterateCivilDates(rule, pd('2026-02-01'), {
         after: pd('2026-02-01'),
@@ -239,6 +257,37 @@ describe('iterateCivilDates horizon cap & exhaustion', () => {
       }),
     ];
     expect(yielded).toEqual([]);
+  });
+
+  it('assertHasOccurrence rejects rules yielding no occurrence within the horizon (e.g. BYMONTH=2;BYDAY=5SU from 2027)', () => {
+    expect(() =>
+      assertHasOccurrence('FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU', pd('2027-01-01')),
+    ).toThrow(RecurrenceExhaustedError);
+
+    expect(() =>
+      assertHasOccurrence(parseRRule('FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=31'), pd('2026-01-01')),
+    ).toThrow(RecurrenceExhaustedError);
+
+    expect(() =>
+      assertHasOccurrence('FREQ=MONTHLY;BYMONTHDAY=31;UNTIL=20260228', pd('2026-02-01')),
+    ).toThrow(RecurrenceExhaustedError);
+
+    expect(() => assertHasOccurrence('FREQ=YEARLY;INTERVAL=300', pd('2026-01-01'))).toThrow(
+      RRuleParseError,
+    );
+  });
+
+  it('assertHasOccurrence accepts satisfiable rules (including leap-year 5th Sunday from 2028)', () => {
+    // 2032-02-29 is a Sunday (5th Sunday of Feb), reachable in 1 step from 2028
+    expect(() =>
+      assertHasOccurrence('FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU', pd('2028-01-01')),
+    ).not.toThrow();
+    expect(() =>
+      assertHasOccurrence('FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29', pd('2026-01-01')),
+    ).not.toThrow();
+    expect(() =>
+      assertHasOccurrence(parseRRule('FREQ=DAILY'), pd('2026-01-01')),
+    ).not.toThrow();
   });
 
   it('defensively omits nonexistent negative days if passed programmatically (never clamps to day 1)', () => {
