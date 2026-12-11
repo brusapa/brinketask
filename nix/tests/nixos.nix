@@ -120,9 +120,14 @@ testers.runNixOSTest {
         body = json.loads(machine.succeed(f"curl --fail --silent {base}/livez"))
         assert body == {"status": "ok"}, body
 
-    with subtest("health (database) through the HTTPS proxy"):
+    with subtest("health (database + scheduler) through the HTTPS proxy"):
         body = json.loads(machine.succeed(f"curl --fail --silent {base}/healthz"))
         assert body["status"] == "ok", body
+        assert body["checks"]["database"]["status"] == "ok", body
+        assert body["checks"]["scheduler"] == {
+            "status": "unconfigured",
+            "reason": "push_not_configured",
+        }, body
 
     with subtest("API and SPA through the HTTPS proxy"):
         meta = json.loads(machine.succeed(f"curl --fail --silent {base}/api/v1/meta"))
@@ -133,7 +138,7 @@ testers.runNixOSTest {
     with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 3"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 4"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
@@ -142,6 +147,12 @@ testers.runNixOSTest {
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
             "\"SELECT to_regclass('public.tasks') IS NOT NULL AND to_regclass('public.reminder_jobs') IS NOT NULL\" | grep -qx t"
+        )
+        machine.succeed(
+            "sudo -u postgres psql -d brinketask -tAc "
+            "\"SELECT to_regclass('public.push_subscriptions') IS NOT NULL "
+            "AND to_regclass('public.notification_deliveries') IS NOT NULL "
+            "AND to_regclass('public.notification_action_tokens') IS NOT NULL\" | grep -qx t"
         )
 
     with subtest("/auth/login redirects to the configured identity provider"):

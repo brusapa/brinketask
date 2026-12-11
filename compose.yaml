@@ -42,6 +42,12 @@ services:
       BRINKETASK_OIDC_ISSUER: ${OIDC_ISSUER:-}
       BRINKETASK_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       BRINKETASK_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      # Web Push (VAPID) and reminder scheduler; see docs/deployment.md.
+      # Omit all three VAPID variables to run without push notifications.
+      BRINKETASK_VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      BRINKETASK_VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      BRINKETASK_VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      BRINKETASK_SCHEDULER: ${BRINKETASK_SCHEDULER:-true}
     ports:
       - '127.0.0.1:8080:8080'
     # The app writes nothing to disk: read-only root, no capabilities, no privilege escalation.

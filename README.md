@@ -91,6 +91,10 @@ Only through environment variables. Secrets also accept a `<NAME>_FILE` variant 
 | `BRINKETASK_OIDC_ALLOWED_GROUP` | `brinketask` | Only users with this group in the `groups` claim may log in |
 | `BRINKETASK_DEFAULT_TIME_ZONE` | `Europe/Madrid` | Time zone of new users (an IANA region zone, not a fixed offset) |
 | `BRINKETASK_TRUST_PROXY` | — | IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is trusted (comma-separated) |
+| `BRINKETASK_SCHEDULER` | `true` | Run the in-process reminder scheduler loop (`false` disables claiming/sending on this replica) |
+| `BRINKETASK_VAPID_PUBLIC_KEY` | — | Base64url P-256 public VAPID key for Web Push (set all three `VAPID_*` vars or none) |
+| `BRINKETASK_VAPID_PRIVATE_KEY` (`_FILE`) | — | Base64url P-256 private VAPID key for Web Push (rotating keys invalidates all subscriptions) |
+| `BRINKETASK_VAPID_SUBJECT` | — | VAPID contact URI (`mailto:` or `https://`) |
 | `BRINKETASK_MIGRATE` | `true` | Apply database migrations at startup (under a Postgres advisory lock) |
 | `BRINKETASK_STATIC_DIR` | bundled web assets | Directory with the built SPA |
 | `BRINKETASK_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
