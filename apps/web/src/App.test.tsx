@@ -25,6 +25,17 @@ const alice = {
   locale: 'en',
 };
 
+function mockSignedIn(profile: Omit<typeof alice, 'displayName'> & { displayName: string | null } = alice) {
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/v1/me') return Promise.resolve(Response.json(profile));
+    if (path === '/api/v1/lists') return Promise.resolve(Response.json({ lists: [] }));
+    if (path === '/auth/logout') return Promise.resolve(new Response(null, { status: 204 }));
+    throw new Error('Unexpected request');
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
 describe('App', () => {
   it('shows a Sign in link to /auth/login without a session', async () => {
     const fetchMock = vi.fn(() =>
@@ -41,12 +52,7 @@ describe('App', () => {
   });
 
   it('shows the display name and signs out', async () => {
-    const fetchMock = vi.fn((input: string) =>
-      Promise.resolve(
-        input === '/auth/logout' ? new Response(null, { status: 204 }) : Response.json(alice),
-      ),
-    );
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = mockSignedIn();
 
     await renderApp();
 
@@ -60,19 +66,13 @@ describe('App', () => {
   });
 
   it('falls back to the email when there is no display name', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.resolve(Response.json({ ...alice, displayName: null }))),
-    );
+    mockSignedIn({ ...alice, displayName: null });
     await renderApp();
     expect(await screen.findByText('Signed in as alice@example.com')).toBeInTheDocument();
   });
 
   it('accepts a server-returned timeZone string without browser ICU re-validation', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.resolve(Response.json({ ...alice, timeZone: 'Future/New_Zone' }))),
-    );
+    mockSignedIn({ ...alice, timeZone: 'Future/New_Zone' });
     await renderApp();
     expect(await screen.findByText('Signed in as Alice Test')).toBeInTheDocument();
   });
