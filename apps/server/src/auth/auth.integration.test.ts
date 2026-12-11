@@ -425,6 +425,51 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
       expect(body).toContain('access_denied');
       expect(body).not.toContain('<b>no</b>');
       expect(await sql`SELECT * FROM oidc_login_states`).toHaveLength(0);
+      expect(cookieValue(response, LOGIN_BINDING_COOKIE)).toBe(''); // cleared once consumed
+    });
+
+    it('shows the invalid-state page, not the IdP error page, for an error without a bound state', async () => {
+      const { authorizationUrl, binding } = await startLogin();
+      const state = new URL(authorizationUrl).searchParams.get('state') ?? '';
+      const forged = [
+        `${PUBLIC_URL}/auth/callback?error=access_denied`,
+        `${PUBLIC_URL}/auth/callback?error=access_denied&state=unknown-state`,
+        `${PUBLIC_URL}/auth/callback?error=access_denied&state=${state}`, // without the cookie
+      ];
+      for (const [index, url] of forged.entries()) {
+        const response = await callback(
+          new URL(url),
+          index < 2 ? { [LOGIN_BINDING_COOKIE]: binding } : {},
+        );
+        expect(response.status).toBe(400);
+        const body = await response.text();
+        expect(body).toContain('Sign-in expired');
+        expect(body).not.toContain('access_denied');
+        expect(response.headers.getSetCookie()).toEqual([]);
+      }
+      // The pending login is intact.
+      expect(await sql`SELECT * FROM oidc_login_states`).toHaveLength(1);
+    });
+
+    it('lets a stale or foreign callback neither clear the binding cookie nor cancel the login', async () => {
+      // An older login of this browser whose binding cookie was since replaced.
+      const stale = await startLogin();
+      const staleCallback = idp.authorize(stale.authorizationUrl, alice);
+      const { authorizationUrl, binding } = await startLogin();
+      const callbackUrl = idp.authorize(authorizationUrl, alice);
+      const other = await startLogin(); // another browser's pending login
+      const foreignCallback = idp.authorize(other.authorizationUrl, alice);
+
+      for (const url of [staleCallback, foreignCallback]) {
+        const response = await callback(url, { [LOGIN_BINDING_COOKIE]: binding });
+        expect(response.status).toBe(400);
+        expect(await response.text()).toContain('Sign-in expired');
+        expect(response.headers.getSetCookie()).toEqual([]);
+      }
+      const own = await callback(callbackUrl, { [LOGIN_BINDING_COOKIE]: binding });
+      expect(own.status).toBe(302);
+      expect(cookieValue(own, SESSION_COOKIE)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect((await counts())?.sessions).toBe(1);
     });
   });
 

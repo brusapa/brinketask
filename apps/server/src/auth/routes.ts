@@ -116,14 +116,25 @@ export function createAuthRoutes(deps: AuthDeps) {
   routes.get('/callback', async (c) => {
     if (!oidc) return errorPage(c, 503, errorPages.notConfigured);
     const binding = getLoginBindingCookie(c);
-    clearLoginBindingCookie(c);
     const state = c.req.query('state');
 
-    // Consume the state first, whatever the outcome: a login state is single-use.
+    // Consume and validate the state first, whatever the outcome: a login state is single-use,
+    // and nothing else about the callback (including an `error=` from the identity provider,
+    // which must echo the state too) is trusted before it is bound to this browser.
     const loginState =
       state !== undefined && isTokenShaped(binding)
         ? await consumeLoginState(db, state, hashToken(binding), now())
         : null;
+    if (!loginState) {
+      // The binding cookie is left alone: an unrelated or forged callback (even a cross-site
+      // subresource request) must not cancel a login that is still pending in this browser.
+      logger.info(
+        { hasState: state !== undefined, hasBinding: binding !== undefined },
+        'login callback with an unknown, expired, used or foreign state',
+      );
+      return errorPage(c, 400, errorPages.expired);
+    }
+    clearLoginBindingCookie(c);
 
     const idpError = c.req.query('error');
     if (idpError !== undefined) {
@@ -135,13 +146,6 @@ export function createAuthRoutes(deps: AuthDeps) {
         values: { code },
         retry: true,
       });
-    }
-    if (!loginState) {
-      logger.info(
-        { hasState: state !== undefined, hasBinding: binding !== undefined },
-        'login callback with an unknown, expired, used or foreign state',
-      );
-      return errorPage(c, 400, errorPages.expired);
     }
 
     let configuration: client.Configuration;
