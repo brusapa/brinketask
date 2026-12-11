@@ -2528,4 +2528,101 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     }
     await holderTx;
   });
+
+  it('claim path logs info with jobId and closedDeliveries and increments handledJobs for already-handled jobs', async () => {
+    const devA = await subscribeDevice(alice, 'handled-log-a');
+    const devB = await subscribeDevice(alice, 'handled-log-b');
+    const devC = await subscribeDevice(alice, 'handled-log-c');
+
+    currentInstant = Temporal.Instant.from('2026-06-01T06:30:00Z');
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Sensitive secret title must not appear in claim logs',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await taskRes.json()) as TaskDto;
+    const [job] = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${task.id}
+    `;
+
+    // Put the job in dispatching with handled_at already set and an expired claim lease,
+    // with 1 accepted terminal delivery (preserved) and 2 unfinished deliveries (closed).
+    await sql`
+      UPDATE reminder_jobs
+      SET status = 'dispatching',
+          claimed_at = '2026-06-01T07:00:00Z',
+          claim_expires_at = '2026-06-01T07:02:00Z',
+          handled_at = '2026-06-01T07:00:05Z'
+      WHERE id = ${job!.id}
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, sent_at, status_code, tag)
+      VALUES ('01950000-0000-7000-8000-000000000701', ${job!.id}, ${devA.id}, 'accepted', 1, '2026-06-01T07:00:01Z', 201, ${`reminder:${job!.id}`})
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, next_retry_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000702', ${job!.id}, ${devB.id}, 'pending', 1, '2026-06-01T07:00:30Z', ${`reminder:${job!.id}`})
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, claim_expires_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000703', ${job!.id}, ${devC.id}, 'sending', 1, '2026-06-01T07:02:00Z', ${`reminder:${job!.id}`})
+    `;
+
+    capturedLogs.length = 0;
+    currentInstant = Temporal.Instant.from('2026-06-01T07:03:00Z');
+    const summary = await scheduler.tick();
+
+    expect(summary.handledJobs).toBe(1);
+    expect(summary.claimedJobs).toBe(0);
+    expect(summary.expiredJobs).toBe(0);
+    expect(summary.sentDeliveries).toBe(0);
+    expect(pushServer.requests).toHaveLength(0);
+
+    const parsedLogs = capturedLogs.map(
+      (line) =>
+        JSON.parse(line) as {
+          level?: number;
+          jobId?: string;
+          taskId?: string;
+          closedDeliveries?: number;
+          msg?: string;
+        },
+    );
+    const handledLog = parsedLogs.find(
+      (entry) =>
+        entry.level === 30 && entry.jobId === job!.id && entry.closedDeliveries !== undefined,
+    );
+    expect(handledLog).toMatchObject({
+      level: 30,
+      jobId: job!.id,
+      taskId: task.id,
+      closedDeliveries: 2,
+    });
+    const rawHandledLog = JSON.stringify(handledLog);
+    expect(rawHandledLog).not.toContain('Sensitive secret title');
+    expect(rawHandledLog).not.toContain(devA.endpoint);
+    expect(rawHandledLog).not.toContain(devB.endpoint);
+
+    const [jobAfter] = await sql<{ status: string; claim_expires_at: Date | null }[]>`
+      SELECT status, claim_expires_at FROM reminder_jobs WHERE id = ${job!.id}
+    `;
+    expect(jobAfter).toEqual({ status: 'done', claim_expires_at: null });
+
+    const deliveriesAfter = await sql<
+      { subscription_id: string; status: string; error: string | null }[]
+    >`
+      SELECT subscription_id, status, error
+      FROM notification_deliveries
+      WHERE job_id = ${job!.id}
+      ORDER BY id ASC
+    `;
+    expect(deliveriesAfter).toEqual([
+      { subscription_id: devA.id, status: 'accepted', error: null },
+      { subscription_id: devB.id, status: 'failed', error: 'job_handled' },
+      { subscription_id: devC.id, status: 'failed', error: 'job_handled' },
+    ]);
+  });
 });

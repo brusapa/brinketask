@@ -44,6 +44,7 @@ export interface ReminderSchedulerOptions {
 export interface SchedulerTickSummary {
   readonly claimedJobs: number;
   readonly expiredJobs: number;
+  readonly handledJobs: number;
   readonly sentDeliveries: number;
   readonly purgedTokens: number;
 }
@@ -183,7 +184,7 @@ export class ReminderScheduler {
   private runTickSafe(): Promise<SchedulerTickSummary> {
     return this.tick().catch((error: unknown) => {
       this.logger.warn({ error: summarizeError(error) }, 'scheduler tick failed');
-      return { claimedJobs: 0, expiredJobs: 0, sentDeliveries: 0, purgedTokens: 0 };
+      return { claimedJobs: 0, expiredJobs: 0, handledJobs: 0, sentDeliveries: 0, purgedTokens: 0 };
     });
   }
 
@@ -194,7 +195,7 @@ export class ReminderScheduler {
    */
   async tick(): Promise<SchedulerTickSummary> {
     if (!this.enabled || !this.configured) {
-      return { claimedJobs: 0, expiredJobs: 0, sentDeliveries: 0, purgedTokens: 0 };
+      return { claimedJobs: 0, expiredJobs: 0, handledJobs: 0, sentDeliveries: 0, purgedTokens: 0 };
     }
     if (this.inFlightTick !== null) {
       return this.inFlightTick;
@@ -209,13 +210,15 @@ export class ReminderScheduler {
   private async executeTick(): Promise<SchedulerTickSummary> {
     let totalClaimedJobs = 0;
     let totalExpiredJobs = 0;
+    let totalHandledJobs = 0;
     let totalSentDeliveries = 0;
 
     // 1. Claim due pending jobs and expired dispatching leases (bounded loop to drain backlogs).
     for (let iter = 0; iter < 20 && !this.stopped; iter += 1) {
-      const { claimed, expired, count } = await this.claimDueJobsBatch();
+      const { claimed, expired, handled, count } = await this.claimDueJobsBatch();
       totalClaimedJobs += claimed;
       totalExpiredJobs += expired;
+      totalHandledJobs += handled;
       this.recordProgress();
       if (count < this.batchSize) break;
     }
@@ -260,6 +263,7 @@ export class ReminderScheduler {
     return {
       claimedJobs: totalClaimedJobs,
       expiredJobs: totalExpiredJobs,
+      handledJobs: totalHandledJobs,
       sentDeliveries: totalSentDeliveries,
       purgedTokens,
     };
@@ -268,6 +272,7 @@ export class ReminderScheduler {
   private async claimDueJobsBatch(): Promise<{
     claimed: number;
     expired: number;
+    handled: number;
     count: number;
   }> {
     const nowInstant = this.now();
@@ -296,10 +301,11 @@ export class ReminderScheduler {
 
       let claimed = 0;
       let expired = 0;
+      let handled = 0;
 
       for (const job of dueJobs) {
         if (job.handled_at !== null) {
-          await tx
+          const closedDeliveries = await tx
             .update(notificationDeliveries)
             .set({
               status: 'failed',
@@ -312,7 +318,8 @@ export class ReminderScheduler {
                 eq(notificationDeliveries.jobId, job.id),
                 sql`(${notificationDeliveries.status} = 'pending' OR (${notificationDeliveries.status} = 'sending' AND (${notificationDeliveries.claimExpiresAt} IS NULL OR ${notificationDeliveries.claimExpiresAt} <= ${nowIso}::timestamptz)))`,
               ),
-            );
+            )
+            .returning({ id: notificationDeliveries.id });
           await tx
             .update(reminderJobs)
             .set({ status: 'done', claimExpiresAt: null })
@@ -322,6 +329,15 @@ export class ReminderScheduler {
                 sql`${reminderJobs.status} IN ('pending', 'dispatching')`,
               ),
             );
+          handled += 1;
+          this.logger.info(
+            {
+              jobId: job.id,
+              taskId: job.task_id,
+              closedDeliveries: closedDeliveries.length,
+            },
+            'reminder job already handled during claim (closed remaining deliveries)',
+          );
           continue;
         }
 
@@ -476,7 +492,7 @@ export class ReminderScheduler {
         }
       }
 
-      return { claimed, expired, count: dueJobs.length };
+      return { claimed, expired, handled, count: dueJobs.length };
     });
   }
 
