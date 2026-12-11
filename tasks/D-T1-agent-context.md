@@ -26,5 +26,5 @@ the same defects stop recurring.
 ## Acceptance
 - Every path mentioned exists (verify with `ls`/`git ls-files`).
 - Every command mentioned was run successfully or is marked as unverified.
-- `git grep -nE '10\.80\.|/home/|file:///'` returns nothing new; no usernames, emails or hostnames.
+- `git grep -nE '10\.80\.|[/]home[/]|file:[/][/][/]'` returns nothing new; no usernames, emails or hostnames.
 - Commit in small Conventional Commits (`docs: ...`).
