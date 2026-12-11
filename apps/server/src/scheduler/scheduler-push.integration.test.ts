@@ -1524,4 +1524,92 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     `;
     expect(job2After).toEqual({ status: 'expired', claim_expires_at: null });
   });
+
+  it('cancelling reminder jobs closes their non-terminal deliveries as failed/job_cancelled in the same transaction', async () => {
+    const devA = await subscribeDevice(alice, 'cancel-del-a');
+    const devB = await subscribeDevice(alice, 'cancel-del-b');
+    const devC = await subscribeDevice(alice, 'cancel-del-c');
+
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Cancel deliveries task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await taskRes.json()) as TaskDto;
+    const [job] = await sql<
+      { id: string }[]
+    >`SELECT id FROM reminder_jobs WHERE task_id = ${task.id}`;
+
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await sql`
+      UPDATE reminder_jobs
+      SET status = 'dispatching', claimed_at = '2026-06-01T07:00:00Z', claim_expires_at = '2026-06-01T07:02:00Z'
+      WHERE id = ${job!.id}
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, sent_at, status_code, tag)
+      VALUES ('01950000-0000-7000-8000-000000000501', ${job!.id}, ${devA.id}, 'accepted', 1, '2026-06-01T07:00:05Z', 201, ${`reminder:${job!.id}`})
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, next_retry_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000502', ${job!.id}, ${devB.id}, 'pending', 1, '2026-06-01T07:00:30Z', ${`reminder:${job!.id}`})
+    `;
+    await sql`
+      INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, claim_expires_at, tag)
+      VALUES ('01950000-0000-7000-8000-000000000503', ${job!.id}, ${devC.id}, 'sending', 1, '2026-06-01T07:02:00Z', ${`reminder:${job!.id}`})
+    `;
+
+    // Complete task: cancels the dispatching job and closes pending/sending deliveries in the SAME tx
+    // (no scheduler tick needed).
+    const compRes = await apiRequest(alice, 'POST', `/tasks/${task.id}/complete`, {
+      version: task.version,
+    });
+    expect(compRes.status).toBe(200);
+
+    const [jobAfter] = await sql<
+      { status: string; claim_expires_at: Date | null }[]
+    >`SELECT status, claim_expires_at FROM reminder_jobs WHERE id = ${job!.id}`;
+    expect(jobAfter).toEqual({ status: 'cancelled', claim_expires_at: null });
+
+    const deliveriesAfter = await sql<
+      {
+        subscription_id: string;
+        status: string;
+        error: string | null;
+        next_retry_at: Date | null;
+        claim_expires_at: Date | null;
+      }[]
+    >`
+      SELECT subscription_id, status, error, next_retry_at, claim_expires_at
+      FROM notification_deliveries
+      WHERE job_id = ${job!.id}
+      ORDER BY id ASC
+    `;
+    expect(deliveriesAfter).toEqual([
+      {
+        subscription_id: devA.id,
+        status: 'accepted',
+        error: null,
+        next_retry_at: null,
+        claim_expires_at: null,
+      },
+      {
+        subscription_id: devB.id,
+        status: 'failed',
+        error: 'job_cancelled',
+        next_retry_at: null,
+        claim_expires_at: null,
+      },
+      {
+        subscription_id: devC.id,
+        status: 'failed',
+        error: 'job_cancelled',
+        next_retry_at: null,
+        claim_expires_at: null,
+      },
+    ]);
+  });
 });
