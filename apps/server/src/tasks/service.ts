@@ -272,35 +272,79 @@ async function lockMemberTask(
   return task;
 }
 
-async function hydrateTasks(tx: Tx, topRows: readonly TaskRow[]): Promise<TaskDto[]> {
+/**
+ * Hydrates tasks with their non-deleted subtasks, checklist items, and reminders.
+ * Every child query joins `list_members` + `lists` for `userId` (defense in depth against
+ * concurrent list moves or membership revocation between the parent read and hydration).
+ */
+export async function hydrateTasks(
+  tx: Tx,
+  userId: string,
+  topRows: readonly TaskRow[],
+): Promise<TaskDto[]> {
   if (topRows.length === 0) return [];
   const topIds = topRows.map((t) => t.id);
 
-  // Load subtasks only for top-level tasks (subtasks cannot have children).
+  // Load subtasks only for top-level tasks (subtasks cannot have children), scoped by membership.
   const topLevelIds = topRows.filter((t) => t.parentId === null).map((t) => t.id);
   const subRows =
     topLevelIds.length > 0
-      ? await tx
-          .select()
-          .from(tasks)
-          .where(and(inArray(tasks.parentId, topLevelIds), isNull(tasks.deletedAt)))
-          .orderBy(asc(tasks.sortKey), asc(tasks.id))
+      ? (
+          await tx
+            .select({ task: tasks })
+            .from(tasks)
+            .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+            .innerJoin(lists, eq(lists.id, tasks.listId))
+            .where(
+              and(
+                inArray(tasks.parentId, topLevelIds),
+                isNull(tasks.deletedAt),
+                eq(listMembers.userId, userId),
+                isNull(lists.deletedAt),
+              ),
+            )
+            .orderBy(asc(tasks.sortKey), asc(tasks.id))
+        ).map((r) => r.task)
       : [];
 
   const allTaskIds = [...topIds, ...subRows.map((s) => s.id)];
 
-  const [allChecklist, allReminders] = await Promise.all([
+  const [allChecklistRows, allReminderRows] = await Promise.all([
     tx
-      .select()
+      .select({ item: checklistItems })
       .from(checklistItems)
-      .where(and(inArray(checklistItems.taskId, allTaskIds), isNull(checklistItems.deletedAt)))
+      .innerJoin(tasks, eq(tasks.id, checklistItems.taskId))
+      .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+      .innerJoin(lists, eq(lists.id, tasks.listId))
+      .where(
+        and(
+          inArray(checklistItems.taskId, allTaskIds),
+          isNull(checklistItems.deletedAt),
+          isNull(tasks.deletedAt),
+          eq(listMembers.userId, userId),
+          isNull(lists.deletedAt),
+        ),
+      )
       .orderBy(asc(checklistItems.sortKey), asc(checklistItems.id)),
     tx
-      .select()
+      .select({ reminder: reminders })
       .from(reminders)
-      .where(and(inArray(reminders.taskId, allTaskIds), isNull(reminders.deletedAt)))
+      .innerJoin(tasks, eq(tasks.id, reminders.taskId))
+      .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+      .innerJoin(lists, eq(lists.id, tasks.listId))
+      .where(
+        and(
+          inArray(reminders.taskId, allTaskIds),
+          isNull(reminders.deletedAt),
+          isNull(tasks.deletedAt),
+          eq(listMembers.userId, userId),
+          isNull(lists.deletedAt),
+        ),
+      )
       .orderBy(asc(reminders.createdAt), asc(reminders.id)),
   ]);
+  const allChecklist = allChecklistRows.map((r) => r.item);
+  const allReminders = allReminderRows.map((r) => r.reminder);
 
   const checklistByTask = new Map<string, ChecklistItemDto[]>();
   for (const row of allChecklist) {
@@ -520,44 +564,50 @@ export async function listOpenTasksInList(
   userId: string,
   listId: string,
 ): Promise<TaskDto[]> {
-  return db.transaction(async (tx) => {
-    await assertListMembership(tx, userId, listId);
-    const topRows = await tx
-      .select()
-      .from(tasks)
-      .where(
-        and(
-          eq(tasks.listId, listId),
-          eq(tasks.status, 'open'),
-          isNull(tasks.parentId),
-          isNull(tasks.deletedAt),
-        ),
-      )
-      .orderBy(asc(tasks.sortKey), asc(tasks.id));
-    return hydrateTasks(tx, topRows);
-  });
+  return db.transaction(
+    async (tx) => {
+      await assertListMembership(tx, userId, listId);
+      const topRows = await tx
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.listId, listId),
+            eq(tasks.status, 'open'),
+            isNull(tasks.parentId),
+            isNull(tasks.deletedAt),
+          ),
+        )
+        .orderBy(asc(tasks.sortKey), asc(tasks.id));
+      return hydrateTasks(tx, userId, topRows);
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
 }
 
 // --- Tasks CRUD ---------------------------------------------------------------------------------
 
 export async function getTaskById(db: Db, userId: string, taskId: string): Promise<TaskDto> {
-  return db.transaction(async (tx) => {
-    const membershipCondition = sql`EXISTS (
-      SELECT 1 FROM list_members lm
-      JOIN lists l ON l.id = lm.list_id
-      WHERE lm.list_id = ${tasks.listId}
-        AND lm.user_id = ${userId}
-        AND l.deleted_at IS NULL
-    )`;
-    const [row] = await tx
-      .select()
-      .from(tasks)
-      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
-      .limit(1);
-    if (!row) throw notFound();
-    const [hydrated] = await hydrateTasks(tx, [row]);
-    return hydrated!;
-  });
+  return db.transaction(
+    async (tx) => {
+      const membershipCondition = sql`EXISTS (
+        SELECT 1 FROM list_members lm
+        JOIN lists l ON l.id = lm.list_id
+        WHERE lm.list_id = ${tasks.listId}
+          AND lm.user_id = ${userId}
+          AND l.deleted_at IS NULL
+      )`;
+      const [row] = await tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
+        .limit(1);
+      if (!row) throw notFound();
+      const [hydrated] = await hydrateTasks(tx, userId, [row]);
+      return hydrated!;
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
 }
 
 export async function createTask(
@@ -638,7 +688,7 @@ export async function createTask(
             existing.createFingerprint !== null &&
             existing.createFingerprint === createFingerprint
           ) {
-            const [hydrated] = await hydrateTasks(tx, [existing]);
+            const [hydrated] = await hydrateTasks(tx, userId, [existing]);
             return { task: hydrated!, created: false };
           }
           throw conflict('id_conflict');
@@ -734,7 +784,7 @@ export async function createTask(
         defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
       });
 
-      const [hydrated] = await hydrateTasks(tx, [inserted]);
+      const [hydrated] = await hydrateTasks(tx, userId, [inserted]);
       return { task: hydrated!, created: true };
     });
   };
@@ -790,7 +840,7 @@ export async function createTask(
           existing.createFingerprint !== null &&
           existing.createFingerprint === createFingerprint
         ) {
-          const [hydrated] = await hydrateTasks(tx, [existing]);
+          const [hydrated] = await hydrateTasks(tx, userId, [existing]);
           return { task: hydrated!, created: false };
         }
         throw conflict('id_conflict');
@@ -1137,7 +1187,7 @@ export async function updateTask(
       });
     }
 
-    const [hydrated] = await hydrateTasks(tx, [updated]);
+    const [hydrated] = await hydrateTasks(tx, userId, [updated]);
     return hydrated!;
   });
 }
@@ -1284,7 +1334,7 @@ export async function restoreTask(
       });
     }
 
-    const [hydrated] = await hydrateTasks(tx, [restored]);
+    const [hydrated] = await hydrateTasks(tx, userId, [restored]);
     return hydrated!;
   });
 }
@@ -1530,7 +1580,7 @@ async function advanceOrCompleteTask(
           );
       }
 
-      const [hydrated] = await hydrateTasks(tx, [updatedTask]);
+      const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
       return {
         task: hydrated!,
         completion: toCompletionDto(completion),
@@ -1603,7 +1653,7 @@ async function advanceOrCompleteTask(
 
       await cancelPendingReminderJobs(tx, [task.id]);
 
-      const [hydrated] = await hydrateTasks(tx, [updatedTask]);
+      const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
       return {
         task: hydrated!,
         completion: toCompletionDto(completion),
@@ -1723,7 +1773,7 @@ async function advanceOrCompleteTask(
       defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
     });
 
-    const [hydrated] = await hydrateTasks(tx, [updatedTask]);
+    const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
     return {
       task: hydrated!,
       completion: toCompletionDto(completion),
@@ -2003,7 +2053,7 @@ export async function undoTaskCompletion(
       );
     }
 
-    const [hydrated] = await hydrateTasks(tx, [restoredTask]);
+    const [hydrated] = await hydrateTasks(tx, userId, [restoredTask]);
     return {
       task: hydrated!,
       reversion: toCompletionDto(reversion),

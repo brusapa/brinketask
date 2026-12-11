@@ -10,6 +10,7 @@ import type {
   TasksResponse,
   UndoTaskResponse,
 } from '@brinketask/core';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { SESSION_COOKIE } from '../auth/cookies.js';
@@ -18,10 +19,11 @@ import { upsertUserOnLogin } from '../auth/users.js';
 import { migrationsFolder } from '../config.js';
 import { createDb, createSql } from '../db/client.js';
 import { runMigrations } from '../db/migrate.js';
-import { listMembers, lists } from '../db/schema.js';
+import { listMembers, lists, tasks } from '../db/schema.js';
 import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
 import { instantToDbTimestamp } from './clock.js';
+import { hydrateTasks } from './service.js';
 
 /**
  * End-to-end integration tests for the task, checklist, reminder, and profile REST API against a
@@ -1761,5 +1763,54 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(restarted.repeatFrom).toBe('completion');
     expect(restarted.seriesStart).toBe('2026-06-02');
     expect(restarted.occurrenceCount).toBe(0);
+  });
+
+  it('hydrateTasks enforces list_members on every child query (returns no children for non-members even with a pre-move task row)', async () => {
+    // Create a shared list (Alice owner, Bob viewer) with a task, then move the task to Alice's private Inbox.
+    const sharedListId = await createExtraList(alice.id, 'Shared', 'a1');
+    await db
+      .insert(listMembers)
+      .values({ listId: sharedListId, userId: bob.id, role: 'viewer', createdAt: nowDate() });
+
+    const created = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: sharedListId,
+        title: 'Task about to move',
+        dateKind: 'datetime',
+        dueDate: '2026-06-15',
+        dueTime: '10:00',
+        checklist: [{ text: 'Shared item' }],
+        reminders: [{ kind: 'offset', offsetMinutes: 15 }],
+      })
+    ).json()) as TaskDto;
+
+    await apiRequest(alice, 'POST', '/tasks', {
+      parentId: created.id,
+      title: 'Shared subtask',
+    });
+
+    // Capture the raw DB row BEFORE moving out of the shared list (simulating a stale parent read).
+    const [preMoveRow] = await db.select().from(tasks).where(eq(tasks.id, created.id)).limit(1);
+    expect(preMoveRow).toBeDefined();
+
+    // Move task into Alice's private Inbox and add private child data there.
+    const moveRes = await apiRequest(alice, 'PATCH', `/tasks/${created.id}`, {
+      version: created.version,
+      listId: alice.inboxId,
+    });
+    expect(moveRes.status).toBe(200);
+    await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist`, { text: 'Private item' });
+
+    // Invoking hydrateTasks directly as Bob with the pre-move row returns NO subtasks, checklist, or reminders.
+    const [forBob] = await hydrateTasks(db, bob.id, [preMoveRow!]);
+    expect(forBob?.subtasks).toEqual([]);
+    expect(forBob?.checklist).toEqual([]);
+    expect(forBob?.reminders).toEqual([]);
+
+    // Invoking hydrateTasks as Alice returns all child rows.
+    const [forAlice] = await hydrateTasks(db, alice.id, [preMoveRow!]);
+    expect(forAlice?.subtasks).toHaveLength(1);
+    expect(forAlice?.checklist).toHaveLength(2);
+    expect(forAlice?.reminders).toHaveLength(1);
   });
 });
