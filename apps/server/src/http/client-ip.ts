@@ -37,12 +37,20 @@ function parseEntry(entry: string): Entry | null {
 /**
  * `::ffff:192.0.2.1` (an IPv4 client on a dual-stack socket) → `192.0.2.1`, and
  * `fe80::1%eth0` → `fe80::1`: `net.isIP` accepts IPv6 zone ids, but the Postgres `inet` column
- * does not, and the zone only names an interface of this host.
+ * does not, and the zone only names an interface of this host. Zones are stripped only when the
+ * complete input validates as IPv6 and the address before `%` also validates as IPv6.
  */
-function normalizeAddress(address: string): string {
-  const unzoned = address.includes(':') ? address.replace(/%.*$/s, '') : address;
+function normalizeAddress(address: string): string | null {
+  const version = isIP(address);
+  if (version === 0) return null;
+  let unzoned = address;
+  if (version === 6 && address.includes('%')) {
+    unzoned = address.slice(0, address.indexOf('%'));
+    if (isIP(unzoned) !== 6) return null;
+  }
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(unzoned);
-  return mapped?.[1] ?? unzoned;
+  const normalized = mapped?.[1] ?? unzoned;
+  return isIP(normalized) === 0 ? null : normalized;
 }
 
 /**
@@ -68,7 +76,7 @@ export function createClientIpResolver(trusted: readonly string[]) {
   return (remoteAddress: string | undefined, forwardedFor: string | undefined): string | null => {
     if (remoteAddress === undefined) return null;
     let client = normalizeAddress(remoteAddress);
-    if (isIP(client) === 0) return null;
+    if (client === null) return null;
     if (trusted.length === 0 || !isTrusted(client) || forwardedFor === undefined) return client;
     const hops = forwardedFor
       .split(',')
@@ -76,7 +84,7 @@ export function createClientIpResolver(trusted: readonly string[]) {
       .reverse();
     for (const hop of hops) {
       // A malformed entry ends the chain of trust: keep the last proxy-reported address.
-      if (isIP(hop) === 0) return client;
+      if (hop === null) return client;
       client = hop;
       if (!isTrusted(hop)) return hop;
     }

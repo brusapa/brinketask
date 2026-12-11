@@ -65,6 +65,11 @@ describe('createClientIpResolver', () => {
     // A zone id never makes an invalid address valid.
     expect(resolve('nonsense%eth0', undefined)).toBeNull();
     expect(resolve('192.0.2.1%eth0', undefined)).toBeNull();
+    expect(resolve('192.0.2.1%bad:port', undefined)).toBeNull();
+    expect(resolve('fe80::1%', undefined)).toBeNull();
+    // Malformed zoned hops end traversal rather than supplying an address or letting it continue.
+    expect(resolve('::1', '203.0.113.7, 192.0.2.1%bad:port')).toBe('::1');
+    expect(resolve('::1', '203.0.113.7, fe80::1%')).toBe('::1');
   });
 
   it('returns null without a valid remote address', () => {
