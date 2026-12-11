@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   allDayReminderInputSchema,
   computePinnedDueAt,
+  computeReminderFireAt,
   dateKindSchema,
   isOverdue,
   isoPlainDateSchema,
@@ -200,6 +201,10 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
       ['Europe/Kiev', 'Europe/Kyiv'],
       ['America/Buenos_Aires', 'America/Argentina/Buenos_Aires'],
       ['US/Eastern', 'America/New_York'],
+      ['EST5EDT', 'America/New_York'],
+      ['CST6CDT', 'America/Chicago'],
+      ['MST7MDT', 'America/Denver'],
+      ['PST8PDT', 'America/Los_Angeles'],
       ['Etc/UTC', 'UTC'],
     ] as const;
 
@@ -229,6 +234,13 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
       expect(resolveTaskInstant(taskSpec, 'Europe/Madrid')?.equals(pinnedDueAt!)).toBe(true);
       expect(taskCivilDateInProfileZone(taskSpec, parsed.timeZone!)?.toString()).toBe('2026-03-15');
       expect(typeof isOverdue(taskSpec, now, parsed.timeZone!)).toBe('boolean');
+
+      const reminderFireAt = computeReminderFireAt(
+        taskSpec,
+        { kind: 'offset', offsetMinutes: 30 },
+        { userTimeZone: 'Europe/Madrid' },
+      );
+      expect(reminderFireAt.equals(pinnedDueAt!.subtract({ minutes: 30 }))).toBe(true);
     }
   });
 

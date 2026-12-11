@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   normalizeRegionTimeZone,
   RecurrenceValidationError,
@@ -7,6 +7,10 @@ import {
 } from './index.js';
 
 describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.each([
     ['Europe/Madrid', 'Europe/Madrid'],
     ['europe/madrid', 'Europe/Madrid'],
@@ -30,11 +34,20 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
     ['Etc/Universal', 'UTC'],
     ['Etc/Zulu', 'UTC'],
     ['Greenwich', 'UTC'],
-    // IANA links resolved to primary identifiers by the runtime
+    ['Etc/Greenwich', 'UTC'],
+    // IANA backward links resolved to primary identifiers
     ['US/Eastern', 'America/New_York'],
     ['us/eastern', 'America/New_York'],
     ['US/Pacific', 'America/Los_Angeles'],
     ['Europe/Belfast', 'Europe/London'],
+    ['EST5EDT', 'America/New_York'],
+    ['est5edt', 'America/New_York'],
+    ['CST6CDT', 'America/Chicago'],
+    ['cst6cdt', 'America/Chicago'],
+    ['MST7MDT', 'America/Denver'],
+    ['mst7mdt', 'America/Denver'],
+    ['PST8PDT', 'America/Los_Angeles'],
+    ['pst8pdt', 'America/Los_Angeles'],
     // Modern IANA primary ids must come back unchanged (never rewritten to CLDR legacy ids)
     ['Asia/Kolkata', 'Asia/Kolkata'],
     ['asia/kolkata', 'Asia/Kolkata'],
@@ -132,9 +145,84 @@ describe('normalizeRegionTimeZone & validateIanaTimeZone', () => {
     expect(resolveEffectiveZone(null, 'europe/madrid')).toBe('Europe/Madrid');
     expect(resolveEffectiveZone(undefined, 'Etc/UTC')).toBe('UTC');
     expect(resolveEffectiveZone('US/Eastern', 'europe/madrid')).toBe('America/New_York');
+    expect(resolveEffectiveZone('EST5EDT', 'europe/madrid')).toBe('America/New_York');
     expect(() => resolveEffectiveZone('Etc/GMT+5', 'Europe/Madrid')).toThrow(
       RecurrenceValidationError,
     );
     expect(() => resolveEffectiveZone(null, '+01:00')).toThrow(RecurrenceValidationError);
+  });
+
+  it('canonicalizes legacy aliases under newer ECMA-402 Intl behaviour (supportedValuesOf = IANA primaries, resolvedOptions returns input id)', async () => {
+    const OriginalDateTimeFormat = Intl.DateTimeFormat;
+    const origSupportedValuesOf = Intl.supportedValuesOf.bind(Intl);
+
+    const primaryList = [
+      'America/Chicago',
+      'America/Denver',
+      'America/Los_Angeles',
+      'America/New_York',
+      'Asia/Kolkata',
+      'Europe/Kyiv',
+      'Europe/Madrid',
+    ];
+
+    const supportedSpy = vi.spyOn(Intl, 'supportedValuesOf').mockImplementation((key) => {
+      if (key === 'timeZone') {
+        return [...primaryList];
+      }
+      return origSupportedValuesOf(key);
+    });
+
+    const dtfSpy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (
+      this: Intl.DateTimeFormat,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      const formatter = new OriginalDateTimeFormat(locales, options);
+      const requested = options?.timeZone;
+      if (requested !== undefined) {
+        const origResolved = formatter.resolvedOptions.bind(formatter);
+        formatter.resolvedOptions = () => ({
+          ...origResolved(),
+          timeZone: requested,
+        });
+      }
+      return formatter;
+    });
+
+    // 1. With globalThis.Temporal present (native or polyfill)
+    vi.resetModules();
+    const withTemporalMod = await import('./time-zone.js');
+    expect(withTemporalMod.normalizeRegionTimeZone('Asia/Calcutta')).toBe('Asia/Kolkata');
+    expect(withTemporalMod.normalizeRegionTimeZone('Europe/Kiev')).toBe('Europe/Kyiv');
+    expect(withTemporalMod.normalizeRegionTimeZone('US/Eastern')).toBe('America/New_York');
+    expect(withTemporalMod.normalizeRegionTimeZone('EST5EDT')).toBe('America/New_York');
+    expect(withTemporalMod.normalizeRegionTimeZone('CST6CDT')).toBe('America/Chicago');
+    expect(withTemporalMod.normalizeRegionTimeZone('MST7MDT')).toBe('America/Denver');
+    expect(withTemporalMod.normalizeRegionTimeZone('PST8PDT')).toBe('America/Los_Angeles');
+    expect(withTemporalMod.normalizeRegionTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
+    expect(withTemporalMod.normalizeRegionTimeZone('SystemV/EST5')).toBeNull();
+    expect(withTemporalMod.normalizeRegionTimeZone('Etc/GMT+5')).toBeNull();
+    expect(dtfSpy).toHaveBeenCalled();
+
+    // 2. Without globalThis.Temporal (fallback to normalized Intl.supportedValuesOf)
+    const savedTemporal = globalThis.Temporal;
+    (globalThis as unknown as { Temporal: unknown }).Temporal = undefined;
+    try {
+      vi.resetModules();
+      const withoutTemporalMod = await import('./time-zone.js');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('Asia/Calcutta')).toBe('Asia/Kolkata');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('Europe/Kiev')).toBe('Europe/Kyiv');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('US/Eastern')).toBe('America/New_York');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('EST5EDT')).toBe('America/New_York');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('CST6CDT')).toBe('America/Chicago');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('MST7MDT')).toBe('America/Denver');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('PST8PDT')).toBe('America/Los_Angeles');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
+      expect(withoutTemporalMod.normalizeRegionTimeZone('SystemV/EST5')).toBeNull();
+      expect(supportedSpy).toHaveBeenCalledWith('timeZone');
+    } finally {
+      (globalThis as unknown as { Temporal: unknown }).Temporal = savedTemporal;
+    }
   });
 });
