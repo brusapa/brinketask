@@ -449,6 +449,104 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(await diffReminder.json()).toEqual({ error: 'id_conflict' });
   });
 
+  it('POST /tasks retry stays idempotent after moving a task or its parent to another list and returns 409 after parent cascade delete', async () => {
+    const secondListId = await createExtraList(alice.id, 'Work', 'a1');
+
+    // (a) Create a parent in Inbox and a subtask with only { id, parentId, title }.
+    const parentRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Parent task',
+    });
+    expect(parentRes.status).toBe(201);
+    const parent = (await parentRes.json()) as TaskDto;
+
+    const childId = uuidv7();
+    const childPayload = {
+      id: childId,
+      parentId: parent.id,
+      title: 'Subtask without explicit listId',
+    };
+    const childRes = await apiRequest(alice, 'POST', '/tasks', childPayload);
+    expect(childRes.status).toBe(201);
+    const child = (await childRes.json()) as TaskDto;
+    expect(child.id).toBe(childId);
+    expect(child.listId).toBe(alice.inboxId);
+    expect(child.parentId).toBe(parent.id);
+
+    // Move the parent to another list owned by Alice; child moves with it.
+    const movedParentRes = await apiRequest(alice, 'PATCH', `/tasks/${parent.id}`, {
+      version: parent.version,
+      listId: secondListId,
+    });
+    expect(movedParentRes.status).toBe(200);
+    const movedParent = (await movedParentRes.json()) as TaskDto;
+    expect(movedParent.listId).toBe(secondListId);
+
+    // Retrying the identical subtask create payload returns 200 with the child in its new list.
+    const retryAfterParentMove = await apiRequest(alice, 'POST', '/tasks', childPayload);
+    expect(retryAfterParentMove.status).toBe(200);
+    const retriedChild = (await retryAfterParentMove.json()) as TaskDto;
+    expect(retriedChild.id).toBe(childId);
+    expect(retriedChild.listId).toBe(secondListId);
+    expect(retriedChild.parentId).toBe(parent.id);
+
+    // Retrying with a different payload still returns 409 id_conflict.
+    const diffChildRetry = await apiRequest(alice, 'POST', '/tasks', {
+      ...childPayload,
+      title: 'Different subtask title',
+    });
+    expect(diffChildRetry.status).toBe(409);
+    expect(await diffChildRetry.json()).toEqual({ error: 'id_conflict' });
+
+    // (b) Delete the parent (cascade-deleting the child); retrying the identical child payload returns 409 id_conflict.
+    const delParentRes = await apiRequest(alice, 'DELETE', `/tasks/${parent.id}`);
+    expect(delParentRes.status).toBe(200);
+
+    const retryAfterParentDelete = await apiRequest(alice, 'POST', '/tasks', childPayload);
+    expect(retryAfterParentDelete.status).toBe(409);
+    expect(await retryAfterParentDelete.json()).toEqual({ error: 'id_conflict' });
+
+    // A non-member reusing that cascade-deleted child's ID in their own list still gets 404 not_found.
+    const foreignRetry = await apiRequest(bob, 'POST', '/tasks', {
+      id: childId,
+      listId: bob.inboxId,
+      title: 'Foreign collision with deleted child',
+    });
+    expect(foreignRetry.status).toBe(404);
+    expect(await foreignRetry.json()).toEqual({ error: 'not_found' });
+
+    // (c) Top-level task created in Inbox, moved to another list owned by Alice -> retrying original payload returns 200 in the new list.
+    const topId = uuidv7();
+    const topPayload = {
+      id: topId,
+      listId: alice.inboxId,
+      title: 'Movable top-level task',
+    };
+    const topRes = await apiRequest(alice, 'POST', '/tasks', topPayload);
+    expect(topRes.status).toBe(201);
+    const top = (await topRes.json()) as TaskDto;
+
+    const movedTopRes = await apiRequest(alice, 'PATCH', `/tasks/${top.id}`, {
+      version: top.version,
+      listId: secondListId,
+    });
+    expect(movedTopRes.status).toBe(200);
+    const movedTop = (await movedTopRes.json()) as TaskDto;
+    expect(movedTop.listId).toBe(secondListId);
+
+    const retryMovedTop = await apiRequest(alice, 'POST', '/tasks', topPayload);
+    expect(retryMovedTop.status).toBe(200);
+    expect(await retryMovedTop.json()).toEqual(movedTop);
+
+    // Retrying the moved top-level task with the new listId (different from original request) returns 409 id_conflict.
+    const retryMovedTopNewList = await apiRequest(alice, 'POST', '/tasks', {
+      ...topPayload,
+      listId: secondListId,
+    });
+    expect(retryMovedTopNewList.status).toBe(409);
+    expect(await retryMovedTopNewList.json()).toEqual({ error: 'id_conflict' });
+  });
+
   it('skip consumes COUNT, series end completes the task for good, and undo reopens it', async () => {
     currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
     const createRes = await apiRequest(alice, 'POST', '/tasks', {

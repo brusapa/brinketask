@@ -498,9 +498,9 @@ async function findVisibleReminderById(
   return row;
 }
 
-function computeCreateTaskFingerprint(input: CreateTaskInput, resolvedListId: string): string {
+function computeCreateTaskFingerprint(input: CreateTaskInput): string {
   const canonical = {
-    listId: resolvedListId,
+    listId: input.listId ?? null,
     parentId: input.parentId,
     title: input.title,
     description: input.description,
@@ -609,8 +609,39 @@ export async function createTask(
   input: CreateTaskInput,
   now: Temporal.Instant,
 ): Promise<{ task: TaskDto; created: boolean }> {
+  const createFingerprint = computeCreateTaskFingerprint(input);
+
   const attempt = async (): Promise<{ task: TaskDto; created: boolean }> => {
     return db.transaction(async (tx) => {
+      // Idempotency check FIRST (before parent/list validation) when client provides an explicit
+      // UUIDv7 `id`, scoped by membership on the task's current active list (whether or not the
+      // task itself is soft-deleted).
+      if (input.id !== undefined) {
+        const membershipCondition = sql`EXISTS (
+          SELECT 1 FROM list_members lm
+          JOIN lists l ON l.id = lm.list_id
+          WHERE lm.list_id = ${tasks.listId}
+            AND lm.user_id = ${userId}
+            AND l.deleted_at IS NULL
+        )`;
+        const [existing] = await tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, input.id), membershipCondition))
+          .limit(1);
+        if (existing) {
+          if (
+            existing.deletedAt === null &&
+            existing.createFingerprint !== null &&
+            existing.createFingerprint === createFingerprint
+          ) {
+            const [hydrated] = await hydrateTasks(tx, userId, [existing]);
+            return { task: hydrated!, created: false };
+          }
+          throw conflict('id_conflict');
+        }
+      }
+
       let resolvedListId: string;
 
       if (input.parentId !== null) {
@@ -657,35 +688,6 @@ export async function createTask(
         }
       } catch (err) {
         mapDomainError(err);
-      }
-
-      const createFingerprint = computeCreateTaskFingerprint(input, resolvedListId);
-
-      // Idempotency check when client provides an explicit UUIDv7 `id` (scoped by membership).
-      if (input.id !== undefined) {
-        const membershipCondition = sql`EXISTS (
-          SELECT 1 FROM list_members lm
-          JOIN lists l ON l.id = lm.list_id
-          WHERE lm.list_id = ${tasks.listId}
-            AND lm.user_id = ${userId}
-            AND l.deleted_at IS NULL
-        )`;
-        const [existing] = await tx
-          .select()
-          .from(tasks)
-          .where(and(eq(tasks.id, input.id), membershipCondition))
-          .limit(1);
-        if (existing) {
-          if (
-            existing.deletedAt === null &&
-            existing.createFingerprint !== null &&
-            existing.createFingerprint === createFingerprint
-          ) {
-            const [hydrated] = await hydrateTasks(tx, userId, [existing]);
-            return { task: hydrated!, created: false };
-          }
-          throw conflict('id_conflict');
-        }
       }
 
       const userSettings = await readUserSettingsForShare(tx, userId);
@@ -791,26 +793,6 @@ export async function createTask(
     // Handle `tasks_pkey` unique violation (concurrent same-user retry or foreign task ID).
     if (input.id !== undefined && pgCode === '23505' && pgConstraint === 'tasks_pkey') {
       return db.transaction(async (tx) => {
-        let resolvedListId: string;
-        if (input.parentId !== null) {
-          const parentMembership = sql`EXISTS (
-            SELECT 1 FROM list_members lm
-            JOIN lists l ON l.id = lm.list_id
-            WHERE lm.list_id = ${tasks.listId}
-              AND lm.user_id = ${userId}
-              AND l.deleted_at IS NULL
-          )`;
-          const [parent] = await tx
-            .select({ listId: tasks.listId })
-            .from(tasks)
-            .where(and(eq(tasks.id, input.parentId), isNull(tasks.deletedAt), parentMembership))
-            .limit(1);
-          if (!parent) throw notFound();
-          resolvedListId = parent.listId;
-        } else {
-          resolvedListId = input.listId!;
-        }
-
         const membershipCondition = sql`EXISTS (
           SELECT 1 FROM list_members lm
           JOIN lists l ON l.id = lm.list_id
@@ -827,7 +809,6 @@ export async function createTask(
           // Exists in DB (tasks_pkey) but belongs to a list the caller cannot see.
           throw notFound();
         }
-        const createFingerprint = computeCreateTaskFingerprint(input, resolvedListId);
         if (
           existing.deletedAt === null &&
           existing.createFingerprint !== null &&
