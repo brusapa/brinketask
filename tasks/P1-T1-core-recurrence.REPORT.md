@@ -16,7 +16,7 @@
 
 2. **Unified regional IANA time zone validator & `DECISIONS.md` update:**
    - Updated `packages/core/src/time-zone.ts` so `normalizeRegionTimeZone` is the single shared validator across server config, `/api/v1/me` (`meSchema` via `regionTimeZoneSchema`), Zod schemas, and recurrence (`validateIanaTimeZone` / `resolveEffectiveZone`).
-   - Resolves IANA links to the runtime's primary identifier via `Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone` (e.g. `US/Eastern` → `America/New_York`, `Europe/Belfast` → `Europe/London`), maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, `Etc/GMT`, `GMT0`, `Greenwich`, `Etc/UCT`, `Etc/Universal`, `Etc/Zulu`) to `UTC`, case-normalizes regional zones, and keeps rejecting fixed offsets (`+01:00`, `-0530`, `Z`) and `Etc/GMT±N` / `GMT±N`.
+   - Canonicalizes IANA backward links and CLDR legacy aliases to their IANA primary identifier (e.g. `US/Eastern` / `EST5EDT` → `America/New_York`, `CST6CDT` → `America/Chicago`, `MST7MDT` → `America/Denver`, `PST8PDT` → `America/Los_Angeles`, `Europe/Belfast` → `Europe/London`, `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`) before any membership check, maps UTC aliases (`Etc/UTC`, `GMT`, `UCT`, `Universal`, `Etc/GMT0`, `Zulu`, `Etc/GMT`, `GMT0`, `Greenwich`, `Etc/Greenwich`, `Etc/UCT`, `Etc/Universal`, `Etc/Zulu`) to `UTC`, case-normalizes regional zones, accepts every valid id `Temporal` resolves (falling back to the normalized `Intl.supportedValuesOf('timeZone')` set when `Temporal` is unavailable), and rejects fixed offsets (`+01:00`, `-0530`, `Z`), `Etc/GMT±N` / `GMT±N`, and `SystemV/*`.
    - Updated `DECISIONS.md` ("Regional IANA time zones") in place, preserving Bruno's approval and marking link + UTC-alias resolution as implemented in P1-T1.
 
 3. **Pure domain modules in `packages/core/src/` (exported from `index.ts`):**
@@ -52,11 +52,11 @@
 
 ## Decisions Flagged for Review
 
-- **[Review] `computeSnoozeTomorrow` for pinned datetime tasks:** For `dateKind: 'datetime'`, "tomorrow" is computed as `now` converted to the task's `effectiveZone` + 1 civil day, then resolved at `task.dueTime` in `effectiveZone` (`disambiguation: 'compatible'`). For floating and all-day tasks `effectiveZone === userTimeZone`. For pinned tasks (e.g. `21:00 America/New_York` firing at `03:00` next day in `Europe/Madrid`), using `effectiveZone` guarantees the snoozed instant is ~24 h later rather than jumping 48 h (or landing in the past for extreme UTC-10/UTC+14 zone pairs) and preserves the pinned wall-clock time across mismatched EU/US DST transition weeks.
+- **[Approved] `computeSnoozeTomorrow` semantics (`DECISIONS.md`):** Target civil date is the civil date of the action instant `now` in the task's `effectiveZone` (`task.timeZone` if pinned, else `userTimeZone`; `userTimeZone` for all-day tasks) plus 1 day. Target wall-clock time is `reminderFireAt`'s wall-clock time in that zone for timed tasks, or `defaultAllDayReminderTime` (default `06:00`) for all-day tasks, resolved with `disambiguation: 'compatible'` (always strictly after `now`). *(Pre-fix draft resolved at `task.dueTime`; refined in Fix rounds 1 and 2 and approved by Bruno 2026-12-11.)*
 - **[Review] `isOverdue` boundary at exact instant equality (`dueInstant === now`):** Returns `false` (`Temporal.Instant.compare(dueInstant, now) < 0`), matching SPEC §5.3 ("when its instant has passed"): at the exact scheduled instant a task is due now, and becomes overdue strictly after.
 - **[Review] Reminder upper bounds in Zod schemas:** `MAX_REMINDER_DAYS_BEFORE = 365` and `MAX_REMINDER_OFFSET_MINUTES = 525_600` (365 days) prevent unbounded arithmetic abuse while allowing reminders up to a full year before a task.
 - **[Review] `apps/server/rolldown.config.ts` chunked output (`dir: 'dist'`, `entryFileNames: 'main.js'`):** Allows `temporal-polyfill/global` to live in a separate lazy chunk (`dist/global.esm-*.js`) instead of being eagerly parsed on Node 26+. `nix/package.nix` already copies the entire `apps/server/dist/` directory and executes `dist/main.js`.
-- **[Review] CLDR canonical IDs from `Intl.DateTimeFormat`:** V8/ICU resolves links like `US/Eastern` → `America/New_York` and `Europe/Belfast` → `Europe/London`, while retaining CLDR primary IDs such as `Europe/Kiev` and `Asia/Calcutta` (matching `Intl.supportedValuesOf('timeZone')`). This matches the brief's "resolve IANA links to their primary id where the runtime allows it".
+- **[Resolved] IANA primary IDs independent of ICU / ECMA-402 canonicalization:** `normalizeRegionTimeZone` canonicalizes CLDR legacy IDs and IANA backward links to their IANA primary IDs (`Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`, `US/Eastern` / `EST5EDT` → `America/New_York`, `CST6CDT` → `America/Chicago`, `MST7MDT` → `America/Denver`, `PST8PDT` → `America/Los_Angeles`) before any membership check, accepts every valid non-`SystemV`/non-fixed-offset ID that `Temporal` resolves, and falls back to the normalized `Intl.supportedValuesOf('timeZone')` set when `Temporal` is unavailable. *(Pre-fix draft returned raw CLDR IDs such as `Europe/Kiev` and `Asia/Calcutta` from `Intl.DateTimeFormat`; superseded in Fix rounds 1 and 2.)*
 
 ## Test Counts (Node 24 vs Node 26)
 
@@ -186,5 +186,40 @@ Measured against built `packages/core/dist/index.js` on Node `v26.12.1` (native 
 | --- | --- | ---: | ---: |
 | `packages/core` on Node `v26.12.1` | Native `globalThis.Temporal` | 7 passed (7) | **357 passed (357)** |
 | `packages/core` on Node `v24.22.3` (`nix shell nixpkgs#nodejs_24`) | `temporal-polyfill@1.0.9` | 7 passed (7) | **357 passed (357)** |
+| `apps/server` (`pnpm -r test`, Node `v24.22.3`) | `temporal-polyfill@1.0.9` | 13 passed \| 2 skipped (15) | **147 passed \| 53 skipped (200)** |
+| `apps/web` (`pnpm -r test`, Node `v24.22.3`) | — | 2 passed (2) | **6 passed (6)** |
+
+## Fix round 2
+
+Addressed every finding from `reviews/PR9-r2-gpt.md` and `reviews/PR9-r2-claude.md`.
+
+### Items & Commits
+
+| # | Item | Commit(s) |
+| -: | --- | --- |
+| 1 | Snooze "Tomorrow" civil date derived from action instant `now` in effective zone + 1 day, keeping fired reminder wall-clock time (all-day: user default time), always strictly after `now`; updated `computeSnoozeTomorrow(task, now, reminderFireAt, context)`, `computeSnoozeFireAt`, `DECISIONS.md`, and `docs/domain/recurrence.md` | `dc91f30` |
+| 2 | Time-zone validation: canonicalize CLDR legacy / IANA backward links (`EST5EDT` → `America/New_York`, `CST6CDT` → `America/Chicago`, `MST7MDT` → `America/Denver`, `PST8PDT` → `America/Los_Angeles`, `US/*`, `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`, etc.) BEFORE any membership check; accept every valid id `Temporal` resolves with normalized `Intl.supportedValuesOf('timeZone')` fallback when `Temporal` is unavailable; keep rejecting `SystemV/*`, fixed offsets and `Etc/GMT±N` | `a719344` |
+| 3 | Report consistency: updated pre-fix bullets describing `task.dueTime` snoozing and storing CLDR IDs (`Europe/Kiev` / `Asia/Calcutta`), and added this "Fix round 2" section | this commit |
+
+### Tests Added (+14 core tests: 357 → 371)
+
+- `packages/core/src/dates.test.ts` (+4 tests, plus strict `result > now` invariant asserted across all `computeSnoozeTomorrow` and `computeSnoozeFireAt` cases):
+  - All-day reminder fired March 1 06:00 UTC, acted March 2 08:00 UTC → March 3 06:00 UTC (never in the past).
+  - Timed reminder fired 23:50 and acted on at 00:10 the next civil day → civil day after the action at 23:50.
+  - Timed reminder fired March 1 08:30 and acted on March 2 10:00 → March 3 08:30.
+  - Pinned `America/New_York` reminder fired 23:50 NY and acted 00:10 next day NY → civil day after action in NY at 23:50 NY.
+  - Retained all same-day action cases (08:30 example, both `Europe/Madrid` DST transitions, pinned NY 21:00).
+- `packages/core/src/time-zone.test.ts` (+10 tests):
+  - Table-driven normalization of `EST5EDT`/`est5edt` → `America/New_York`, `CST6CDT`/`cst6cdt` → `America/Chicago`, `MST7MDT`/`mst7mdt` → `America/Denver`, `PST8PDT`/`pst8pdt` → `America/Los_Angeles`, and `Etc/Greenwich` → `UTC`.
+  - Unit test stubbing `Intl.supportedValuesOf` and `Intl.DateTimeFormat` (`resolvedOptions`) to newer ECMA-402 behaviour (supported list = IANA primaries, `resolvedOptions` returns input id) verifying `Asia/Calcutta` → `Asia/Kolkata`, `Europe/Kiev` → `Europe/Kyiv`, `US/Eastern` → `America/New_York`, the four POSIX backward links, and `SystemV/EST5` / `Etc/GMT+5` rejection both with `Temporal` present and via the normalized `Intl.supportedValuesOf` fallback without `Temporal`.
+- `packages/core/src/schemas.test.ts` (expanded existing end-to-end zone test):
+  - Carries `EST5EDT`, `CST6CDT`, `MST7MDT`, and `PST8PDT` through `taskDateInputSchema`, `computePinnedDueAt`, `resolveTaskInstant`, `taskCivilDateInProfileZone`, `isOverdue`, and `computeReminderFireAt`.
+
+### Final Test Counts (Fix round 2)
+
+| Suite / Runtime | Temporal Source | Test Files | Tests |
+| --- | --- | ---: | ---: |
+| `packages/core` on Node `v26.12.1` | Native `globalThis.Temporal` | 7 passed (7) | **371 passed (371)** |
+| `packages/core` on Node `v24.22.3` (`nix shell nixpkgs#nodejs_24`) | `temporal-polyfill@1.0.9` | 7 passed (7) | **371 passed (371)** |
 | `apps/server` (`pnpm -r test`, Node `v24.22.3`) | `temporal-polyfill@1.0.9` | 13 passed \| 2 skipped (15) | **147 passed \| 53 skipped (200)** |
 | `apps/web` (`pnpm -r test`, Node `v24.22.3`) | — | 2 passed (2) | **6 passed (6)** |
