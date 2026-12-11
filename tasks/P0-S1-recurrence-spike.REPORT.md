@@ -67,3 +67,74 @@ identical        = true
 - UNTIL=YYYYMMDD inclusive (no Z, timed task)
     rrule-temporal: PASS | rrule: FAIL | hand-written: PASS
 ```
+
+---
+
+## Fix round 1 (2026-12-11)
+
+Addressed all five orchestrator decisions and all nine review items from `reviews/PR2-r1-claude-opus-5.5.md` and `reviews/PR2-r1-gpt-6.2-astra.md`.
+
+### Changes & Test Traceability
+
+| Item | What changed (files) | Test / verification |
+| --- | --- | --- |
+| **Decision 1 — RFC 7529 `RSCALE`/`SKIP` clamping & preset helper** | `DECISIONS.md`, `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/index.ts`, `spikes/recurrence/VERDICT.md` — `parseRRule` accepts only `RSCALE=GREGORIAN` with `SKIP=BACKWARD\|OMIT` (default `OMIT`), rejects other `RSCALE`/`SKIP` values or `SKIP` without `RSCALE`; clamping runs only when `SKIP=BACKWARD`, otherwise RFC 5545 omit semantics apply; added `buildEditorRRule` canonical preset helper (`monthly_on_day` 31 → `RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=31`); corrected `VERDICT.md` interoperability statement. | `test/rrule.test.ts`: `parseRRule & formatRRule` (`monthly day 31 with RFC 7529 SKIP=BACKWARD`, `defaults skip to OMIT...`, `unsupported RSCALE=*`, `SKIP without RSCALE`), `buildEditorRRule (canonical stored presets)`; `test/recurrence.test.ts`: `Day 29-31 clamping (RFC 7529 SKIP=BACKWARD) vs RFC 5545 SKIP=OMIT` (both `SKIP=BACKWARD` and `RFC 5545 OMIT` tables). |
+| **Decision 2 — `repeat_from=completion` plain-interval validation & early-completion semantics** | `DECISIONS.md`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/VERDICT.md` — added `validateRepeatFromRule` rejecting `BYDAY`/`BYMONTHDAY`/`BYMONTH`/`BYSETPOS` with `RecurrenceValidationError` (`RRuleParseError` for `BYSETPOS`); next date computed directly as `completionDate + INTERVAL × FREQ unit`, keeping wall-clock time. | `test/recurrence.test.ts`: `repeat_from=completion` → `completing early moves due date backwards (intended TickTick behavior: due in 9 days completed today -> tomorrow)` and `rejects non-plain interval rule under repeat_from=completion` (7 cases). |
+| **Decision 3 — Civil day of completion in user's profile zone** | `DECISIONS.md`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/VERDICT.md` — compute `completionDate` in `completion.userTimeZone` even for pinned tasks, then apply task wall-clock time in `effectiveZone`. | `test/recurrence.test.ts`: `repeat_from=completion` → `pinned America/New_York task takes civil completion date in user profile zone (Madrid) then applies NY wall-clock` (asserts `2026-01-14T09:00:00-05:00[America/New_York]`). |
+| **Decision 4 — Timed reminders "N days before" civil-day arithmetic** | `DECISIONS.md`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/VERDICT.md` — split `offsetMinutes` into `days = Math.floor(offsetMinutes / 1440)` and `rest = offsetMinutes % 1440`; subtract `days` via `resolved.subtract({ days })` (DST-compatible disambiguation), then subtract `rest` as exact elapsed minutes. | `test/recurrence.test.ts`: `reminder fire_at computation` → `Europe/Madrid spring-forward: 1 day before (1440 min) 2026-03-29 09:00 stays 09:00+01:00 (08:00Z)`, `Europe/Madrid fall-back: 1 day before (1440 min) 2026-10-25 09:00 stays 09:00+02:00 (07:00Z)`, gap/overlap 1-day-before cases, and exact `90 min` spring-forward/fall-back cases. |
+| **Decision 5 — Server runtime Node >= 26 + guarded polyfill only** | `DECISIONS.md`, `spikes/recurrence/VERDICT.md` — pinned Node >= 26 native `Temporal` as target server runtime; guarded `await import('temporal-polyfill/global')` as sole fallback; dropped `--harmony-temporal` as recommended option. | Verified on Node `v26.12.1` (native) and Node `v24.22.3` (guarded polyfill). |
+| **GPT-I1 — UNTIL/COUNT-bounded series end cleanly on empty trailing period** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts` — pass inclusive `until` into `iterateCivilDates` period loops so iteration terminates cleanly when periods exceed `until`; `nextOccurrence` returns `{ status: 'ended', reason: 'until' \| 'count', ... }` instead of throwing. | `test/rrule.test.ts`: `terminates cleanly without throwing when UNTIL precedes next period`; `test/recurrence.test.ts`: `UNTIL-bounded series ends cleanly when final period has no match (GPT-I1 regression)` (`FREQ=YEARLY;INTERVAL=400;BYMONTH=2;BYDAY=5MO;UNTIL=20260228` from `2026-02-01`). |
+| **GPT-I2 — `FREQ=YEARLY;BYMONTHDAY=n` without `BYMONTH` expands across all 12 months** | `spikes/recurrence/src/rrule.ts` — when `FREQ=YEARLY` has `BYMONTHDAY` without `BYMONTH`, expand across `[1..12]` per RFC 5545. | `test/recurrence.test.ts`: `recurrence patterns (table-driven)` → `yearly BYMONTHDAY=1 without BYMONTH expands across all 12 months (RFC 5545)` (from `2026-01-01` → `2026-02-01`, `03-01`, ...) and `yearly INTERVAL=2 with BYMONTHDAY=15 without BYMONTH...`. |
+| **GPT-I3 / Claude-M1 — Negative `BYMONTHDAY` restricted to `-1` & no phantom COUNT consumption** | `spikes/recurrence/src/rrule.ts` — `parseByMonthDay` accepts `1..31` and `-1` only, rejecting other negatives with `RRuleParseError`; defensive generator handling never clamps negatives to day 1. | `test/rrule.test.ts`: `negative BYMONTHDAY=-2/-31/-30,-29 rejected in MVP subset`, `defensively omits nonexistent negative days if passed programmatically (never clamps to day 1)`; `test/recurrence.test.ts`: `COUNT is not consumed by omitted/nonexistent dates under SKIP=OMIT or BYMONTHDAY=-1`, `rejects BYMONTHDAY=-2 with RRuleParseError`. |
+| **Claude-M2 — Parser bounds & 200-year horizon cap (`RecurrenceExhaustedError`)** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/src/index.ts` — enforced `INTERVAL` `1..999`, `COUNT` `1..10000`, `UNTIL` year `<= 2200` inside `parseRRule`; added `anchor + 200 years` horizon cap raising typed `RecurrenceExhaustedError` (never raw `RangeError`). | `test/rrule.test.ts`: bounds acceptance/rejection tests and `raises typed RecurrenceExhaustedError (never raw RangeError) for unsatisfiable FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU from 2027`; `test/recurrence.test.ts`: `unsatisfiable rule without UNTIL raises typed RecurrenceExhaustedError in nextOccurrence (Claude-M2)`. |
+| **Claude-M3 — Re-throw non-`RangeError` exceptions in `UNTIL` parsing** | `spikes/recurrence/src/rrule.ts` — only convert `RangeError` to `RRuleParseError` in `parseUntilCivilDate`, re-throwing all other errors. | `test/rrule.test.ts`: `re-throws non-RangeError exceptions during UNTIL parsing instead of hiding them`. |
+| **GPT-minor — Reject fixed-offset zone IDs (`+01:00`)** | `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/src/index.ts`, `spikes/recurrence/VERDICT.md` — added `validateIanaTimeZone` rejecting fixed offsets (`+01:00`, `-05:00`, `Z`) and unknown zones while accepting IANA names and `UTC`; wired into `resolveEffectiveZone`, `resolveWallClock`, `nextOccurrence`, and `computeReminderFireAt`. | `test/recurrence.test.ts`: `IANA time zone validation (rejects fixed offsets)` (`accepts named IANA time zones and UTC`, `rejects invalid or fixed-offset zone` covering `+01:00`, `-05:00`, `+00:00`, `Z`, `Invalid/Zone`, `""`). |
+| **GPT-minor — Guarded polyfill bootstrap in Vitest & eval; accurate "native" label** | `spikes/recurrence/src/ensure-temporal.ts`, `spikes/recurrence/test/setup-temporal.ts`, `spikes/recurrence/vitest.config.ts`, `spikes/recurrence/src/eval-candidates.ts` — wired guarded `temporal-polyfill/global` bootstrap into Vitest setup and eval entry point without polluting `src/index.ts`; eval prints `native` only when `globalThis.Temporal` is genuinely native. | Verified `pnpm typecheck`, `pnpm test`, and `pnpm eval` on both Node `v26.12.1` (native) and stock Node `v24.22.3` (`nix shell nixpkgs#nodejs_24`, polyfill). |
+| **GPT-minor & Claude-M7 — `TZ=UTC` / `TZ=Europe/Madrid` eval matrix & `rrule` DST labeling** | `spikes/recurrence/src/eval-candidates.ts`, `spikes/recurrence/VERDICT.md` — labeled jkbrzt `rrule` DST rows `NOT COMPARABLE` (floating pseudo-UTC output shifted by host `TZ`), printed `Node`/`TZ`/`Temporal` headers, and recorded both `TZ=UTC` and `TZ=Europe/Madrid` results in `VERDICT.md`. | `TZ=UTC pnpm eval` and `TZ=Europe/Madrid pnpm eval` on Node `v26.12.1` plus `TZ=UTC pnpm eval` on Node `v24.22.3`. |
+
+### Fix Round 1 Verification Commands & Results
+
+```text
+# Node v26.12.1 (native Temporal)
+$ cd spikes/recurrence && pnpm typecheck
+$ tsc --noEmit
+(exit 0, 0 errors)
+
+$ cd spikes/recurrence && pnpm test
+ Test Files  2 passed (2)
+      Tests  176 passed (176)
+
+$ cd spikes/recurrence && TZ=UTC pnpm eval
+=== Environment: Node v26.12.1, TZ=UTC, Temporal=native ===
+=== Native Temporal vs temporal-polyfill parity check ===
+native   fire_at = 2026-03-28T08:00:00Z
+polyfill fire_at = 2026-03-28T08:00:00Z
+identical        = true
+
+=== Candidate Comparison Summary ===
+- Day 31 clamping (RFC 7529 SKIP=BACKWARD, no drift)
+    rrule-temporal: FAIL | rrule: FAIL | hand-written: PASS
+- DST spring-forward Europe/Madrid 02:30 -> 03:30
+    rrule-temporal: FAIL | rrule: NOT COMPARABLE | hand-written: PASS
+- DST spring-forward America/New_York 02:30 -> 03:30
+    rrule-temporal: FAIL | rrule: NOT COMPARABLE | hand-written: PASS
+- DST fall-back Europe/Madrid 02:30 (first instant)
+    rrule-temporal: PASS | rrule: NOT COMPARABLE | hand-written: PASS
+- UNTIL=YYYYMMDD inclusive (no Z, timed task)
+    rrule-temporal: PASS | rrule: FAIL | hand-written: PASS
+
+$ cd spikes/recurrence && TZ=Europe/Madrid pnpm eval
+=== Environment: Node v26.12.1, TZ=Europe/Madrid, Temporal=native ===
+(identical PASS/FAIL/NOT COMPARABLE verdicts; rrule floating-UTC shifted by host TZ)
+
+# Node v24.22.3 (stock Node 24 via nix shell nixpkgs#nodejs_24, guarded polyfill)
+$ cd spikes/recurrence && nix shell nixpkgs#nodejs_24 -c bash -c 'pnpm typecheck && pnpm test && TZ=UTC pnpm eval'
+$ tsc --noEmit (exit 0)
+ Test Files  2 passed (2)
+      Tests  176 passed (176)
+=== Environment: Node v24.22.3, TZ=UTC, Temporal=polyfill ===
+=== Runtime Temporal (polyfill) vs temporal-polyfill/implementation check ===
+runtime  fire_at = 2026-03-28T08:00:00Z
+polyfill fire_at = 2026-03-28T08:00:00Z
+identical        = true
+```

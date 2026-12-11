@@ -1,19 +1,19 @@
 # P0-S1 Verdict — Recurrence Library & Temporal Strategy
 
-Date: 2026-12-10
+Date: 2026-12-10 (updated 2026-12-11 after round-1 review)
 Spike package: `spikes/recurrence/`
-Spec reference: `SPEC-MVP.md` §5.3–5.5, `DATA-MODEL.md` (`tasks`, `task_completions`, `reminders`, `reminder_jobs`)
+Spec reference: `SPEC-MVP.md` §5.3–5.5, `DATA-MODEL.md` (`tasks`, `task_completions`, `reminders`, `reminder_jobs`), `DECISIONS.md`
 
 ## Recommendation (TL;DR)
 
-**Use a small, hand-written RFC 5545 RRULE subset engine built directly on the Temporal API** in `packages/core` (zero external recurrence dependencies, `10.3 kB` minified / `3.5 kB` gzipped), paired with a **conditional, lazy `temporal-polyfill` (`1.0.9`, MIT)** bootstrap for environments that lack native `globalThis.Temporal` (Node 24 LTS without `--harmony-temporal`, Safari < 27.3).
+**Use a small, hand-written RFC 5545 / RFC 7529 RRULE subset engine built directly on the Temporal API** in `packages/core` (zero external recurrence dependencies, `17.0 kB` minified / `5.1 kB` gzipped), targeting **Node >= 26 with native `globalThis.Temporal`** on the server and pairing it with a **conditional, lazy `temporal-polyfill` (`1.0.9`, MIT)** bootstrap as the sole fallback for environments without native `Temporal` (e.g. Node 24 LTS, Safari < 27.3).
 
 Why not `rrule-temporal` (the spec's initial hypothesis)? Empirical testing against `rrule-temporal@2.3.1` exposed **two direct mismatches** with `SPEC-MVP.md` §5.3–5.4 plus a heavy bundle penalty:
 
 1. **DST spring-forward omission:** `rrule-temporal` omits occurrences whose local wall-clock time falls in a DST gap (`Europe/Madrid` `2026-03-29 02:30` and `America/New_York` `2026-03-08 02:30` are dropped completely) instead of shifting forward (`02:30 → 03:30`, `disambiguation: 'compatible'`) as `SPEC-MVP.md` §5.3 mandates.
 2. **Day 31 clamping fails with explicit `BYMONTHDAY=31` even under RFC 7529:** While `RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY` (implicit day from `DTSTART`) clamps Jan 31 → Feb 28 → Mar 31, adding explicit `BYMONTHDAY=31` (or `BYMONTHDAY=30`) in `rrule-temporal@2.3.1` still **skips February and April** (`2026-01-31, 2026-03-31, 2026-05-31`). Working around both issues requires running `rrule-temporal` in UTC all-day mode *and* rewriting `BYMONTHDAY` into `BYMONTHDAY=28,29,30,31;BYSETPOS=-1`, which still forces us to parse/rewrite RRULEs ourselves while paying **`50.3 kB` gzipped** (because `rrule-temporal` statically inlines its own copy of `temporal-polyfill`).
 
-Why not `rrule` (jkbrzt)? Disqualified: legacy `Date` engine (violates `SPEC-MVP.md` §3), unmaintained since Nov 2023, broken timezone/DST handling coupled to the host OS timezone, no Day 31 clamping, and non-inclusive `UNTIL=YYYYMMDD` on timed rules.
+Why not `rrule` (jkbrzt)? Disqualified: legacy `Date` engine (violates `SPEC-MVP.md` §3), unmaintained since Nov 2023, floating pseudo-UTC `Date` output coupled to host `TZ` rather than real instants, no RFC 7529 `RSCALE`/`SKIP` Day 31 clamping, and non-inclusive `UNTIL=YYYYMMDD` on timed rules.
 
 ---
 
@@ -23,16 +23,16 @@ Why not `rrule` (jkbrzt)? Disqualified: legacy `Date` engine (violates `SPEC-MVP
 
 | Runtime / Browser | Native `globalThis.Temporal` | Notes |
 | --- | --- | --- |
-| **Node.js 24 LTS** | Behind flag (`--harmony-temporal`) | **Not enabled by default.** Verified absent unless launched with `--harmony-temporal`; requires polyfill or flag. |
-| **Node.js 26+** | Native (unflagged, since 26.0.0) | Verified on this host (`v26.12.1`): full `Temporal` namespace built in (`tzdata 2026e`). |
+| **Node.js 24 LTS** | Not enabled by default | Absent in stock Node 24 (verified on `v24.22.3`). Experimental `--harmony-temporal` exists but is rejected in `NODE_OPTIONS` and is **not** recommended. Use the guarded `temporal-polyfill/global` fallback. |
+| **Node.js 26+** | Native (unflagged, since 26.0.0) | **Target server runtime.** Verified on `v26.12.1`: full `Temporal` namespace built in (`tzdata 2026e`). |
 | **Chrome / Edge** | Native (unflagged, since v144, Jan 2026) | 0 kB polyfill needed. |
 | **Firefox** | Native (unflagged, since v139, May 2025) | 0 kB polyfill needed. |
-| **Safari / WebKit** | Rolling out (v27.3 beta/preview) | Older stable Safari / iOS Safari require a polyfill. |
+| **Safari / WebKit** | Rolling out (v27.3 beta/preview) | Older stable Safari / iOS Safari require the guarded polyfill. |
 | **TypeScript** | Native lib types (`TS >= 6.0`, tested on `7.0.2`) | `"lib": ["ES2024", "ESNext.Temporal"]` provides full `Temporal` global types with zero external `@types`. |
 
 ### Polyfill Candidates
 
-Measured with `rolldown@1.4.0` (`format: 'esm', minify: true`) + gzip:
+Measured with `rolldown` (`format: 'esm', minify: true`) + gzip:
 
 | Package | Version | License | Last Modified | Minified | Gzipped | Dependencies | Verdict |
 | --- | --- | --- | --- | ---: | ---: | --- | --- |
@@ -49,40 +49,42 @@ Measured with `rolldown@1.4.0` (`format: 'esm', minify: true`) + gzip:
   }
   ```
   Chrome 144+, Firefox 139+, and Safari 27.3+ pay **0 kB** over the wire; older Safari dynamically fetches `19.0 kB` gzipped.
-- **Server (`apps/server`)**: On Node 26+ (native) nothing is loaded. If NixOS 26.11 or a CI runner uses Node 24 LTS, either run with `node --harmony-temporal` or call the same guarded `await import('temporal-polyfill/global')` during server startup.
-- **Parity verified**: `test/recurrence.test.ts` runs Day 31, DST spring-forward, datetime reminder, and all-day default-time reminder scenarios under both native `Temporal` and `temporal-polyfill/implementation` and asserts byte-identical outputs.
+- **Server (`apps/server`)**: Target **Node >= 26** (native `Temporal`, nothing loaded). If an environment (such as a CI runner or NixOS host) runs Node 24 LTS, the **only** supported fallback is the same guarded `await import('temporal-polyfill/global')` bootstrap at process/test startup (as wired into `spikes/recurrence/src/ensure-temporal.ts` and `vitest.config.ts`). Do not rely on `--harmony-temporal` (experimental and disallowed in `NODE_OPTIONS`).
+- **Parity verified**: `test/recurrence.test.ts` passes all 176 tests on both Node `v26.12.1` (native `Temporal`) and stock Node `v24.22.3` (via the guarded `temporal-polyfill/global` bootstrap), and explicitly verifies byte-identical outputs between native `Temporal` and `temporal-polyfill/implementation`.
 
 ---
 
 ## 2. Recurrence Candidates Evaluated
 
-Bundle sizes measured identically via `rolldown@1.4.0` (`format: 'esm', minify: true`) + Node `zlib.gzipSync`:
+Bundle sizes measured identically via `rolldown` (`format: 'esm', minify: true`) + Node `zlib.gzipSync`:
 
 | Candidate | Version | License | Maintenance Status | Minified | Gzipped | Uses `Temporal` | Notes |
 | --- | --- | --- | --- | ---: | ---: | --- | --- |
 | `rrule-temporal` | `2.3.1` | MIT | Active (2026-12-04, used by `pg-boss`, `node-ical`) | `178.9 kB` (`193.6 kB` w/ `totext`) | `50.3 kB` (`55.4 kB` w/ `totext`) | Yes (`temporal-spec` + inlined `temporal-polyfill`) | Inlines a duplicate `temporal-polyfill` even when native `Temporal` is present; omits DST gap times; `RSCALE+BYMONTHDAY=31` bug. |
-| `rrule` (jkbrzt) | `2.8.1` | BSD-3-Clause | Stale (last published 2023-11-10) | `44.1 kB` | `13.1 kB` | No (legacy `Date` pseudo-UTC) | Violates SPEC §3 (`Date`), host-TZ DST corruption, no Day 31 clamping, non-inclusive `UNTIL=YYYYMMDD`. |
-| **Hand-written Temporal engine** | workspace | project | Owned by `packages/core` | **`10.3 kB`** | **`3.5 kB`** | **Yes (100% native `Temporal`, zero `Date`)** | Exact SPEC §5.3–5.5 semantics, strict RFC 5545 validation, O(1) period fast-forward, zero runtime deps. |
+| `rrule` (jkbrzt) | `2.8.1` | BSD-3-Clause | Stale (last published 2023-11-10) | `44.1 kB` | `13.1 kB` | No (legacy `Date` floating pseudo-UTC) | Violates SPEC §3 (`Date`), host-TZ-dependent floating-UTC output, no RFC 7529 Day 31 clamping, non-inclusive `UNTIL=YYYYMMDD`. |
+| **Hand-written Temporal engine** | workspace | project | Owned by `packages/core` | **`17.0 kB`** | **`5.1 kB`** | **Yes (100% native `Temporal`, zero `Date`)** | Exact SPEC §5.3–5.5 & RFC 7529 semantics, strict validation + bounds + horizon cap, O(1) fast-forward, zero runtime deps. |
 
 ---
 
 ## 3. Empirical Pass / Fail Matrix
 
-Reproducible via `cd spikes/recurrence && pnpm eval` (and full 100-case suite via `pnpm test`):
+Reproducible via `cd spikes/recurrence && TZ=UTC pnpm eval` and `TZ=Europe/Madrid pnpm eval` (and full 176-test suite via `pnpm test`, verified on both Node `v26.12.1` native and Node `v24.22.3` with guarded polyfill):
+
+### Environment-Independent Matrix (`TZ=UTC` and `TZ=Europe/Madrid`)
 
 | Requirement (SPEC §5.3–5.5) | `rrule-temporal@2.3.1` | `rrule@2.8.1` | Hand-written Temporal | Empirical Details |
 | --- | :---: | :---: | :---: | --- |
-| Daily / weekly (`BYDAY`) / monthly (day N, Nth & last weekday) / yearly + `INTERVAL` | PASS | PASS | PASS | All three generate standard intervals and `BYDAY` ordinals (`1MO`, `-1FR`, `5FR`, `BYMONTH=11;BYDAY=4TH`). |
-| **Day 31 rule (no drift)**: Jan 31 → Feb 28/29 → Mar 31 | **FAIL** (direct) / WORKAROUND | **FAIL** (direct) / WORKAROUND | **PASS** | `rrule-temporal` skips Feb/Apr with `BYMONTHDAY=31` even when `RSCALE=GREGORIAN;SKIP=BACKWARD` is set (`2026-01-31, 2026-03-31, 2026-05-31`). Works only if `BYMONTHDAY` is omitted (breaks multi-day/decoupled `DTSTART`) or rewritten to `BYMONTHDAY=28,29,30,31;BYSETPOS=-1`. `rrule` has no `RSCALE` at all. Hand-written clamps `min(day, daysInMonth)` from the rule directly. |
-| **DST spring-forward `Europe/Madrid` 02:30 → 03:30** | **FAIL** (direct) / WORKAROUND | **FAIL** | **PASS** | `rrule-temporal` drops `2026-03-29` completely (returns `Mar 28, Mar 30, Mar 31`). `rrule` outputs bogus `2026-03-29T02:30:00.000Z` (corrupted by host TZ). Hand-written separates civil dates from `ZonedDateTime.from(..., { disambiguation: 'compatible' })` → `2026-03-29T03:30:00+02:00` (`01:30Z`), then returns to `02:30` on `Mar 30`. |
-| **DST spring-forward `America/New_York` 02:30 → 03:30** | **FAIL** (direct) / WORKAROUND | **FAIL** | **PASS** | `rrule-temporal` drops `2026-03-08` completely. `rrule` outputs `2026-03-08T08:30:00.000Z` (off by 1h due to host TZ). Hand-written returns `2026-03-08T03:30:00-04:00` (`07:30Z`). |
-| **DST fall-back `Europe/Madrid` 02:30 / `America/New_York` 01:30 (first instant)** | PASS | **FAIL** | **PASS** | `rrule-temporal` picks first instant (`00:30Z` Madrid). `rrule` outputs `02:30:00.000Z`. Hand-written picks first instant (`+02:00` = `00:30Z` Madrid; `-04:00` = `05:30Z` NY). |
-| **`UNTIL=YYYYMMDD` inclusive civil date (no `Z`) on timed task** | PASS | **FAIL** | **PASS** | `rrule-temporal` (non-strict) includes `2026-03-03 09:00`. `rrule` treats `20260303` as `00:00:00Z` and drops `2026-03-03 09:00`. Hand-written compares `PlainDate <= until` inclusively and strictly rejects `Z`/timestamps in `UNTIL`. |
-| **`COUNT` + `repeat_from=due` overdue jump** | Custom layer needed | Custom layer needed | **PASS** | None of the libraries model TickTick's single-row `occurrence_count` + overdue skip consuming `COUNT`; hand-written implements it directly with O(1) period fast-forward from `series_start`. |
-| **`repeat_from=completion` keeping wall-clock time** | Custom layer needed | Custom layer needed | **PASS** | Hand-written anchors civil generation at `completionDate` (in effective zone) and keeps `task.dueTime`. |
-| **Floating vs pinned IANA zones** | Custom layer needed | **FAIL** | **PASS** | Hand-written resolves `effectiveZone = task.timeZone ?? userTimeZone` and populates `dueAt` only when pinned (`DATA-MODEL.md`). |
-| **Reminder `fire_at` (offset & all-day N days before at HH:MM)** | Custom layer needed | Custom layer needed | **PASS** | Hand-written computes `resolvedZdt.toInstant().subtract({ minutes: offsetMinutes })` for `datetime` and `resolveWallClock(dueDate.subtract({ days: daysBefore }), atTime ?? defaultTime, userTimeZone).toInstant()` for `allday`. |
-| **Zero `Date` usage (SPEC §3)** | PASS | **FAIL** | **PASS** | `rrule` is built on `Date`. |
+| Daily / weekly (`BYDAY`) / monthly (day N, Nth & last weekday) / yearly + `INTERVAL` | PASS | PASS | PASS | All three generate standard intervals and `BYDAY` ordinals (`1MO`, `-1FR`, `5FR`, `BYMONTH=11;BYDAY=4TH`). Hand-written also expands `FREQ=YEARLY;BYMONTHDAY=n` across all 12 months per RFC 5545. |
+| **Day 31 clamping (RFC 7529 `SKIP=BACKWARD`, no drift)**: `RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=31` | **FAIL** (direct) / WORKAROUND | **FAIL** | **PASS** | Identical under both `TZ=UTC` and `TZ=Europe/Madrid`. `rrule-temporal` skips Feb/Apr (`2026-01-31, 2026-03-31, 2026-05-31, 2026-07-31`) despite `RSCALE=GREGORIAN;SKIP=BACKWARD`. `rrule` has no RFC 7529 support at all. Hand-written clamps ONLY when `SKIP=BACKWARD` is present (`01-31, 02-28, 03-31, 04-30`) and follows RFC 5545 omit semantics without it. |
+| **DST spring-forward `Europe/Madrid` 02:30 → 03:30 (`01:30Z`)** | **FAIL** (direct) / WORKAROUND | **NOT COMPARABLE** | **PASS** | `rrule-temporal` drops `2026-03-29` completely under both `TZ=UTC` and `TZ=Europe/Madrid` (returns `Mar 28, Mar 30, Mar 31`). `rrule` outputs floating pseudo-UTC `Date` values shifted by host `TZ` (`2026-03-29T00:30:00.000Z` under `TZ=UTC`; `2026-03-29T02:30:00.000Z` under `TZ=Europe/Madrid`), not comparable to true UTC instants. Hand-written returns `2026-03-29T03:30:00+02:00` (`01:30Z`) under both `TZ` settings. |
+| **DST spring-forward `America/New_York` 02:30 → 03:30 (`07:30Z`)** | **FAIL** (direct) / WORKAROUND | **NOT COMPARABLE** | **PASS** | `rrule-temporal` drops `2026-03-08` completely under both `TZ` settings. `rrule` outputs floating pseudo-UTC shifted by host `TZ` (`2026-03-08T07:30:00.000Z` under `TZ=UTC`; `2026-03-08T08:30:00.000Z` under `TZ=Europe/Madrid`). Hand-written returns `2026-03-08T03:30:00-04:00` (`07:30Z`) under both `TZ` settings. |
+| **DST fall-back `Europe/Madrid` 02:30 (`00:30Z`, first instant)** | PASS | **NOT COMPARABLE** | **PASS** | `rrule-temporal` picks first instant (`00:30Z`) under both `TZ` settings. `rrule` outputs floating pseudo-UTC shifted by host `TZ` (`2026-10-25T01:30:00.000Z` under `TZ=UTC`; `2026-10-25T02:30:00.000Z` under `TZ=Europe/Madrid`). Hand-written picks first instant (`+02:00` = `00:30Z`) under both `TZ` settings. |
+| **`UNTIL=YYYYMMDD` inclusive civil date (no `Z`) on timed task** | PASS | **FAIL** | **PASS** | Identical under both `TZ` settings: `rrule-temporal` includes `2026-03-03 09:00` (count=3). `rrule` treats `20260303` as `00:00:00Z` and drops `2026-03-03 09:00` (count=2). Hand-written compares `PlainDate <= until` inclusively, stops cleanly on empty trailing periods, and strictly rejects `Z`/timestamps. |
+| **`COUNT` + `repeat_from=due` overdue jump** | Custom layer needed | Custom layer needed | **PASS** | Hand-written models single-row `occurrence_count`, overdue skips consuming `COUNT`, and ensures omitted nonexistent dates never consume `COUNT`. |
+| **`repeat_from=completion` (plain interval, profile-zone civil day)** | Custom layer needed | Custom layer needed | **PASS** | Validated for plain interval rules only (`FREQ` + `INTERVAL`, optional `COUNT`/`UNTIL`); civil day of completion taken in `userTimeZone`, preserving original wall-clock time in effective zone. |
+| **Floating vs pinned IANA zones (rejecting fixed offsets)** | Custom layer needed | **FAIL** | **PASS** | Rejects fixed-offset zones like `+01:00`, accepts named IANA identifiers and `UTC`, resolves `effectiveZone = task.timeZone ?? userTimeZone`, populates `dueAt` only when pinned. |
+| **Reminder `fire_at` (civil-day N days before + exact minutes, all-day)** | Custom layer needed | Custom layer needed | **PASS** | Timed reminders split `offsetMinutes` into `days = floor(m / 1440)` subtracted as calendar days on the zoned wall-clock (`ZonedDateTime.subtract({ days })`, DST-compatible) plus `rest = m % 1440` subtracted as exact minutes; all-day uses `daysBefore` + `atTime ?? defaultTime`. |
+| **Zero `Date` usage (SPEC §3)** | PASS | **FAIL** | **PASS** | `rrule` is built on legacy `Date` (independently disqualifying it regardless of DST scoring). |
 
 ---
 
@@ -90,13 +92,13 @@ Reproducible via `cd spikes/recurrence && pnpm eval` (and full 100-case suite vi
 
 The key architectural insight from this spike is that **recurrence expansion and timezone/DST resolution should be strictly decoupled**:
 
-1. **Stage 1 — Pure civil-date generation (`rrule.ts`):** Operates exclusively on `Temporal.PlainDate` (`YYYY-MM-DD`). Because civil dates have no DST gaps or offsets, an occurrence is *never* accidentally dropped on a spring-forward day, `UNTIL=YYYYMMDD` is a trivial inclusive `PlainDate` comparison, and clamping `BYMONTHDAY=31` to `daysInMonth` from `(rule, seriesStart)` guarantees **zero drift**.
+1. **Stage 1 — Pure civil-date generation (`rrule.ts`):** Operates exclusively on `Temporal.PlainDate` (`YYYY-MM-DD`). Because civil dates have no DST gaps or offsets, an occurrence is *never* accidentally dropped on a spring-forward day, `UNTIL=YYYYMMDD` is a trivial inclusive `PlainDate` comparison passed into period iteration, and clamping `BYMONTHDAY=29..31` to `daysInMonth` happens strictly when RFC 7529 `RSCALE=GREGORIAN;SKIP=BACKWARD` is present (with **zero drift**).
 2. **Stage 2 — Wall-clock instant resolution (`recurrence.ts`):** Converts `(PlainDate, PlainTime, effectiveZone)` via `Temporal.ZonedDateTime.from(..., { disambiguation: 'compatible' })`, guaranteeing SPEC §5.3 DST behavior (spring-forward shifted forward, fall-back picks first instant) and identical behavior across floating and pinned zones.
-3. **Stage 3 — Reminder scheduling (`computeReminderFireAt`):** Computes `fire_at: Temporal.Instant` from the resolved occurrence instant (for `datetime`) or shifted civil date + wall-clock time (for `allday`).
+3. **Stage 3 — Reminder scheduling (`computeReminderFireAt`):** Computes `fire_at: Temporal.Instant` using civil-day subtraction for `floor(offsetMinutes / 1440)` days on the resolved zoned wall-clock followed by exact minute subtraction for `offsetMinutes % 1440` (for `datetime`), or shifted civil date + wall-clock time (for `allday`).
 
-Using `rrule-temporal` would force us to bypass its zoned engine anyway (to fix DST spring-forward omission) and rewrite `BYMONTHDAY` rules (to work around its `RSCALE+BYMONTHDAY=31` bug), leaving only a ~150-line civil-date generator that `rrule-temporal` charges `50.3 kB` gzipped to replace. Writing that ~280-line civil-date parser/generator directly on `Temporal.PlainDate` gives us 100% control, strict validation for Zod/API boundaries, O(1) multi-year fast-forward, and a **14x smaller bundle**.
+Using `rrule-temporal` would force us to bypass its zoned engine anyway (to fix DST spring-forward omission) and rewrite `BYMONTHDAY` rules (to work around its `RSCALE+BYMONTHDAY=31` bug), leaving only a ~150-line civil-date generator that `rrule-temporal` charges `50.3 kB` gzipped to replace. Writing our focused parser/generator directly on `Temporal.PlainDate` gives us 100% control, strict validation and DoS bounds at the core boundary, O(1) multi-year fast-forward, and a **~10x smaller bundle**.
 
-*When to revisit:* Only if a post-MVP phase adds full RFC 5545 `.ics` calendar import/export with arbitrary `BYSETPOS`, `BYYEARDAY`, `BYWEEKNO`, `RDATE`/`EXDATE`, or non-Gregorian `RSCALE` calendars — none of which are in the MVP (`SPEC-MVP.md` §2). Our stored `rrule` strings remain standard RFC 5545 strings, so migrating or extending the parser later requires zero database migration.
+*Interoperability & stored format:* Day 29–31 clamping is **not** a private dialect — editor presets store the interoperable RFC 7529 form (`RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=31`), while rules without `SKIP=BACKWARD` follow standard RFC 5545 skip/omit semantics. Any standards-compliant RFC 5545 + RFC 7529 (§4.1) consumer or future `.ics` export reads these stored strings with the exact same semantics (note that `rrule-temporal@2.3.1` currently fails to apply `SKIP=BACKWARD` with explicit `BYMONTHDAY=31`, so swapping to a third-party library later requires one that implements RFC 7529 §4.1 correctly). Revisit this choice only if a post-MVP phase adds full RFC 5545 `.ics` import with arbitrary `BYSETPOS`, `BYYEARDAY`, `BYWEEKNO`, `RDATE`/`EXDATE`, or non-Gregorian `RSCALE` calendars — none of which are in the MVP (`SPEC-MVP.md` §2).
 
 ---
 
@@ -107,32 +109,53 @@ Module layout: `packages/core/src/recurrence/` (`rrule.ts`, `engine.ts`, `remind
 ### Core Types & Functions
 
 ```ts
-// 1. RRULE parsing, validation, and canonical RFC 5545 serialization
+// 1. RRULE parsing, validation, canonical RFC 5545/7529 serialization & preset builder
 export type RRuleFreq = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+export type RRuleRScale = 'GREGORIAN';
+export type RRuleSkip = 'OMIT' | 'BACKWARD';
 export type WeekdayCode = 'MO' | 'TU' | 'WE' | 'TH' | 'FR' | 'SA' | 'SU';
 export interface ByDayRule { readonly nth?: number; readonly weekday: WeekdayCode; }
 
+export const MAX_RRULE_INTERVAL = 999;
+export const MAX_RRULE_COUNT = 10_000;
+export const MAX_RRULE_UNTIL_YEAR = 2200;
+export const DEFAULT_HORIZON_YEARS = 200;
+
 export interface ParsedRRule {
+  readonly rscale?: RRuleRScale;
+  readonly skip: RRuleSkip; // default 'OMIT'
   readonly freq: RRuleFreq;
   readonly interval: number;
   readonly byDay?: readonly ByDayRule[];
-  readonly byMonthDay?: readonly number[];
+  readonly byMonthDay?: readonly number[]; // 1..31 or -1
   readonly byMonth?: readonly number[];
   readonly wkst: WeekdayCode;
   readonly count?: number;
   readonly until?: Temporal.PlainDate;
 }
 
-export class RRuleParseError extends Error {}
+export class RecurrenceValidationError extends Error {}
+export class RRuleParseError extends RecurrenceValidationError {}
+export class RecurrenceExhaustedError extends Error {}
+
 export function parseRRule(input: string): ParsedRRule;
 export function formatRRule(rule: ParsedRRule): string;
+export function buildEditorRRule(preset: EditorRRulePreset): string;
 export function iterateCivilDates(
   rule: ParsedRRule,
   anchor: Temporal.PlainDate,
-  options?: { readonly after?: Temporal.PlainDate; readonly maxPeriods?: number },
+  options?: {
+    readonly after?: Temporal.PlainDate;
+    readonly until?: Temporal.PlainDate;
+    readonly horizonYears?: number; // default 200
+    readonly maxPeriods?: number;
+  },
 ): Generator<Temporal.PlainDate, void, undefined>;
 
 // 2. Timezone & DST resolution (SPEC §5.3)
+export function validateIanaTimeZone(timeZone: string): string; // rejects fixed offsets like "+01:00"
+export function validateRepeatFromRule(rule: ParsedRRule, repeatFrom: RepeatFrom): void;
+
 export function resolveEffectiveZone(
   taskTimeZone: string | null | undefined,
   userTimeZone: string,
@@ -195,8 +218,10 @@ export function computeReminderFireAt(
 
 ### Integration Notes for `packages/core` & `apps/server`
 
-- **Zod validation (`packages/core`):** Wrap `parseRRule` in a `z.string().superRefine(...)` schema and enforce practical API bounds (e.g., `INTERVAL <= 1000`, `COUNT <= 10_000`) to prevent pathological DoS inputs. Validate IANA time zones via `Temporal.Instant.fromEpochNanoseconds(0n).toZonedDateTimeISO(tz)` (rejecting non-IANA strings).
+- **Bounds & DoS protection enforced in `parseRRule` and `iterateCivilDates`:** `parseRRule` itself enforces `INTERVAL` `1..999`, `COUNT` `1..10000`, `UNTIL` year `<= 2200`, and restricts negative `BYMONTHDAY` to `-1`. `iterateCivilDates` enforces a calendar horizon cap (`anchor + 200 years`) raising `RecurrenceExhaustedError` so unsatisfiable rules (e.g. `FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYDAY=5SU` from 2027) never throw a raw `RangeError`; `apps/server` maps `RecurrenceValidationError` and `RecurrenceExhaustedError` to HTTP `400`.
+- **IANA time zone validation:** Use `validateIanaTimeZone` in Zod schemas and API boundaries. It rejects fixed numeric offsets (`+01:00`, `-05:00`, `Z`) and unknown zone strings while accepting named IANA identifiers (`Europe/Madrid`, `America/New_York`) and `UTC`.
+- **Editor presets (`buildEditorRRule`):** Use `buildEditorRRule` to produce canonical stored strings from editor selections — notably adding `RSCALE=GREGORIAN;SKIP=BACKWARD` for monthly day 29–31 and yearly Feb 29 presets so clamping is explicit and RFC 7529-interoperable.
 - **Subtask date shifting (`SPEC §5.4`):** `nextOccurrence` returns `civilDayDelta` directly so the completion transaction shifts each dated subtask by `subtask.dueDate.add({ days: result.civilDayDelta })` and recomputes subtask `due_at` and `reminder_jobs`.
-- **`repeat_from = 'completion'` UX note:** In the rule editor, "repeat from completion" is primarily meaningful for interval-based rules (`DAILY`, `WEEKLY` without `BYDAY`, `MONTHLY` without `BYMONTHDAY`/`BYDAY`, `YEARLY`). If combined with `BYDAY`/`BYMONTHDAY` via the API, the engine deterministically returns the first matching date strictly after `completionDate` (in the task's effective zone) so it never loops or produces past dates.
-- **Datetime "1 day before" reminder across DST:** Per `DATA-MODEL.md` (`offset_minutes` for `datetime`, `days_before` + `at_time` for `allday`) and `SPEC §5.5`, `offset_minutes` subtracts exact elapsed minutes from the resolved occurrence instant (`Instant.subtract({ minutes })`). Note that `offset_minutes = 1440` across a 23-hour spring-forward day fires 24 elapsed hours earlier (1 wall-clock hour earlier), whereas all-day `days_before = 1` shifts 1 civil day and preserves the wall-clock `at_time`.
-- **Future Calendar projection:** `iterateCivilDates` is already a lazy generator, making a future read-only `projectOccurrences(task, rangeStart, rangeEnd, userTimeZone)` helper trivial to add without modifying core recurrence logic.
+- **`repeat_from = 'completion'` semantics:** Validated for plain interval rules only (`FREQ` + `INTERVAL`, optional `COUNT`/`UNTIL`, no `BYDAY`/`BYMONTHDAY`/`BYMONTH`/`BYSETPOS`). The civil day of completion is always taken in the user's profile zone (`users.time_zone`, per `SPEC §5.3`), including for pinned tasks, then advanced by `INTERVAL × FREQ unit` while keeping the task's original wall-clock time in its effective zone. Early completion may intentionally move the due date backwards (`civilDayDelta < 0`).
+- **Timed "N days before" reminders across DST:** `computeReminderFireAt` splits `offsetMinutes` into `days = Math.floor(offsetMinutes / 1440)` and `rest = offsetMinutes % 1440`, subtracting `days` via `resolved.subtract({ days })` (zoned calendar-day arithmetic with `compatible` DST disambiguation) and `rest` as exact elapsed minutes. Thus "1 day before 09:00" stays at `09:00` across DST transitions, while "90 minutes before" is exact elapsed time.
+- **Future Calendar projection:** `iterateCivilDates` is already a lazy generator accepting `{ after, until }`, making a future read-only `projectOccurrences(task, rangeStart, rangeEnd, userTimeZone)` helper trivial to add without modifying core recurrence logic.
