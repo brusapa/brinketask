@@ -434,10 +434,7 @@ function computeDueAtDb(
   return instant ? instantToDbTimestamp(instant) : null;
 }
 
-function matchesChecklistCreate(
-  existing: ChecklistRow,
-  input: CreateChecklistItemInput,
-): boolean {
+function matchesChecklistCreate(existing: ChecklistRow, input: CreateChecklistItemInput): boolean {
   if (existing.text !== input.text || existing.checked !== input.checked) {
     return false;
   }
@@ -477,11 +474,7 @@ async function findVisibleChecklistItemById(
     .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
     .innerJoin(lists, eq(lists.id, tasks.listId))
     .where(
-      and(
-        eq(checklistItems.id, itemId),
-        eq(listMembers.userId, userId),
-        isNull(lists.deletedAt),
-      ),
+      and(eq(checklistItems.id, itemId), eq(listMembers.userId, userId), isNull(lists.deletedAt)),
     )
     .limit(1);
   return row;
@@ -2091,7 +2084,11 @@ export async function createChecklistItem(
             visible.item.deletedAt === null &&
             matchesChecklistCreate(visible.item, input)
           ) {
-            return { item: toChecklistDto(visible.item), taskVersion: task.version, created: false };
+            return {
+              item: toChecklistDto(visible.item),
+              taskVersion: task.version,
+              created: false,
+            };
           }
           throw conflict('id_conflict');
         }
