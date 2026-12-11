@@ -385,10 +385,7 @@ export function nextOccurrence(
   const userToday = completion.completedAt.toZonedDateTimeISO(canonicalUserZone).toPlainDate();
   const safeCivilCutoff =
     task.dateKind === 'datetime'
-      ? completion.completedAt
-          .toZonedDateTimeISO(effectiveZone)
-          .toPlainDate()
-          .subtract({ days: 1 })
+      ? completion.completedAt.toZonedDateTimeISO(effectiveZone).toPlainDate().subtract({ days: 1 })
       : userToday.add({ days: 1 });
   const horizonEnd = task.seriesStart.add({ years: horizonYears });
 

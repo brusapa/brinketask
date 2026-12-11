@@ -358,19 +358,22 @@ describe('computeSnoozeTomorrow & computeSnoozeFireAt', () => {
     },
   ];
 
-  it.each(tomorrowCases)('$name', ({ task, reminderFireAt, userTimeZone, defaultTime, expected }) => {
-    const fired = inst(reminderFireAt);
-    const now = fired.add({ minutes: 5 });
-    const ctx = {
-      userTimeZone,
-      ...(defaultTime ? { defaultAllDayReminderTime: pt(defaultTime) } : {}),
-    };
-    const result = computeSnoozeTomorrow(task, fired, ctx);
-    expect(result.toString()).toBe(expected);
-    expect(
-      computeSnoozeFireAt(task, { kind: 'tomorrow', reminderFireAt: fired }, now, ctx).toString(),
-    ).toBe(expected);
-  });
+  it.each(tomorrowCases)(
+    '$name',
+    ({ task, reminderFireAt, userTimeZone, defaultTime, expected }) => {
+      const fired = inst(reminderFireAt);
+      const now = fired.add({ minutes: 5 });
+      const ctx = {
+        userTimeZone,
+        ...(defaultTime ? { defaultAllDayReminderTime: pt(defaultTime) } : {}),
+      };
+      const result = computeSnoozeTomorrow(task, fired, ctx);
+      expect(result.toString()).toBe(expected);
+      expect(
+        computeSnoozeFireAt(task, { kind: 'tomorrow', reminderFireAt: fired }, now, ctx).toString(),
+      ).toBe(expected);
+    },
+  );
 
   it('end-to-end: computeReminderFireAt (30 min before 09:00) -> computeSnoozeTomorrow across both Madrid DST transitions', () => {
     const ctx = { userTimeZone: 'Europe/Madrid' };

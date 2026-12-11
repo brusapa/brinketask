@@ -55,7 +55,11 @@ export function taskCivilDateInProfileZone(
     return task.dueDate;
   }
   if (task.timeZone === null) {
-    return resolveWallClockValidated(task.dueDate, task.dueTime, canonicalProfileZone).toPlainDate();
+    return resolveWallClockValidated(
+      task.dueDate,
+      task.dueTime,
+      canonicalProfileZone,
+    ).toPlainDate();
   }
   const canonicalTaskZone = validateIanaTimeZone(task.timeZone);
   return resolveWallClockValidated(task.dueDate, task.dueTime, canonicalTaskZone)
