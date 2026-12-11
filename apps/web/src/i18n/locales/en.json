@@ -12,5 +12,61 @@
     "unnamed": "your account",
     "signOut": "Sign out",
     "signOutError": "Could not sign out. Please try again."
+  },
+  "shell": {
+    "sidebar": "Workspace",
+    "lists": "My lists",
+    "theme": "Appearance",
+    "system": "System",
+    "light": "Light",
+    "dark": "Dark",
+    "retry": "Try again",
+    "add": "Add a task…",
+    "completed": "Task completed",
+    "deleted": "Task deleted",
+    "saved": "Changes saved",
+    "dismiss": "Dismiss",
+    "undo": "Undo",
+    "count": "{count, plural, one {# open task} other {# open tasks}}",
+    "empty": "No open tasks in this list.",
+    "complete": "Complete {title}"
+  },
+  "detail": {
+    "heading": "Task details",
+    "close": "Close details",
+    "title": "Title",
+    "description": "Description",
+    "priority": "Priority",
+    "date": "Due date",
+    "save": "Save changes",
+    "subtasks": "Subtasks",
+    "checklist": "Checklist",
+    "repeats": "Repeats",
+    "recurrence": "Recurrence",
+    "reminders": "Reminders",
+    "minutes": "{count, plural, one {# minute before} other {# minutes before}}",
+    "days": "{count, plural, one {# day before} other {# days before}}",
+    "delete": "Delete task"
+  },
+  "priority": {
+    "p0": "None",
+    "p1": "Low",
+    "p3": "Medium",
+    "p5": "High"
+  },
+  "errors": {
+    "version_conflict": "This task changed. Review the latest version and try again.",
+    "unauthenticated": "Please sign in again.",
+    "not_found": "This item is no longer available.",
+    "id_conflict": "This task ID is already in use. Try adding the task again.",
+    "invalid_title": "Enter a task title.",
+    "title_too_long": "Shorten the task title and try again.",
+    "description_too_long": "Shorten the description and try again.",
+    "invalid_priority": "Choose a valid priority.",
+    "invalid_date": "Choose a valid due date.",
+    "validation": "Check the task fields and try again.",
+    "cannot_restore": "This task can no longer be restored.",
+    "cannot_undo": "This completion can no longer be undone.",
+    "failed": "The request failed. Please try again."
   }
 }

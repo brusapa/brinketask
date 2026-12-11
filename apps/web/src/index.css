@@ -6,6 +6,7 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  color-scheme: light;
   --radius: 0.625rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
@@ -29,6 +30,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -80,5 +82,77 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
+  }
+}
+
+@layer components {
+  .workspace {
+    @apply flex min-h-svh;
+  }
+  .workspace h1 {
+    @apply text-3xl font-semibold tracking-tight;
+  }
+  .workspace h2,
+  .detail h2,
+  .detail form label,
+  .sidebar footer label {
+    @apply text-sm font-medium text-muted-foreground;
+  }
+  .sidebar {
+    @apply flex w-60 shrink-0 flex-col border-r bg-muted px-4 py-6;
+  }
+  .sidebar .brand {
+    @apply mb-12 flex items-center gap-2 text-xl font-semibold tracking-tight;
+  }
+  .sidebar svg {
+    @apply size-4 text-primary;
+  }
+  .sidebar footer {
+    @apply mt-auto grid gap-3 pt-8;
+  }
+  .sidebar footer label {
+    @apply flex items-center gap-2;
+  }
+  .task-list {
+    @apply min-w-0 flex-1 py-10;
+    padding-inline: clamp(1rem, 3vw, 3rem);
+  }
+  .task-list h2 {
+    @apply mb-3;
+  }
+  .detail form {
+    @apply grid gap-3;
+  }
+  .detail form label {
+    @apply grid gap-1.5;
+  }
+  .detail :is(input, textarea, select) {
+    @apply font-normal text-foreground;
+  }
+  .detail section {
+    @apply mt-5;
+  }
+  .notice {
+    @apply fixed bottom-5 left-1/2 z-50 flex w-max max-w-[92vw] -translate-x-1/2 items-center rounded-md bg-foreground px-4 py-2 text-background shadow-lg;
+  }
+  .mobile-bar {
+    @apply hidden;
+  }
+  @media (max-width: 760px) {
+    .workspace {
+      @apply block;
+    }
+    .mobile-bar {
+      @apply flex items-center gap-2 bg-muted px-4 py-2 font-semibold;
+    }
+    .sidebar {
+      @apply hidden;
+    }
+    .sidebar.expanded {
+      @apply flex w-full;
+    }
+    .sidebar.expanded ~ main {
+      @apply hidden;
+    }
   }
 }

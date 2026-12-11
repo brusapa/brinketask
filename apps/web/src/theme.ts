@@ -1,13 +1,21 @@
-const darkQuery = '(prefers-color-scheme: dark)';
-
-/**
- * Follows the operating system colour scheme by toggling the `dark` class on <html>.
- * Returns a function that stops listening for changes.
- */
-export function followSystemColorScheme(root: HTMLElement = document.documentElement): () => void {
-  const media = window.matchMedia(darkQuery);
-  const apply = () => root.classList.toggle('dark', media.matches);
-  apply();
-  media.addEventListener('change', apply);
-  return () => media.removeEventListener('change', apply);
+export type Theme = 'system' | 'light' | 'dark';
+const key = 'brinketask.theme';
+export function currentTheme(): Theme {
+  const value = localStorage.getItem(key);
+  return value === 'light' || value === 'dark' ? value : 'system';
+}
+function apply(root: HTMLElement, systemDark: boolean) {
+  const theme = currentTheme();
+  root.classList.toggle('dark', theme === 'dark' || (theme === 'system' && systemDark));
+}
+export function setTheme(theme: Theme) {
+  localStorage.setItem(key, theme);
+  apply(document.documentElement, window.matchMedia('(prefers-color-scheme: dark)').matches);
+}
+export function followSystemColorScheme(root = document.documentElement) {
+  const media = window.matchMedia('(prefers-color-scheme: dark)');
+  const sync = () => apply(root, media.matches);
+  sync();
+  media.addEventListener('change', sync);
+  return () => media.removeEventListener('change', sync);
 }
