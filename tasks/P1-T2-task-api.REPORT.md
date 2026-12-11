@@ -106,3 +106,37 @@ Full request/response details are in `docs/api.md`.
 | `apps/server` (with real Postgres) | 17 passed (17) | **221 passed (221)** |
 | `apps/web` | 2 passed (2) | **6 passed (6)** |
 | **Total** | **28 passed (28)** | **643 passed (643)** |
+
+## Fix round 1
+
+Addressed all 12 items from the PR #11 round-1 review (`reviews/PR11-r1-gpt.md` and `reviews/PR11-r1-claude.md`). Migration `0002_tasks_and_reminders` was updated in place via `drizzle-kit generate` (adding `tasks.create_fingerprint` and `tasks.delete_batch_id` + `tasks_delete_batch_consistency_check`) with `drizzle-kit check` clean and the `0001 -> 0002` upgrade test passing. Decision 4 above was superseded by item 1: colliding with a foreign task ID on `POST /tasks` now returns `404 not_found` (documented in `docs/api.md` alongside the inherent non-`201` existence signal mitigated by UUIDv7 randomness). Deferred per review arbitration: optional `taskVersion` precondition on nested mutations (Claude m-6).
+
+| # | Item | Commit | Regression Test(s) |
+| ---: | --- | --- | --- |
+| 1 | Foreign task ID on `POST /tasks` returns `404 not_found` via membership-scoped lookup; resolve only `tasks_pkey` | `2dea637` | `apps/server/src/tasks/tasks.integration.test.ts` — `isolation: a second user gets 404 on EVERY new endpoint for the first user resources` (own Inbox + foreign task ID -> `404`, nothing created) |
+| 2 | Client-ID collisions on nested checklist items and reminders (`POST /tasks/:id/checklist`, `POST /tasks/:id/reminders`, inline `checklist[]` and `reminders[]` in `POST /tasks`) -> `200` idempotent / `409 id_conflict` / `404 not_found`, plus `400` on duplicate inline IDs | `3ff63b5` | `packages/core/src/task-schemas.test.ts` — `rejects duplicate client IDs inside inline checklist or reminders on createTaskInputSchema`; `apps/server/src/tasks/tasks.integration.test.ts` — `handles client-ID retries, visible conflicts, cross-user collisions, and duplicate inline IDs on nested resources` |
+| 3 | Identical `POST /tasks` create retries return `200` regardless of array/hydration ordering via stored SHA-256 `tasks.create_fingerprint` | `4a431f8` | `apps/server/src/tasks/tasks.integration.test.ts` — `POST /tasks retry returns 200 with identical body for reverse-sorted checklist items and multiple reminders created together` |
+| 4 | Undated subtasks of a recurring parent inherit parent `(due_date, due_time)` in `task_completions` (append-only; parent locked `FOR SHARE` before child `FOR UPDATE`) | `d43524a` | `apps/server/src/tasks/tasks.integration.test.ts` — `allows completing an undated subtask across multiple occurrences of a recurring parent while keeping undo working` |
+| 5 | `PATCH /tasks/:id` restarts recurrence series (`series_start = dueDate`, `occurrence_count = 0`) only when canonical `rrule` or `repeatFrom` changes | `373b54c` | `apps/server/src/tasks/tasks.integration.test.ts` — `PATCH with unchanged canonical rrule and repeatFrom preserves seriesStart/occurrenceCount, while changing repeatFrom restarts the series` |
+| 6 | Require UUIDv7 (`uuidv7Schema`) for client-generated create IDs on tasks, checklist items, and reminders while keeping path/lookup UUIDs generic | `d0cca15` | `packages/core/src/task-schemas.test.ts` — `requires UUIDv7 for client-generated create IDs while accepting any UUID for references`; `apps/server/src/tasks/tasks.integration.test.ts` — `requires UUIDv7 for client-supplied create IDs while keeping path lookups accepting any UUID` |
+| 7 | Track `tasks.delete_batch_id` so `POST /tasks/:id/restore` only resurrects subtasks cascade-deleted in the same delete operation | `2c45ca1` | `apps/server/src/tasks/tasks.integration.test.ts` — `restore does not resurrect a subtask independently deleted at the exact same instant as its parent` |
+| 8 | Scope every hydration query in `hydrateTasks` by `list_members` + `lists` and run read paths (`GET /lists/:id/tasks`, `GET /tasks/:id`) in `REPEATABLE READ READ ONLY` transactions | `b7b61d7` | `apps/server/src/tasks/tasks.integration.test.ts` — `hydrateTasks enforces list_members on every child query (returns no children for non-members even with a pre-move task row)` |
+| 9 | Reject `POST /tasks/:id/undo` with `409 cannot_undo` when the active non-deleted subtask set differs from the completion snapshot | `a4f5e53` | `apps/server/src/tasks/tasks.integration.test.ts` — `undo returns 409 cannot_undo with no changes when a subtask was created after completion` |
+| 10 | Document binding `reminder_jobs.generation` invariant in `DATA-MODEL.md` and `docs/api.md` and verify non-schedule PATCH preserves pending jobs | `dc54437` | `apps/server/src/tasks/tasks.integration.test.ts` — `non-schedule PATCH (title edit) bumps tasks.version without touching pending reminder_jobs` |
+| 11 | Reject explicit `completeSubtasks` on recurring parents (`400 complete_subtasks_not_allowed`) and verify series end leaves open subtasks and their pending jobs untouched | `5ef2999` | `apps/server/src/tasks/tasks.integration.test.ts` — `rejects completeSubtasks on recurring parents (400) and leaves open subtasks and their jobs intact on series end` |
+| 12 | Strengthen skip and `PATCH /me` zone-change tests to assert complete pending-job sets, unchanged pinned job IDs, and cross-user isolation | `516552e` | `apps/server/src/tasks/tasks.integration.test.ts` — `skip consumes COUNT, series end completes the task for good, and undo reopens it`; `PATCH /me recomputes pending fire_at for floating and all-day tasks while leaving pinned tasks unchanged` |
+| — | Prettier formatting pass on `apps/server/src/tasks/service.ts` | `3c66cdf` | `pnpm lint` (`eslint . && prettier --check .`) |
+
+### Fix round 1 Verification & Test Counts
+
+- `pnpm -r typecheck`, `pnpm lint`, `pnpm -r test` (throwaway Postgres via `BRINKETASK_TEST_DATABASE_URL`), `pnpm -r build`, and `drizzle-kit check`: all passed (`Everything's fine`).
+- `nix build --no-link .#checks.x86_64-linux.quality -L`: exit 0 (`core` 418/418, `server` 231/231 incl. 27 task integration + 4 DB migration tests, `web` 6/6).
+- `nix flake check -L`: exit 0 (`all checks passed!`, including `brinketask`, `quality`, `nixos`, `nixos-login`, `format`, `shellcheck`, `module-eval`).
+- `git diff --check origin/main...HEAD` and diff hygiene scan (no absolute paths, hostnames, private IPs, secrets, or file URLs): clean.
+
+| Package | Test Files | Tests |
+| --- | ---: | ---: |
+| `packages/core` | 9 passed (9) | **418 passed (418)** |
+| `apps/server` (with real Postgres) | 17 passed (17) | **231 passed (231)** |
+| `apps/web` | 2 passed (2) | **6 passed (6)** |
+| **Total** | **28 passed (28)** | **655 passed (655)** |
