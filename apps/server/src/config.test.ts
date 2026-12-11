@@ -175,9 +175,9 @@ describe('loadConfig', () => {
 
   it('parses the trusted proxies', () => {
     expect(
-      loadConfig({ DATABASE_URL: databaseUrl, BRINKETASK_TRUST_PROXY: '127.0.0.1,10.0.0.0/8' })
+      loadConfig({ DATABASE_URL: databaseUrl, BRINKETASK_TRUST_PROXY: '127.0.0.1,198.51.100.0/24' })
         .trustProxy,
-    ).toEqual(['127.0.0.1', '10.0.0.0/8']);
+    ).toEqual(['127.0.0.1', '198.51.100.0/24']);
     expect(
       configError({ DATABASE_URL: databaseUrl, BRINKETASK_TRUST_PROXY: 'proxy.local' }).message,
     ).toContain('BRINKETASK_TRUST_PROXY: invalid IP address or CIDR range');

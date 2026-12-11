@@ -50,7 +50,7 @@ group (and creates nothing for them), and checks the group again at every login.
 | `BRINKETASK_OIDC_REDIRECT_URI` | `${BRINKETASK_PUBLIC_URL}/auth/callback` | Must match the URI registered at the identity provider |
 | `BRINKETASK_OIDC_ALLOWED_GROUP` | `brinketask` | Group required in the `groups` claim |
 | `BRINKETASK_DEFAULT_TIME_ZONE` | `Europe/Madrid` | Time zone given to users on their first login; must be an IANA zone of a region (`Europe/Madrid`, `UTC`), not a fixed offset (`+01:00`, `Etc/GMT-1`) |
-| `BRINKETASK_TRUST_PROXY` | — | IPs or CIDR ranges of the reverse proxies in front of BrinkeTask (e.g. `127.0.0.1` or `10.0.0.0/8,::1`). `X-Forwarded-For` is only honoured when the direct peer is one of them; it is used for the client IP stored with each session |
+| `BRINKETASK_TRUST_PROXY` | — | IPs or CIDR ranges of the reverse proxies in front of BrinkeTask (e.g. `127.0.0.1`, or `192.0.2.0/24,::1` for a range and IPv6 loopback). `X-Forwarded-For` is only honoured when the direct peer is one of them; it is used for the client IP stored with each session |
 
 Without `BRINKETASK_OIDC_ISSUER` the server still starts (health checks, the SPA), logs a warning
 and answers 503 on `/auth/login`: nobody can log in. There is no other way in. When the issuer is
