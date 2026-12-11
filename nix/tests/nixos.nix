@@ -61,16 +61,53 @@ testers.runNixOSTest {
           # Node.js uses its own CA bundle; make it trust the test certificate as well.
           NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
         };
+        push = {
+          vapidSubject = "mailto:admin@${domain}";
+          vapidPrivateKeyFile = "/run/secrets/brinketask-vapid-private-key";
+        };
         environmentFile = "/run/secrets/brinketask.env";
       };
 
-      # A root-owned, owner-read-only environment file created at boot, as a secrets manager
-      # (sops-nix, agenix) would do. systemd reads it before dropping privileges.
-      systemd.tmpfiles.settings."10-brinketask-test"."/run/secrets/brinketask.env".f = {
-        user = "root";
-        group = "root";
-        mode = "0400";
-        argument = "${envMarker}";
+      # Generate a fresh P-256 VAPID key pair at VM boot (runtime, never in the Nix store) and
+      # write both secrets as root:root 0400 inside a root-only /run/secrets directory, mimicking
+      # sops-nix / agenix. systemd loads the private key via LoadCredential and the env file via
+      # EnvironmentFile before dropping privileges into DynamicUser + PrivateUsers.
+      systemd.services.brinketask-test-secrets = {
+        description = "Generate runtime test secrets for BrinkeTask VM test";
+        wantedBy = [ "multi-user.target" ];
+        before = [ "brinketask.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          ${pkgs.nodejs-slim_24}/bin/node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const ecdh = crypto.createECDH("prime256v1");
+            ecdh.generateKeys();
+            const rawPriv = ecdh.getPrivateKey();
+            const priv = rawPriv.length < 32
+              ? Buffer.concat([Buffer.alloc(32 - rawPriv.length), rawPriv])
+              : rawPriv;
+            const pubB64 = ecdh.getPublicKey().toString("base64url");
+            const privB64 = priv.toString("base64url");
+            fs.mkdirSync("/run/secrets", { recursive: true, mode: 0o700 });
+            fs.chmodSync("/run/secrets", 0o700);
+            fs.writeFileSync("/run/secrets/brinketask-vapid-private-key", privB64 + "\n", { mode: 0o400 });
+            fs.chmodSync("/run/secrets/brinketask-vapid-private-key", 0o400);
+            fs.writeFileSync(
+              "/run/secrets/brinketask.env",
+              "${envMarker}\nBRINKETASK_VAPID_PUBLIC_KEY=" + pubB64 + "\n",
+              { mode: 0o400 },
+            );
+            fs.chmodSync("/run/secrets/brinketask.env", 0o400);
+          '
+        '';
+      };
+      systemd.services.brinketask = {
+        after = [ "brinketask-test-secrets.service" ];
+        requires = [ "brinketask-test-secrets.service" ];
       };
 
       services.nginx = {
@@ -120,14 +157,16 @@ testers.runNixOSTest {
         body = json.loads(machine.succeed(f"curl --fail --silent {base}/livez"))
         assert body == {"status": "ok"}, body
 
-    with subtest("health (database + scheduler) through the HTTPS proxy"):
+    with subtest("health (database + scheduler with LoadCredential VAPID key) through the HTTPS proxy"):
+        machine.wait_until_succeeds(
+            f"curl --fail --silent {base}/healthz | grep -q '\"scheduler\":{{\"status\":\"ok\"'",
+            timeout=30,
+        )
         body = json.loads(machine.succeed(f"curl --fail --silent {base}/healthz"))
         assert body["status"] == "ok", body
         assert body["checks"]["database"]["status"] == "ok", body
-        assert body["checks"]["scheduler"] == {
-            "status": "unconfigured",
-            "reason": "push_not_configured",
-        }, body
+        assert body["checks"]["scheduler"]["status"] == "ok", body
+        assert body["checks"]["scheduler"]["lastTickAt"] is not None, body
 
     with subtest("API and SPA through the HTTPS proxy"):
         meta = json.loads(machine.succeed(f"curl --fail --silent {base}/api/v1/meta"))
@@ -183,15 +222,21 @@ testers.runNixOSTest {
 
     with subtest("service is hardened and not exposed"):
         machine.succeed("systemctl show brinketask -p DynamicUser | grep -qx DynamicUser=yes")
+        machine.succeed("systemctl show brinketask -p PrivateUsers | grep -qx PrivateUsers=yes")
         machine.succeed("systemctl show brinketask -p NoNewPrivileges | grep -qx NoNewPrivileges=yes")
         machine.succeed("systemctl show brinketask -p ProtectSystem | grep -qx ProtectSystem=strict")
         machine.succeed("ss -ltnH 'sport = :8080' | grep -q '127.0.0.1:8080'")
 
-    with subtest("environmentFile is loaded into the service environment"):
+    with subtest("environmentFile and root-owned 0400 VAPID private key file (via LoadCredential) are loaded"):
         machine.succeed("stat -c '%U:%G %a' /run/secrets/brinketask.env | grep -qx 'root:root 400'")
+        machine.succeed("stat -c '%U:%G %a' /run/secrets/brinketask-vapid-private-key | grep -qx 'root:root 400'")
         machine.succeed(
             "tr '\\0' '\\n' < /proc/$(systemctl show -p MainPID --value brinketask)/environ"
             " | grep -qx '${envMarker}'"
+        )
+        machine.succeed(
+            "tr '\\0' '\\n' < /proc/$(systemctl show -p MainPID --value brinketask)/environ"
+            " | grep -qx 'BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/credentials/brinketask.service/vapid-private-key'"
         )
 
     with subtest("health reports 503 when the database is unreachable"):
@@ -219,8 +264,11 @@ testers.runNixOSTest {
         machine.wait_until_succeeds(f"curl --fail --silent {base}/healthz", timeout=60)
         machine.succeed("journalctl -u brinketask.service | grep -q 'shutdown complete'")
 
-    with subtest("the OIDC client secret never reaches the journal"):
+    with subtest("the OIDC client secret and VAPID private key never reach the journal"):
         # Debug logging, two starts, a login redirect and a database outage are in the journal now.
         machine.fail("journalctl -u brinketask.service --output=cat | grep -qF '${clientSecret}'")
+        vapid_priv = machine.succeed("cat /run/secrets/brinketask-vapid-private-key").strip()
+        assert len(vapid_priv) > 20, vapid_priv
+        machine.fail(f"journalctl -u brinketask.service --output=cat | grep -qF '{vapid_priv}'")
   '';
 }

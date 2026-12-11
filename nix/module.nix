@@ -56,7 +56,7 @@ let
     BRINKETASK_VAPID_SUBJECT = cfg.push.vapidSubject;
   }
   // lib.optionalAttrs (cfg.push.vapidPrivateKeyFile != null) {
-    BRINKETASK_VAPID_PRIVATE_KEY_FILE = cfg.push.vapidPrivateKeyFile;
+    BRINKETASK_VAPID_PRIVATE_KEY_FILE = "/run/credentials/brinketask.service/vapid-private-key";
   }
   // lib.optionalAttrs cfg.database.createLocally { DATABASE_URL = localDatabaseUrl; }
   // lib.mapAttrs (_: toEnvValue) cfg.settings;
@@ -170,7 +170,9 @@ in
         example = "/run/secrets/brinketask-vapid-private-key";
         description = ''
           Absolute path, as a string outside the Nix store, to a file containing the VAPID private
-          key. Sets `BRINKETASK_VAPID_PRIVATE_KEY_FILE`. Alternatively set
+          key. systemd loads it via `LoadCredential` before dropping privileges and exposes it to
+          the service through `BRINKETASK_VAPID_PRIVATE_KEY_FILE`, so root-owned `0400` files
+          (sops-nix, agenix) work directly with `DynamicUser` and `PrivateUsers`. Alternatively set
           `BRINKETASK_VAPID_PRIVATE_KEY` inside {option}`services.brinketask.environmentFile`.
           Path literals and Nix store paths are rejected so the private key never enters the store.
         '';
@@ -256,6 +258,9 @@ in
       serviceConfig = {
         ExecStart = lib.getExe cfg.package;
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
+        LoadCredential = lib.mkIf (cfg.push.vapidPrivateKeyFile != null) [
+          "vapid-private-key:${cfg.push.vapidPrivateKeyFile}"
+        ];
         Restart = "on-failure";
         RestartSec = 5;
         TimeoutStopSec = 20;

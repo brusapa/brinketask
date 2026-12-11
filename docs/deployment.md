@@ -230,7 +230,9 @@ sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, no capabilities, system call
               BRINKETASK_TRUST_PROXY = "127.0.0.1";
             };
             # Optional Web Push (VAPID): public key & subject may be plain options; keep the
-            # private key in vapidPrivateKeyFile or environmentFile (never in the Nix store).
+            # private key in vapidPrivateKeyFile (loaded via systemd LoadCredential, so a
+            # root:root 0400 file from sops-nix or agenix works directly with DynamicUser)
+            # or inside environmentFile (never in the Nix store).
             push = {
               vapidPublicKey = "<your-base64url-public-key>";
               vapidSubject = "mailto:admin@example.com";
@@ -276,7 +278,7 @@ new pnpm dependency hash if your nixpkgs ships a different pnpm version.
 | `scheduler.enable` | `true` | Run the in-process reminder scheduler (`BRINKETASK_SCHEDULER`). |
 | `push.vapidPublicKey` | `null` | Base64url-encoded VAPID public key (`BRINKETASK_VAPID_PUBLIC_KEY`). |
 | `push.vapidSubject` | `null` | VAPID contact URI (`mailto:` or `https://`; sets `BRINKETASK_VAPID_SUBJECT`). |
-| `push.vapidPrivateKeyFile` | `null` | Runtime path outside the Nix store to the VAPID private key (`BRINKETASK_VAPID_PRIVATE_KEY_FILE`); path literals and store paths are rejected. |
+| `push.vapidPrivateKeyFile` | `null` | Runtime path outside the Nix store to the VAPID private key. Passed to the hardened service via systemd `LoadCredential` (and exported via `BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/credentials/brinketask.service/vapid-private-key`), so root-owned `0400` files from sops-nix or agenix work directly with `DynamicUser` and `PrivateUsers`; path literals and store paths are rejected. |
 | `database.createLocally` | `false` | Provision a local PostgreSQL database and role (peer auth over the Unix socket). |
 | `database.name` / `database.user` | `"brinketask"` | Database name; `user` is always the service's (dynamic) system user and, with `createLocally`, also the database role (both names must then be equal). |
 | `openFirewall` | `false` | Open `port` in the firewall (not needed behind a local reverse proxy). |
@@ -294,10 +296,12 @@ DATABASE_URL=postgres://brinketask:secret@db.example.com:5432/brinketask
 
 `nix flake check` boots a NixOS VM (`checks.<system>.nixos`) with the module
 (`database.createLocally = true`) behind nginx with a self-signed certificate and checks `/livez`,
-`/healthz`, the API and the SPA over HTTPS, that `/auth/login` redirects to the configured issuer
-(a static discovery document served by nginx) with the expected login cookie, that `/api/v1/me`
-answers 401 and the `Origin` check, that a variable from a root-owned `environmentFile` reaches the
-service, and the sanitized 503 health response when PostgreSQL refuses connections.
+`/healthz` (including `scheduler.status == "ok"` with a runtime-generated root-owned `0400` VAPID
+private key loaded via `LoadCredential`), the API and the SPA over HTTPS, that `/auth/login`
+redirects to the configured issuer (a static discovery document served by nginx) with the expected
+login cookie, that `/api/v1/me` answers 401 and the `Origin` check, that a variable from a
+root-owned `environmentFile` reaches the service, that secrets never reach the journal, and the
+sanitized 503 health response when PostgreSQL refuses connections.
 
 The identity provider integration itself is tested in a separate VM check
 (`checks.<system>.nixos-login`) against nixpkgs's `services.pocket-id` (v2.19.3 on nixos-26.11) and

@@ -112,7 +112,7 @@ let
           scheduler.enable = false;
         }).systemd.services.brinketask.environment.BRINKETASK_SCHEDULER == "false";
 
-    "push options accept public key, subject and runtime private key file" =
+    "push options accept public key, subject and runtime private key file via LoadCredential" =
       let
         configured = evalWith {
           push = {
@@ -129,21 +129,25 @@ let
         configured.systemd.services.brinketask.environment.BRINKETASK_VAPID_SUBJECT
         == "mailto:admin@example.com"
       &&
+        configured.systemd.services.brinketask.serviceConfig.LoadCredential == [
+          "vapid-private-key:/run/secrets/vapid-private.key"
+        ]
+      &&
         configured.systemd.services.brinketask.environment.BRINKETASK_VAPID_PRIVATE_KEY_FILE
-        == "/run/secrets/vapid-private.key";
+        == "/run/credentials/brinketask.service/vapid-private-key";
 
     "push.vapidPrivateKeyFile rejects path literals, store paths and relative paths" =
       throws
         (evalWith { push.vapidPrivateKeyFile = ./module-eval.nix; })
-        .systemd.services.brinketask.environment.BRINKETASK_VAPID_PRIVATE_KEY_FILE
+        .systemd.services.brinketask.serviceConfig.LoadCredential
       &&
         throws
           (evalWith { push.vapidPrivateKeyFile = "${./module-eval.nix}"; })
-          .systemd.services.brinketask.environment.BRINKETASK_VAPID_PRIVATE_KEY_FILE
+          .systemd.services.brinketask.serviceConfig.LoadCredential
       &&
         throws
           (evalWith { push.vapidPrivateKeyFile = "vapid.key"; })
-          .systemd.services.brinketask.environment.BRINKETASK_VAPID_PRIVATE_KEY_FILE;
+          .systemd.services.brinketask.serviceConfig.LoadCredential;
   };
 
   failures = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
