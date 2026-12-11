@@ -1,5 +1,7 @@
 # End-to-end test of the NixOS module: BrinkeTask with a local PostgreSQL database behind an
-# nginx reverse proxy that terminates TLS with a self-signed certificate.
+# nginx reverse proxy that terminates TLS with a self-signed certificate. nginx also serves a
+# static OIDC discovery document so the test can check that /auth/login redirects to the
+# configured identity provider (the login itself is covered by the integration and e2e tests).
 {
   self,
   testers,
@@ -9,14 +11,28 @@
 
 let
   domain = "brinketask.test";
+  idpDomain = "idp.brinketask.test";
+  issuer = "https://${idpDomain}";
   # Not a secret: only proves that variables from environmentFile reach the service.
   envMarker = "BRINKETASK_TEST_MARKER=from-environment-file";
+
+  discovery = builtins.toJSON {
+    inherit issuer;
+    authorization_endpoint = "${issuer}/authorize";
+    token_endpoint = "${issuer}/api/oidc/token";
+    userinfo_endpoint = "${issuer}/api/oidc/userinfo";
+    jwks_uri = "${issuer}/.well-known/jwks.json";
+    response_types_supported = [ "code" ];
+    subject_types_supported = [ "public" ];
+    id_token_signing_alg_values_supported = [ "RS256" ];
+    code_challenge_methods_supported = [ "S256" ];
+  };
 
   # Generated at build time; only ever used inside the test VM.
   tlsCert = runCommand "brinketask-test-cert" { nativeBuildInputs = [ openssl ]; } ''
     mkdir -p $out
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-      -subj "/CN=${domain}" -addext "subjectAltName=DNS:${domain}" \
+      -subj "/CN=${domain}" -addext "subjectAltName=DNS:${domain},DNS:${idpDomain}" \
       -keyout $out/key.pem -out $out/cert.pem
   '';
 in
@@ -32,7 +48,17 @@ testers.runNixOSTest {
         enable = true;
         publicUrl = "https://${domain}";
         database.createLocally = true;
-        settings.BRINKETASK_LOG_LEVEL = "debug";
+        settings = {
+          BRINKETASK_LOG_LEVEL = "debug";
+          BRINKETASK_OIDC_ISSUER = issuer;
+          BRINKETASK_OIDC_CLIENT_ID = "brinketask";
+          # Exercises the *_FILE variant. A throwaway value, world-readable inside the test VM
+          # only; real deployments keep the secret in environmentFile or a protected file.
+          BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/etc/brinketask-test/oidc-client-secret";
+          BRINKETASK_TRUST_PROXY = "127.0.0.1";
+          # Node.js uses its own CA bundle; make it trust the test certificate as well.
+          NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
+        };
         environmentFile = "/run/secrets/brinketask.env";
       };
 
@@ -55,9 +81,23 @@ testers.runNixOSTest {
           sslCertificateKey = "${tlsCert}/key.pem";
           locations."/".proxyPass = "http://127.0.0.1:8080";
         };
+        virtualHosts.${idpDomain} = {
+          forceSSL = true;
+          sslCertificate = "${tlsCert}/cert.pem";
+          sslCertificateKey = "${tlsCert}/key.pem";
+          locations."= /.well-known/openid-configuration".extraConfig = ''
+            default_type application/json;
+            return 200 '${discovery}';
+          '';
+        };
       };
 
-      networking.hosts."127.0.0.1" = [ domain ];
+      environment.etc."brinketask-test/oidc-client-secret".text = "nixos-test-client-secret";
+
+      networking.hosts."127.0.0.1" = [
+        domain
+        idpDomain
+      ];
       security.pki.certificateFiles = [ "${tlsCert}/cert.pem" ];
       environment.systemPackages = [ pkgs.curl ];
     };
@@ -88,10 +128,40 @@ testers.runNixOSTest {
         machine.succeed(f"curl --fail --silent {base}/ | grep -q '<title>BrinkeTask</title>'")
         machine.succeed(f"curl --fail --silent {base}/some/client/route | grep -q '<div id=\"root\">'")
 
-    with subtest("baseline migration applied"):
+    with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 1"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 2"
+        )
+        machine.succeed(
+            "sudo -u postgres psql -d brinketask -tAc "
+            "\"SELECT to_regclass('public.sessions') IS NOT NULL\" | grep -qx t"
+        )
+
+    with subtest("/auth/login redirects to the configured identity provider"):
+        out = machine.succeed(
+            f"curl --silent --show-error --output /dev/null --dump-header - {base}/auth/login"
+        )
+        lines = out.splitlines()
+        assert lines[0].split()[1] == "302", out
+        location = next(l.split(" ", 1)[1].strip() for l in lines if l.lower().startswith("location:"))
+        assert location.startswith("${issuer}/authorize?"), location
+        assert "code_challenge_method=S256" in location, location
+        assert "client_id=brinketask" in location, location
+        cookie = next(l for l in lines if l.lower().startswith("set-cookie:"))
+        assert "__Host-brinketask-login=" in cookie, cookie
+        for attribute in ("HttpOnly", "Secure", "SameSite=Lax", "Path=/"):
+            assert attribute in cookie, cookie
+        assert "domain=" not in cookie.lower(), cookie
+
+    with subtest("unauthenticated profile and CSRF through the proxy"):
+        machine.succeed(f"curl --silent --output /dev/null --write-out '%{{http_code}}' {base}/api/v1/me | grep -qx 401")
+        machine.succeed(
+            f"curl --silent --output /dev/null --write-out '%{{http_code}}' -X POST {base}/auth/logout | grep -qx 403"
+        )
+        machine.succeed(
+            f"curl --silent --output /dev/null --write-out '%{{http_code}}' -X POST -H 'Origin: {base}' {base}/auth/logout"
+            " | grep -qx 204"
         )
 
     with subtest("service is hardened and not exposed"):

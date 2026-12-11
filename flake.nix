@@ -47,6 +47,13 @@
             pkgs.nixfmt
             pkgs.shellcheck
           ];
+          # Browsers for the Playwright end-to-end tests (dev/testenv/e2e.sh) come from nixpkgs;
+          # @playwright/test in package.json is pinned to the same version as playwright-driver.
+          env = {
+            PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+          };
         };
       });
 
