@@ -1,0 +1,11 @@
+{
+  "app": {
+    "name": "BrinkeTask",
+    "tagline": "Your tasks, lists and reminders."
+  },
+  "meta": {
+    "loading": "Connecting to the server…",
+    "version": "Version {version}",
+    "error": "Could not reach the server."
+  }
+}

@@ -7,3 +7,8 @@ result-*
 .env.*
 *.log
 .DS_Store
+dist/
+*.tsbuildinfo
+coverage/
+.pgdata/
+.pgsocket/

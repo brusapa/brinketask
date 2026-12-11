@@ -1,0 +1,53 @@
+{
+  description = "BrinkeTask - self-hosted task manager with lists, reminders and recurring tasks";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      inherit (nixpkgs) lib;
+      # Add "aarch64-linux" here once it is tested.
+      systems = [ "x86_64-linux" ];
+      forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in
+    {
+      packages = forAllSystems (pkgs: rec {
+        brinketask = pkgs.callPackage ./nix/package.nix { };
+        image = pkgs.callPackage ./nix/image.nix { inherit brinketask; };
+        default = brinketask;
+      });
+
+      nixosModules.default = import ./nix/module.nix { inherit self; };
+
+      checks = forAllSystems (
+        pkgs:
+        let
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) brinketask;
+        in
+        {
+          inherit brinketask;
+          quality = pkgs.callPackage ./nix/tests/quality.nix { inherit brinketask; };
+          nixos = pkgs.callPackage ./nix/tests/nixos.nix { inherit self; };
+          format = pkgs.callPackage ./nix/tests/format.nix { };
+          module-eval = pkgs.callPackage ./nix/tests/module-eval.nix {
+            inherit self nixpkgs;
+            inherit (pkgs.stdenv.hostPlatform) system;
+          };
+        }
+      );
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = [
+            pkgs.nodejs_24
+            pkgs.pnpm_12
+            pkgs.postgresql
+            pkgs.nixfmt
+          ];
+        };
+      });
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
+    };
+}

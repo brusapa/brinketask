@@ -1,0 +1,12 @@
+# Generated or vendored
+pnpm-lock.yaml
+flake.lock
+**/dist/
+**/drizzle/meta/
+result
+result-*
+# Planning documents and design prototypes are not code
+design/
+research/
+reviews/
+*.md
