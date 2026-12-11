@@ -328,6 +328,19 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
       expect(await counts()).toEqual({ users: 0, sessions: 0, lists: 0, inboxes: 0, members: 0 });
     });
 
+    it('leaves an existing session untouched when a non-member signs in on the same browser', async () => {
+      const { sessionToken } = await login(alice);
+      const sessionRow = async () =>
+        (await sql`SELECT id, last_seen_at, expires_at, absolute_expires_at FROM sessions`)[0];
+      const before = await sessionRow();
+      clockOffset = 10 * MINUTE; // the session is due for an activity bump
+      const denied = await login(bob, { sessionToken });
+      expect(denied.response.status).toBe(403);
+      expect(await sessionRow()).toEqual(before);
+      expect(await sql`SELECT * FROM oidc_login_states`).toHaveLength(0); // state consumed
+      expect((await counts())?.users).toBe(1);
+    });
+
     it('answers 403 when neither the ID token nor userinfo has a groups claim', async () => {
       const { response } = await login({ ...alice, groups: undefined });
       expect(response.status).toBe(403);

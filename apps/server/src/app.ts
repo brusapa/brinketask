@@ -79,7 +79,8 @@ export function createApp({ logger, staticDir, checkDatabase, publicUrl, auth }:
     auth?.now ?? (() => new Date()),
     auth?.sessionPolicy,
   );
-  app.use('/auth/*', resolveSession);
+  // Only the API resolves (and may bump) sessions. The /auth/* routes read the cookies they need
+  // directly: a login callback, even a denied one, must not record activity on another session.
   app.use('/api/*', resolveSession);
 
   if (auth) {
