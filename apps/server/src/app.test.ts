@@ -2,8 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { version } from '@brinketask/core';
+import { pino } from 'pino';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
+import { DatabaseTimeoutError } from './db/client.js';
 import { createLogger } from './logger.js';
 
 const logger = createLogger('silent');
@@ -30,17 +32,40 @@ describe('server routes', () => {
     });
   });
 
-  it('GET /healthz answers 503 with detail when the database is down', async () => {
+  it('GET /healthz answers 503 with a stable code and logs the database error', async () => {
+    const secret = 'password authentication failed for user "s3cret-role" at db.internal.test';
+    const lines: string[] = [];
+    const capturingLogger = pino({ level: 'warn' }, { write: (line: string) => lines.push(line) });
+    const app = createApp({
+      logger: capturingLogger,
+      staticDir,
+      checkDatabase: () => Promise.reject(new Error(secret)),
+    });
+    const response = await app.request('/healthz');
+    expect(response.status).toBe(503);
+    const body = await response.text();
+    expect(body).not.toContain('s3cret-role');
+    expect(body).not.toContain('db.internal.test');
+    expect(JSON.parse(body)).toEqual({
+      status: 'error',
+      checks: { database: { status: 'error', error: 'database_unreachable' } },
+    });
+    // The full error is kept for the operator.
+    expect(lines.join('')).toContain('s3cret-role');
+  });
+
+  it('GET /healthz reports a timeout as such', async () => {
     const app = createApp({
       logger,
       staticDir,
-      checkDatabase: () => Promise.reject(new Error('connection refused')),
+      checkDatabase: () =>
+        Promise.reject(new DatabaseTimeoutError('took too long at db.internal.test')),
     });
     const response = await app.request('/healthz');
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
       status: 'error',
-      checks: { database: { status: 'error', error: 'connection refused' } },
+      checks: { database: { status: 'error', error: 'timeout' } },
     });
   });
 

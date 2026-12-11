@@ -3,13 +3,17 @@ import { join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { version, type Meta } from '@brinketask/core';
 import { Hono } from 'hono';
+import { DatabaseTimeoutError } from './db/client.js';
 import type { Logger } from './logger.js';
 
 export interface AppOptions {
   logger: Logger;
   /** Directory with the built SPA (must contain `index.html`). */
   staticDir: string;
-  /** Throws if the database is not reachable. */
+  /**
+   * Throws if the database is not reachable; a {@link DatabaseTimeoutError} means it did not answer
+   * in time.
+   */
   checkDatabase: () => Promise<void>;
 }
 
@@ -42,10 +46,12 @@ export function createApp({ logger, staticDir, checkDatabase }: AppOptions) {
       await checkDatabase();
       return c.json({ status: 'ok', checks: { database: { status: 'ok' } } });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      // The driver error can reveal hosts, roles or network details: it goes to the log only, and
+      // clients get a stable code.
       logger.warn({ err: error }, 'health check failed');
+      const code = error instanceof DatabaseTimeoutError ? 'timeout' : 'database_unreachable';
       return c.json(
-        { status: 'error', checks: { database: { status: 'error', error: message } } },
+        { status: 'error', checks: { database: { status: 'error', error: code } } },
         503,
       );
     }
