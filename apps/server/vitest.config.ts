@@ -7,5 +7,7 @@ export default defineConfig({
   test: {
     include: ['src/**/*.test.ts'],
     setupFiles: ['src/ensure-temporal.ts'],
+    // Integration test files share BRINKETASK_TEST_DATABASE_URL and TRUNCATE between tests.
+    fileParallelism: false,
   },
 });

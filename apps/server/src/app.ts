@@ -120,9 +120,7 @@ export function createApp({
     } satisfies Me);
   });
   if (auth) {
-    const taskClock: InstantClock =
-      nowInstant ??
-      (auth.now ? () => dbTimestampToInstant(auth.now!()) : () => Temporal.Now.instant());
+    const taskClock: InstantClock = nowInstant ?? (() => dbTimestampToInstant(auth.now()));
     api.route('/', createTaskApiRoutes({ db: auth.db, now: taskClock }));
   }
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
