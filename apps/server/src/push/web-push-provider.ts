@@ -6,6 +6,7 @@ import webPush from 'web-push';
 import type { VapidConfig } from '../config.js';
 import {
   createDefaultOutboundPolicy,
+  type EndpointValidationResult,
   type OutboundPolicy,
   type ValidatedEndpoint,
 } from './outbound-policy.js';
@@ -247,7 +248,30 @@ export class WebPushProvider implements PushProvider {
       return { outcome: 'failed', statusCode: null, error: 'payload_too_large' };
     }
 
-    const validation = await this.outboundPolicy.resolveAndValidate(subscription.endpoint);
+    const deadlineMs = Date.now() + this.totalTimeoutMs;
+
+    const resolvePromise = this.outboundPolicy.resolveAndValidate(subscription.endpoint);
+    // Suppress late unhandled rejections if the deadline wins the race before lookup settles.
+    resolvePromise.catch(() => undefined);
+
+    const dnsTimedOut = Symbol('dnsTimedOut');
+    let dnsTimer: ReturnType<typeof setTimeout> | undefined;
+    let validation: EndpointValidationResult | typeof dnsTimedOut;
+    try {
+      validation = await Promise.race([
+        resolvePromise,
+        new Promise<typeof dnsTimedOut>((resolve) => {
+          dnsTimer = setTimeout(() => resolve(dnsTimedOut), this.totalTimeoutMs);
+          dnsTimer.unref();
+        }),
+      ]);
+    } finally {
+      if (dnsTimer !== undefined) clearTimeout(dnsTimer);
+    }
+
+    if (validation === dnsTimedOut) {
+      return { outcome: 'retryable', statusCode: null, error: 'timeout' };
+    }
     if (!validation.ok) {
       // Transient DNS resolution failures are retryable; policy/URL rejections are permanent.
       if (validation.reason === 'dns_resolution_failed') {
@@ -281,6 +305,11 @@ export class WebPushProvider implements PushProvider {
       return { outcome: 'failed', statusCode: null, error: 'encryption_or_vapid_failed' };
     }
 
+    const remainingTotalMs = deadlineMs - Date.now();
+    if (remainingTotalMs <= 0) {
+      return { outcome: 'retryable', statusCode: null, error: 'timeout' };
+    }
+
     const ttlSeconds = options?.ttlSeconds ?? DEFAULT_PUSH_TTL_SECONDS;
     const headers: Record<string, string | number> = {
       TTL: String(ttlSeconds),
@@ -294,8 +323,8 @@ export class WebPushProvider implements PushProvider {
 
     return sendPinnedRequest(target, headers, cipherText, {
       allowHttp: this.outboundPolicy.allowHttp,
-      connectTimeoutMs: this.connectTimeoutMs,
-      totalTimeoutMs: this.totalTimeoutMs,
+      connectTimeoutMs: Math.min(this.connectTimeoutMs, remainingTotalMs),
+      totalTimeoutMs: remainingTotalMs,
     });
   }
 }

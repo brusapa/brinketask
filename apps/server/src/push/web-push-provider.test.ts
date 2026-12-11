@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createLoopbackTestOutboundPolicy,
   decryptAes128GcmPayload,
@@ -7,7 +7,12 @@ import {
   startFakePushServer,
   type FakePushServer,
 } from '../test/fake-push-provider.js';
-import { MAX_PUSH_PAYLOAD_BYTES, WebPushProvider } from './web-push-provider.js';
+import { createDefaultOutboundPolicy, type OutboundPolicy } from './outbound-policy.js';
+import {
+  DEFAULT_PUSH_TOTAL_TIMEOUT_MS,
+  MAX_PUSH_PAYLOAD_BYTES,
+  WebPushProvider,
+} from './web-push-provider.js';
 
 describe('WebPushProvider', () => {
   const vapid = generateTestVapidConfig();
@@ -188,5 +193,118 @@ describe('WebPushProvider', () => {
     );
     expect(result.outcome).toBe('retryable');
     expect(result.statusCode).toBeNull();
+  });
+
+  it('bounds DNS resolution inside the total send deadline and lets the next delivery proceed', async () => {
+    const device = generateFakeDeviceKeys();
+    const loopbackPolicy = createLoopbackTestOutboundPolicy();
+
+    // Policy whose DNS resolver hangs forever on 'stalled-dns.example' and resolves normally otherwise.
+    const mixedPolicy: OutboundPolicy = {
+      allowHttp: true,
+      validateEndpointSyntax: (endpoint) => loopbackPolicy.validateEndpointSyntax(endpoint),
+      resolveAndValidate: (endpoint) => {
+        if (endpoint.includes('stalled-dns.example')) {
+          return createDefaultOutboundPolicy({
+            lookup: () => new Promise(() => undefined),
+          }).resolveAndValidate(endpoint);
+        }
+        return loopbackPolicy.resolveAndValidate(endpoint);
+      },
+    };
+
+    const timedProvider = new WebPushProvider({
+      vapid,
+      outboundPolicy: mixedPolicy,
+      connectTimeoutMs: 5_000,
+      totalTimeoutMs: DEFAULT_PUSH_TOTAL_TIMEOUT_MS,
+    });
+
+    vi.useFakeTimers();
+    let stalledResult;
+    try {
+      const stalledPromise = timedProvider.send(
+        {
+          id: '01950000-0000-7000-8000-000000000016',
+          platform: 'webpush',
+          endpoint: 'https://stalled-dns.example/push/hang',
+          p256dh: device.p256dh,
+          auth: device.auth,
+        },
+        '{}',
+      );
+      await vi.advanceTimersByTimeAsync(DEFAULT_PUSH_TOTAL_TIMEOUT_MS);
+      stalledResult = await stalledPromise;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(stalledResult).toEqual({
+      outcome: 'retryable',
+      statusCode: null,
+      error: 'timeout',
+    });
+
+    // Next delivery proceeds normally against the healthy endpoint.
+    const nextResult = await timedProvider.send(
+      {
+        id: '01950000-0000-7000-8000-000000000017',
+        platform: 'webpush',
+        endpoint: server.endpointFor('after-dns-timeout'),
+        p256dh: device.p256dh,
+        auth: device.auth,
+      },
+      '{"ok":true}',
+    );
+    expect(nextResult).toEqual({ outcome: 'accepted', statusCode: 201 });
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]!.path).toBe('/push/after-dns-timeout');
+  });
+
+  it('passes only the remaining deadline time to the HTTP transport after slow DNS resolution', async () => {
+    const device = generateFakeDeviceKeys();
+    const loopbackPolicy = createLoopbackTestOutboundPolicy();
+
+    // DNS consumes 8 s of a 10 s total deadline, leaving only 2 s for the transport.
+    const slowDnsPolicy: OutboundPolicy = {
+      allowHttp: true,
+      validateEndpointSyntax: (endpoint) => loopbackPolicy.validateEndpointSyntax(endpoint),
+      resolveAndValidate: async (endpoint) => {
+        await new Promise((resolve) => setTimeout(resolve, 8_000));
+        return loopbackPolicy.resolveAndValidate(endpoint);
+      },
+    };
+
+    const timedProvider = new WebPushProvider({
+      vapid,
+      outboundPolicy: slowDnsPolicy,
+      connectTimeoutMs: 5_000,
+      totalTimeoutMs: 10_000,
+    });
+
+    server.setHandler(() => {
+      // Hang without responding so transport hits the remaining deadline.
+    });
+
+    vi.useFakeTimers();
+    try {
+      const sendPromise = timedProvider.send(
+        {
+          id: '01950000-0000-7000-8000-000000000018',
+          platform: 'webpush',
+          endpoint: server.endpointFor('slow-dns-then-hang'),
+          p256dh: device.p256dh,
+          auth: device.auth,
+        },
+        '{}',
+      );
+      // Advance 8 s for DNS, then 2 s (total 10 s — well below a fresh 5 s connect / 10 s total timeout).
+      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const result = await sendPromise;
+      expect(result).toEqual({ outcome: 'retryable', statusCode: null, error: 'timeout' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
