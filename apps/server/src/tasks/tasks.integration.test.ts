@@ -1,14 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type {
-  CompleteTaskResponse,
-  DeleteTaskResponse,
-  ListsResponse,
-  Me,
-  TaskDto,
-  TasksResponse,
-  UndoTaskResponse,
+import {
+  createTaskInputSchema,
+  type CompleteTaskResponse,
+  type DeleteTaskResponse,
+  type ListsResponse,
+  type Me,
+  type TaskDto,
+  type TasksResponse,
+  type UndoTaskResponse,
 } from '@brinketask/core';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -26,7 +27,7 @@ import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
 import { instantToDbTimestamp } from './clock.js';
 import { ApiError } from './errors.js';
-import { completeTask, hydrateTasks } from './service.js';
+import { completeTask, createTask, hydrateTasks } from './service.js';
 
 /**
  * End-to-end integration tests for the task, checklist, reminder, and profile REST API against a
@@ -545,6 +546,123 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     });
     expect(retryMovedTopNewList.status).toBe(409);
     expect(await retryMovedTopNewList.json()).toEqual({ error: 'id_conflict' });
+  });
+
+  it('POST /tasks retry stays snapshot-consistent under concurrent parent cascade delete on both pre-write and tasks_pkey paths', async () => {
+    // Dedicated second connection so the paused retry transaction and the concurrent HTTP DELETE
+    // deterministically execute on two separate PostgreSQL connections.
+    const retrySql = createSql(databaseUrl!, { max: 1 });
+    const retryDb = createDb(retrySql);
+
+    try {
+      for (const path of ['pre-write', 'tasks_pkey'] as const) {
+        const parentRes = await apiRequest(alice, 'POST', '/tasks', {
+          listId: alice.inboxId,
+          title: `Parent for concurrent delete (${path})`,
+        });
+        expect(parentRes.status).toBe(201);
+        const parent = (await parentRes.json()) as TaskDto;
+
+        const childId = uuidv7();
+        const childPayload = {
+          id: childId,
+          parentId: parent.id,
+          title: `Subtask with checklist (${path})`,
+          checklist: [{ text: 'Must stay consistent' }],
+        };
+        const childRes = await apiRequest(alice, 'POST', '/tasks', childPayload);
+        expect(childRes.status).toBe(201);
+        const child = (await childRes.json()) as TaskDto;
+        expect(child.checklist).toHaveLength(1);
+        expect(child.checklist[0]?.text).toBe('Must stay consistent');
+
+        const parsedInput = createTaskInputSchema.parse(childPayload);
+
+        let signalRowRead!: () => void;
+        const rowReadReached = new Promise<void>((resolve) => {
+          signalRowRead = resolve;
+        });
+        let signalResume!: () => void;
+        const resumeHydration = new Promise<void>((resolve) => {
+          signalResume = resolve;
+        });
+
+        // Start retry on connection 1 and pause strictly between reading the task row and hydrating.
+        const retryPromise = createTask(retryDb, alice.id, parsedInput, nowInstant(), {
+          skipPreWriteRetryLookup: path === 'tasks_pkey',
+          afterRetryRowRead: async () => {
+            signalRowRead();
+            await resumeHydration;
+          },
+        });
+
+        await rowReadReached;
+
+        // Complete a cascade delete of the parent on connection 2 via the HTTP API.
+        const delRes = await apiRequest(alice, 'DELETE', `/tasks/${parent.id}`);
+        expect(delRes.status).toBe(200);
+
+        // Resume hydration on connection 1.
+        signalResume();
+
+        let retryOutcome: { task: TaskDto; created: boolean } | undefined;
+        let retryError: unknown;
+        try {
+          retryOutcome = await retryPromise;
+        } catch (err) {
+          retryError = err;
+        }
+
+        if (retryOutcome !== undefined) {
+          // Valid outcome 1: complete pre-delete snapshot DTO (same version, 1 checklist item).
+          expect(retryOutcome.created).toBe(false);
+          expect(retryOutcome.task.version).toBe(child.version);
+          expect(retryOutcome.task.checklist).toHaveLength(1);
+          expect(retryOutcome.task).toEqual(child);
+        } else {
+          // Valid outcome 2: 409 id_conflict (never a torn DTO with an empty checklist).
+          expect(retryError).toBeInstanceOf(ApiError);
+          expect((retryError as ApiError).status).toBe(409);
+          expect((retryError as ApiError).code).toBe('id_conflict');
+        }
+
+        // After the cascade delete has committed, any subsequent retry must return 409 id_conflict.
+        const postDeleteRetry = await apiRequest(alice, 'POST', '/tasks', childPayload);
+        expect(postDeleteRetry.status).toBe(409);
+        expect(await postDeleteRetry.json()).toEqual({ error: 'id_conflict' });
+      }
+
+      // Concurrent identical subtask creates still resolve via the tasks_pkey path (one 201, rest 200).
+      const raceParentRes = await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Parent for concurrent creates',
+      });
+      expect(raceParentRes.status).toBe(201);
+      const raceParent = (await raceParentRes.json()) as TaskDto;
+
+      const raceChildId = uuidv7();
+      const racePayload = {
+        id: raceChildId,
+        parentId: raceParent.id,
+        title: 'Concurrent subtask create',
+        checklist: [{ text: 'Shared checklist item' }],
+      };
+      const responses = await Promise.all(
+        Array.from({ length: 6 }, () => apiRequest(alice, 'POST', '/tasks', racePayload)),
+      );
+      const statuses = responses.map((r) => r.status).sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 200, 200, 200, 200, 201]);
+
+      const bodies = (await Promise.all(responses.map((r) => r.json()))) as TaskDto[];
+      for (const body of bodies) {
+        expect(body.id).toBe(raceChildId);
+        expect(body.checklist).toHaveLength(1);
+        expect(body.checklist[0]?.text).toBe('Shared checklist item');
+        expect(body).toEqual(bodies[0]);
+      }
+    } finally {
+      await retrySql.end();
+    }
   });
 
   it('skip consumes COUNT, series end completes the task for good, and undo reopens it', async () => {

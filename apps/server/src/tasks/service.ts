@@ -603,45 +603,101 @@ export async function getTaskById(db: Db, userId: string, taskId: string): Promi
   );
 }
 
+/**
+ * Narrowly scoped test-only hooks for deterministic concurrency tests on `createTask` retry paths.
+ * Production callers never pass this argument, keeping it completely inert in production.
+ */
+export interface CreateTaskTestHooks {
+  /**
+   * Invoked inside the retry lookup transaction immediately after reading the existing visible
+   * `tasks` row and before hydrating its collections.
+   */
+  afterRetryRowRead?: () => Promise<void> | void;
+  /**
+   * When true, skips the pre-write retry lookup so a retry for an existing task ID deterministically
+   * hits the `tasks_pkey` unique-violation recovery path.
+   */
+  skipPreWriteRetryLookup?: boolean;
+}
+
+/**
+ * Resolves an explicit-ID `createTask` retry from a single `REPEATABLE READ READ ONLY` snapshot so
+ * the visible-row lookup, deletion check, fingerprint comparison, and collection hydration cannot
+ * observe a torn state across a concurrent delete or edit.
+ */
+async function resolveCreateTaskRetry(
+  db: Db,
+  userId: string,
+  taskId: string,
+  createFingerprint: string,
+  options: {
+    missingBehavior: 'return-null' | 'not-found';
+    afterRowRead?: () => Promise<void> | void;
+  },
+): Promise<{ task: TaskDto; created: false } | null> {
+  return db.transaction(
+    async (tx) => {
+      const membershipCondition = sql`EXISTS (
+        SELECT 1 FROM list_members lm
+        JOIN lists l ON l.id = lm.list_id
+        WHERE lm.list_id = ${tasks.listId}
+          AND lm.user_id = ${userId}
+          AND l.deleted_at IS NULL
+      )`;
+      const [existing] = await tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), membershipCondition))
+        .limit(1);
+      if (!existing) {
+        if (options.missingBehavior === 'not-found') {
+          // Exists in DB (tasks_pkey) but belongs to a list the caller cannot see.
+          throw notFound();
+        }
+        return null;
+      }
+      if (
+        existing.deletedAt === null &&
+        existing.createFingerprint !== null &&
+        existing.createFingerprint === createFingerprint
+      ) {
+        if (options.afterRowRead) {
+          await options.afterRowRead();
+        }
+        const [hydrated] = await hydrateTasks(tx, userId, [existing]);
+        return { task: hydrated!, created: false };
+      }
+      throw conflict('id_conflict');
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
 export async function createTask(
   db: Db,
   userId: string,
   input: CreateTaskInput,
   now: Temporal.Instant,
+  testHooks?: CreateTaskTestHooks,
 ): Promise<{ task: TaskDto; created: boolean }> {
   const createFingerprint = computeCreateTaskFingerprint(input);
 
+  // Idempotency check FIRST (before parent/list validation and before entering the write
+  // transaction) when the client provides an explicit UUIDv7 `id`. Runs in a dedicated
+  // REPEATABLE READ READ ONLY transaction so row lookup, deletion state, fingerprint comparison,
+  // and hydration share one database snapshot.
+  if (input.id !== undefined && !testHooks?.skipPreWriteRetryLookup) {
+    const resolved = await resolveCreateTaskRetry(db, userId, input.id, createFingerprint, {
+      missingBehavior: 'return-null',
+      ...(testHooks?.afterRetryRowRead ? { afterRowRead: testHooks.afterRetryRowRead } : {}),
+    });
+    if (resolved) {
+      return resolved;
+    }
+  }
+
   const attempt = async (): Promise<{ task: TaskDto; created: boolean }> => {
     return db.transaction(async (tx) => {
-      // Idempotency check FIRST (before parent/list validation) when client provides an explicit
-      // UUIDv7 `id`, scoped by membership on the task's current active list (whether or not the
-      // task itself is soft-deleted).
-      if (input.id !== undefined) {
-        const membershipCondition = sql`EXISTS (
-          SELECT 1 FROM list_members lm
-          JOIN lists l ON l.id = lm.list_id
-          WHERE lm.list_id = ${tasks.listId}
-            AND lm.user_id = ${userId}
-            AND l.deleted_at IS NULL
-        )`;
-        const [existing] = await tx
-          .select()
-          .from(tasks)
-          .where(and(eq(tasks.id, input.id), membershipCondition))
-          .limit(1);
-        if (existing) {
-          if (
-            existing.deletedAt === null &&
-            existing.createFingerprint !== null &&
-            existing.createFingerprint === createFingerprint
-          ) {
-            const [hydrated] = await hydrateTasks(tx, userId, [existing]);
-            return { task: hydrated!, created: false };
-          }
-          throw conflict('id_conflict');
-        }
-      }
-
       let resolvedListId: string;
 
       if (input.parentId !== null) {
@@ -790,35 +846,14 @@ export async function createTask(
     const pgCode = databaseErrorCode(error);
     const pgConstraint = databaseErrorConstraint(error);
 
-    // Handle `tasks_pkey` unique violation (concurrent same-user retry or foreign task ID).
+    // Handle `tasks_pkey` unique violation (concurrent same-user retry or foreign task ID)
+    // using the same single-snapshot REPEATABLE READ READ ONLY lookup + hydration.
     if (input.id !== undefined && pgCode === '23505' && pgConstraint === 'tasks_pkey') {
-      return db.transaction(async (tx) => {
-        const membershipCondition = sql`EXISTS (
-          SELECT 1 FROM list_members lm
-          JOIN lists l ON l.id = lm.list_id
-          WHERE lm.list_id = ${tasks.listId}
-            AND lm.user_id = ${userId}
-            AND l.deleted_at IS NULL
-        )`;
-        const [existing] = await tx
-          .select()
-          .from(tasks)
-          .where(and(eq(tasks.id, input.id!), membershipCondition))
-          .limit(1);
-        if (!existing) {
-          // Exists in DB (tasks_pkey) but belongs to a list the caller cannot see.
-          throw notFound();
-        }
-        if (
-          existing.deletedAt === null &&
-          existing.createFingerprint !== null &&
-          existing.createFingerprint === createFingerprint
-        ) {
-          const [hydrated] = await hydrateTasks(tx, userId, [existing]);
-          return { task: hydrated!, created: false };
-        }
-        throw conflict('id_conflict');
+      const resolved = await resolveCreateTaskRetry(db, userId, input.id, createFingerprint, {
+        missingBehavior: 'not-found',
+        ...(testHooks?.afterRetryRowRead ? { afterRowRead: testHooks.afterRetryRowRead } : {}),
       });
+      return resolved!;
     }
 
     // Handle inline checklist/reminder client-ID collision on a brand-new task.
