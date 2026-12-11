@@ -41,8 +41,39 @@ describe('sanitizeRedirectTo', () => {
     ['/auth/callback?code=x', 'callback'],
     ['/auth', 'auth root'],
     [`/${'a'.repeat(2048)}`, 'overlong'],
+    ['/a/..//evil.example', 'dot segments to protocol-relative'],
+    ['/.//evil.example', 'single dot to protocol-relative'],
+    ['/..//evil.example', 'leading dot-dot to protocol-relative'],
+    ['/%2e%2e//evil.example', 'encoded dot-dot'],
+    ['/%2E%2E//evil.example', 'encoded dot-dot (upper case)'],
+    ['/%2e//evil.example', 'encoded dot'],
+    ['/.%2e//evil.example', 'mixed dot-dot'],
+    ['/a/b/../..//evil.example', 'nested dot segments'],
+    ['/a/%2e%2e//evil.example/x?y#z', 'encoded dot-dot with query and fragment'],
+    ['/a/../auth/login', 'dot segments into /auth'],
+    ['/%2e%2e/auth/callback', 'encoded dot-dot into /auth'],
   ])('rejects %j (%s) with /', (input, why) => {
     expect(why).not.toBe('');
     expect(sanitizeRedirectTo(input)).toBe('/');
+  });
+
+  it('only returns values that keep the origin and do not change when parsed again', () => {
+    const base = 'https://app.example';
+    const inputs = [
+      '/lists/inbox?x=1#y',
+      '/a/../b',
+      '/a/..//evil.example',
+      '/.//evil.example',
+      '/%2e%2e//evil.example',
+      '/%2e%2e/%2e%2e//evil.example',
+      '/a/./b/../../..//evil.example',
+    ];
+    for (const input of inputs) {
+      const output = sanitizeRedirectTo(input);
+      const parsed = new URL(output, base);
+      expect(parsed.origin).toBe(base);
+      expect(`${parsed.pathname}${parsed.search}${parsed.hash}`).toBe(output);
+      expect(sanitizeRedirectTo(output)).toBe(output);
+    }
   });
 });

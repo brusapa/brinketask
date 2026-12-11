@@ -257,6 +257,24 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
       });
     });
 
+    it.each([
+      '/a/..//evil.example',
+      '/.//evil.example',
+      '/..//evil.example',
+      '/%2e%2e//evil.example',
+      '/%2E%2E//evil.example/x?y=1#z',
+      '/.%2e//evil.example',
+      '//evil.example',
+      '/\\evil.example',
+    ])('never redirects outside the app after login (redirect_to %j)', async (redirectTo) => {
+      const { response } = await login(alice, { redirectTo });
+      expect(response.status).toBe(302);
+      const location = response.headers.get('location') ?? '';
+      const target = new URL(location, PUBLIC_URL);
+      expect(target.origin).toBe(new URL(PUBLIC_URL).origin);
+      expect(location).toBe('/');
+    });
+
     it('refreshes email and name on the next login without a second Inbox, rotating the session', async () => {
       const first = await login(alice);
       const second = await login(
