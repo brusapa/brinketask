@@ -10,6 +10,9 @@ import { summarizeError } from './db/errors.js';
 import type { AppEnv } from './http/env.js';
 import { requireSameOrigin } from './http/origin.js';
 import type { Logger } from './logger.js';
+import { dbTimestampToInstant, type InstantClock } from './tasks/clock.js';
+import { ApiError } from './tasks/errors.js';
+import { createTaskApiRoutes } from './tasks/routes.js';
 
 export interface AppOptions {
   logger: Logger;
@@ -24,9 +27,18 @@ export interface AppOptions {
   publicUrl?: string | undefined;
   /** Login and sessions. Without it every request is anonymous and login is unavailable. */
   auth?: Omit<AuthDeps, 'logger'> | undefined;
+  /** Injected Temporal instant clock for task/reminder operations. Defaults to `auth.now` or `Temporal.Now.instant()`. */
+  nowInstant?: InstantClock | undefined;
 }
 
-export function createApp({ logger, staticDir, checkDatabase, publicUrl, auth }: AppOptions) {
+export function createApp({
+  logger,
+  staticDir,
+  checkDatabase,
+  publicUrl,
+  auth,
+  nowInstant,
+}: AppOptions) {
   const app = new Hono<AppEnv>();
 
   app.use(async (c, next) => {
@@ -44,6 +56,9 @@ export function createApp({ logger, staticDir, checkDatabase, publicUrl, auth }:
   });
 
   app.onError((error, c) => {
+    if (error instanceof ApiError) {
+      return c.json({ error: error.code, ...error.details }, error.status);
+    }
     // Never the raw error: a database error message carries the query parameters (login state,
     // PKCE verifier, token hashes...). Database failures are reduced to operation + code.
     logger.error(
@@ -104,6 +119,12 @@ export function createApp({ logger, staticDir, checkDatabase, publicUrl, auth }:
       locale: user.locale,
     } satisfies Me);
   });
+  if (auth) {
+    const taskClock: InstantClock =
+      nowInstant ??
+      (auth.now ? () => dbTimestampToInstant(auth.now!()) : () => Temporal.Now.instant());
+    api.route('/', createTaskApiRoutes({ db: auth.db, now: taskClock }));
+  }
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
   app.route('/api/v1', api);
   app.all('/api/*', (c) => c.json({ error: 'not_found' }, 404));
