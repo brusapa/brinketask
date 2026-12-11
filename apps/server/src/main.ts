@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { ConfigError, loadConfig, migrationsFolder, type Config } from './config.js';
-import { createSql, pingDatabase } from './db/client.js';
+import { createDatabasePing, createSql } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
 import { createLogger } from './logger.js';
 
@@ -40,7 +40,7 @@ const sql = createSql(config.databaseUrl, { max: 10 });
 const app = createApp({
   logger,
   staticDir: config.staticDir,
-  checkDatabase: () => pingDatabase(sql),
+  checkDatabase: createDatabasePing(sql),
 });
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { migrationsFolder } from '../config.js';
 import { createLogger } from '../logger.js';
-import { createSql, pingDatabase } from './client.js';
+import { createDatabasePing, createSql } from './client.js';
 import { runMigrations } from './migrate.js';
 
 /**
@@ -31,7 +31,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
   });
 
   it('answers the health ping', async () => {
-    await expect(pingDatabase(sql)).resolves.toBeUndefined();
+    await expect(createDatabasePing(sql)()).resolves.toBeUndefined();
   });
 
   it('fails the health ping when the database is unreachable', async () => {
@@ -40,7 +40,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
       connect_timeout: 1,
     });
     try {
-      await expect(pingDatabase(unreachable, 2000)).rejects.toThrow();
+      await expect(createDatabasePing(unreachable, 2000)()).rejects.toThrow();
     } finally {
       await unreachable.end({ timeout: 1 });
     }
