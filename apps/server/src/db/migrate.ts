@@ -25,7 +25,13 @@ export async function runMigrations(
       await migrate(drizzle(sql), { migrationsFolder });
       logger.info('database migrations up to date');
     } finally {
-      await sql`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`;
+      // Never let a failed unlock (for example on a dropped connection) replace the original
+      // error. Session-level advisory locks are released anyway when the connection closes.
+      try {
+        await sql`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`;
+      } catch (unlockError) {
+        logger.warn({ err: unlockError }, 'failed to release the migration lock');
+      }
     }
   } finally {
     await sql.end({ timeout: 5 });
