@@ -80,6 +80,7 @@ CREATE TABLE "tasks" (
 	"repeat_from" text,
 	"series_start" date,
 	"occurrence_count" integer DEFAULT 0 NOT NULL,
+	"create_fingerprint" text,
 	"search_vector" "tsvector" GENERATED ALWAYS AS (setweight(to_tsvector('simple', coalesce("title", '')), 'A') || setweight(to_tsvector('simple', coalesce("description", '')), 'B')) STORED NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,

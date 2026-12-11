@@ -78,6 +78,7 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   - `repeat_from text null` (due|completion)
   - `series_start date null` (the series' original DTSTART, base for COUNT)
   - `occurrence_count integer not null default 0` (consumed occurrences, for COUNT)
+- `create_fingerprint text null` (SHA-256 of canonical normalized `POST /tasks` payload for idempotent retries)
 - `search_vector tsvector` STORED generated column over title + description (GIN index); trigram index on
   title. The checklist is searched with `EXISTS (… ILIKE …)` (no triggers).
 - Indexes (partial WHERE deleted_at IS NULL): (list_id, status, sort_key), (list_id, due_date), (parent_id),

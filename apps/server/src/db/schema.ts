@@ -183,6 +183,8 @@ export const tasks = pgTable(
     repeatFrom: text('repeat_from'),
     seriesStart: date('series_start', { mode: 'string' }),
     occurrenceCount: integer('occurrence_count').notNull().default(0),
+    /** SHA-256 of canonical create payload for order-independent idempotent POST retries. */
+    createFingerprint: text('create_fingerprint'),
     searchVector: tsvector('search_vector')
       .notNull()
       .generatedAlwaysAs(

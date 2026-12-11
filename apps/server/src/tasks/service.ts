@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   assertHasOccurrence,
   assertReminderCompatibleWithDateKind,
@@ -459,84 +460,42 @@ async function findVisibleReminderById(
   return row;
 }
 
-function normalizeReminderInputForCompare(r: ReminderInput) {
-  if (r.kind === 'offset') {
-    return {
-      kind: 'offset' as const,
-      offsetMinutes: r.offsetMinutes,
-      daysBefore: null,
-      atTime: null,
-    };
-  }
-  return {
-    kind: 'allday' as const,
-    offsetMinutes: null,
-    daysBefore: r.daysBefore,
-    atTime: r.atTime !== null ? normalizeWallClockTime(r.atTime) : null,
+function computeCreateTaskFingerprint(input: CreateTaskInput, resolvedListId: string): string {
+  const canonical = {
+    listId: resolvedListId,
+    parentId: input.parentId,
+    title: input.title,
+    description: input.description,
+    priority: input.priority,
+    sortKey: input.sortKey ?? null,
+    dateKind: input.dateKind,
+    dueDate: input.dueDate,
+    dueTime: input.dueTime !== null ? normalizeWallClockTime(input.dueTime) : null,
+    timeZone: input.timeZone,
+    rrule: input.rrule,
+    repeatFrom: input.repeatFrom,
+    checklist: (input.checklist ?? []).map((item) => ({
+      id: item.id ?? null,
+      text: item.text,
+      checked: item.checked,
+      sortKey: item.sortKey ?? null,
+    })),
+    reminders: (input.reminders ?? []).map((r) =>
+      r.kind === 'offset'
+        ? {
+            id: r.id ?? null,
+            kind: 'offset' as const,
+            offsetMinutes: r.offsetMinutes,
+          }
+        : {
+            id: r.id ?? null,
+            kind: 'allday' as const,
+            daysBefore: r.daysBefore,
+            atTime: r.atTime !== null ? normalizeWallClockTime(r.atTime) : null,
+          },
+    ),
   };
-}
-
-function reminderDtoForCompare(r: ReminderDto) {
-  return {
-    kind: r.kind,
-    offsetMinutes: r.offsetMinutes,
-    daysBefore: r.daysBefore,
-    atTime: r.atTime !== null ? normalizeWallClockTime(r.atTime) : null,
-  };
-}
-
-function matchesIdempotentCreate(
-  existing: TaskDto,
-  input: CreateTaskInput,
-  resolvedListId: string,
-): boolean {
-  const normalizedDueTime = input.dueTime !== null ? normalizeWallClockTime(input.dueTime) : null;
-  const existingDueTime =
-    existing.dueTime !== null ? normalizeWallClockTime(existing.dueTime) : null;
-
-  if (
-    existing.listId !== resolvedListId ||
-    existing.parentId !== input.parentId ||
-    existing.title !== input.title ||
-    existing.description !== input.description ||
-    existing.priority !== input.priority ||
-    existing.dateKind !== input.dateKind ||
-    existing.dueDate !== input.dueDate ||
-    existingDueTime !== normalizedDueTime ||
-    existing.timeZone !== input.timeZone ||
-    existing.rrule !== input.rrule ||
-    existing.repeatFrom !== input.repeatFrom
-  ) {
-    return false;
-  }
-  if (input.sortKey !== undefined && existing.sortKey !== input.sortKey) {
-    return false;
-  }
-
-  const expectedReminders = (input.reminders ?? []).map(normalizeReminderInputForCompare);
-  const actualReminders = existing.reminders.map(reminderDtoForCompare);
-  if (JSON.stringify(expectedReminders) !== JSON.stringify(actualReminders)) {
-    return false;
-  }
-
-  const expectedChecklist = (input.checklist ?? []).map((item) => ({
-    id: item.id,
-    text: item.text,
-    checked: item.checked,
-    sortKey: item.sortKey,
-  }));
-  if (expectedChecklist.length !== existing.checklist.length) {
-    return false;
-  }
-  for (let i = 0; i < expectedChecklist.length; i++) {
-    const exp = expectedChecklist[i]!;
-    const act = existing.checklist[i]!;
-    if (exp.text !== act.text || exp.checked !== act.checked) return false;
-    if (exp.id !== undefined && exp.id !== act.id) return false;
-    if (exp.sortKey !== undefined && exp.sortKey !== act.sortKey) return false;
-  }
-
-  return true;
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
 // --- Lists --------------------------------------------------------------------------------------
@@ -656,6 +615,8 @@ export async function createTask(
         mapDomainError(err);
       }
 
+      const createFingerprint = computeCreateTaskFingerprint(input, resolvedListId);
+
       // Idempotency check when client provides an explicit UUIDv7 `id` (scoped by membership).
       if (input.id !== undefined) {
         const membershipCondition = sql`EXISTS (
@@ -671,12 +632,13 @@ export async function createTask(
           .where(and(eq(tasks.id, input.id), membershipCondition))
           .limit(1);
         if (existing) {
-          if (existing.deletedAt !== null) {
-            throw conflict('id_conflict');
-          }
-          const [hydrated] = await hydrateTasks(tx, [existing]);
-          if (hydrated && matchesIdempotentCreate(hydrated, input, resolvedListId)) {
-            return { task: hydrated, created: false };
+          if (
+            existing.deletedAt === null &&
+            existing.createFingerprint !== null &&
+            existing.createFingerprint === createFingerprint
+          ) {
+            const [hydrated] = await hydrateTasks(tx, [existing]);
+            return { task: hydrated!, created: false };
           }
           throw conflict('id_conflict');
         }
@@ -715,6 +677,7 @@ export async function createTask(
           repeatFrom: input.repeatFrom,
           seriesStart: input.rrule !== null ? input.dueDate : null,
           occurrenceCount: 0,
+          createFingerprint,
           createdAt: nowTs,
           updatedAt: nowTs,
           version: 1,
@@ -820,12 +783,14 @@ export async function createTask(
           // Exists in DB (tasks_pkey) but belongs to a list the caller cannot see.
           throw notFound();
         }
-        if (existing.deletedAt !== null) {
-          throw conflict('id_conflict');
-        }
-        const [hydrated] = await hydrateTasks(tx, [existing]);
-        if (hydrated && matchesIdempotentCreate(hydrated, input, resolvedListId)) {
-          return { task: hydrated, created: false };
+        const createFingerprint = computeCreateTaskFingerprint(input, resolvedListId);
+        if (
+          existing.deletedAt === null &&
+          existing.createFingerprint !== null &&
+          existing.createFingerprint === createFingerprint
+        ) {
+          const [hydrated] = await hydrateTasks(tx, [existing]);
+          return { task: hydrated!, created: false };
         }
         throw conflict('id_conflict');
       });

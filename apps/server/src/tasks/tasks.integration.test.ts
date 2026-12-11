@@ -380,6 +380,50 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(await mismatch.json()).toEqual({ error: 'id_conflict' });
   });
 
+  it('POST /tasks retry returns 200 with identical body for reverse-sorted checklist items and multiple reminders created together', async () => {
+    const clientId = uuidv7();
+    const payload = {
+      id: clientId,
+      listId: alice.inboxId,
+      title: 'Order-independent retry',
+      dateKind: 'datetime',
+      dueDate: '2026-06-12',
+      dueTime: '15:00',
+      checklist: [
+        { text: 'Second by sortKey', sortKey: 'a1' },
+        { text: 'First by sortKey', sortKey: 'a0' },
+      ],
+      reminders: [
+        { kind: 'offset', offsetMinutes: 30 },
+        { kind: 'offset', offsetMinutes: 0 },
+      ],
+    };
+
+    const first = await apiRequest(alice, 'POST', '/tasks', payload);
+    expect(first.status).toBe(201);
+    const firstBody = (await first.json()) as TaskDto;
+    expect(firstBody.checklist.map((c) => c.text)).toEqual([
+      'First by sortKey',
+      'Second by sortKey',
+    ]);
+    expect(firstBody.reminders).toHaveLength(2);
+
+    const retry = await apiRequest(alice, 'POST', '/tasks', payload);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual(firstBody);
+
+    // Changing reminder content on the same client ID still returns 409 id_conflict.
+    const diffReminder = await apiRequest(alice, 'POST', '/tasks', {
+      ...payload,
+      reminders: [
+        { kind: 'offset', offsetMinutes: 60 },
+        { kind: 'offset', offsetMinutes: 0 },
+      ],
+    });
+    expect(diffReminder.status).toBe(409);
+    expect(await diffReminder.json()).toEqual({ error: 'id_conflict' });
+  });
+
   it('skip consumes COUNT, series end completes the task for good, and undo reopens it', async () => {
     currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
     const createRes = await apiRequest(alice, 'POST', '/tasks', {
