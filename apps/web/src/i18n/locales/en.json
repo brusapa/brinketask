@@ -41,6 +41,7 @@
     "save": "Save changes",
     "subtasks": "Subtasks",
     "checklist": "Checklist",
+    "repeats": "Repeats",
     "recurrence": "Recurrence",
     "reminders": "Reminders",
     "minutes": "{count, plural, one {# minute before} other {# minutes before}}",

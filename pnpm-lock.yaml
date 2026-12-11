@@ -132,6 +132,9 @@ importers:
       tailwind-merge:
         specifier: ^3.7.3
         version: 3.7.3
+      temporal-polyfill:
+        specifier: 1.0.9
+        version: 1.0.9
     devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.3.5

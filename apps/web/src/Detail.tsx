@@ -16,7 +16,7 @@ export function Detail({
   save: (patch: UpdateTaskInput) => void;
   remove: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   const replacedField = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -120,7 +120,7 @@ export function Detail({
       {task.rrule && (
         <section>
           <h2>{t('detail.recurrence')}</h2>
-          <p>{task.rrule}</p>
+          <p>{t('detail.repeats')}</p>
         </section>
       )}
       {task.reminders.length > 0 && (
@@ -131,7 +131,7 @@ export function Detail({
               {r.kind === 'offset'
                 ? t('detail.minutes', { count: r.offsetMinutes ?? 0 })
                 : t('detail.days', { count: r.daysBefore ?? 0 })}{' '}
-              {r.atTime}
+              {r.atTime && Temporal.PlainTime.from(r.atTime).toLocaleString(i18n.language, { timeStyle: 'short' })}
             </p>
           ))}
         </section>

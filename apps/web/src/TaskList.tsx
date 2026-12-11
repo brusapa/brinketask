@@ -7,7 +7,7 @@ import { Detail } from './Detail';
 
 import { Notices, type Notice } from './Notices';
 export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -184,7 +184,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                   />
                   <button id={'task-' + row.id} aria-current={selected === row.id ? true : undefined} onClick={() => select(row.id)}>
                     {row.title}
-                    {row.dueDate && <small>{row.dueDate}</small>}
+                    {row.dueDate && <small><time dateTime={row.dueDate}>{Temporal.PlainDate.from(row.dueDate).toLocaleString(i18n.language, { dateStyle: 'medium' })}</time></small>}
                   </button>
                 </li>
               ))}
