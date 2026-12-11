@@ -53,7 +53,7 @@ const mutations =
   vi.fn<
     (path: string, method: string, body: Record<string, unknown>) => Response | Promise<Response>
   >();
-async function workspace(rows: TaskDto[] = [task]) {
+async function workspace(rows: TaskDto[] = [task], refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 })) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
     if (options.method && options.method !== 'GET')
@@ -88,7 +88,7 @@ async function workspace(rows: TaskDto[] = [task]) {
         ],
       });
     if (path === '/api/v1/lists/' + listId + '/tasks') return Response.json({ tasks: rows });
-    if (path === taskPath) return Response.json({ ...task, title: 'Updated draft', version: 2 });
+    if (path === taskPath) return refresh();
     throw new Error('Unexpected request');
   });
   render(
@@ -247,6 +247,17 @@ it('refreshes a conflicted edit and displays the authoritative version', async (
     [taskPath, 'PATCH', { version: 1, title: 'My draft', description: '', priority: 0 }],
   ]);
 });
+it('removes the selected task when its conflict refresh returns not found', async () => {
+  const reads = await workspace([task], () => Response.json({ error: 'not_found' }, { status: 404 }));
+  mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
+  fireEvent.click(screen.getByText(task.title));
+  fireEvent.click(screen.getByText('Save changes'));
+  await screen.findByText('This item is no longer available.');
+  expect(reads.slice(3)).toEqual([taskPath]);
+  expect(screen.queryByLabelText('Task details')).toBeNull();
+  expect(screen.queryByText(task.title)).toBeNull();
+});
+
 it('uses the deletion version for restore and reports expiry', async () => {
   await workspace();
   mutations

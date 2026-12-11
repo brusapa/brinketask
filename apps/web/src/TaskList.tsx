@@ -68,12 +68,13 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
         try {
           replace(await api.get(id));
         } catch (refreshError) {
-          report(refreshError);
-          return;
+          e = refreshError;
         }
       }
-      if (e instanceof api.ApiError && e.kind === 'not_found' && id)
+      if (e instanceof api.ApiError && e.kind === 'not_found' && id) {
         setRows((prev) => prev.filter((r) => r.id !== id));
+        select((current) => (current === id ? undefined : current));
+      }
       report(e);
     } finally {
       lock.current = false;
