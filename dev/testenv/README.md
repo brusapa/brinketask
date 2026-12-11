@@ -99,7 +99,7 @@ container is hardened like in `compose.yaml` (read-only root, no capabilities,
 - user `alice` (`alice@example.com`), member of `brinketask`;
 - user `bob` (`bob@example.com`), member of no group;
 - confidential OIDC client `brinketask-test` with redirect URI
-  `http://localhost:8080/auth/callback`, PKCE required, device code flow off and the client
+  `http://localhost:8080/auth/callback`, PKCE required and the client
   secret from `.state/oidc-client-secret` as its only secret. The client is **not** restricted to
   the group in Pocket ID: bob must be able to sign in so that BrinkeTask itself answers 403 based
   on the `groups` claim. The scopes `openid profile email groups` are available to every client
