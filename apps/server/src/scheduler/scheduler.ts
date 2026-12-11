@@ -21,6 +21,11 @@ export const TOKEN_PURGE_INTERVAL_SECONDS = 15 * 60;
 const DEFAULT_BATCH_SIZE = 50;
 const TERMINAL_DELIVERY_STATUSES = ['accepted', 'gone', 'failed'] as const;
 
+export interface SchedulerTestHooks {
+  readonly beforePrepareSecondLock?: (info: { deliveryId: string; jobId: string }) => Promise<void>;
+  readonly beforeOutcomeSecondLock?: (info: { deliveryId: string; jobId: string }) => Promise<void>;
+}
+
 export interface ReminderSchedulerOptions {
   readonly db: Db;
   readonly logger: Logger;
@@ -32,6 +37,8 @@ export interface ReminderSchedulerOptions {
   readonly now: InstantClock;
   readonly pollIntervalMs?: number | undefined;
   readonly batchSize?: number | undefined;
+  /** Test-only hooks for deterministic lock-order concurrency tests. Never set in production. */
+  readonly testHooks?: SchedulerTestHooks | undefined;
 }
 
 export interface SchedulerTickSummary {
@@ -55,6 +62,11 @@ interface PreparedDeliverySend {
   };
   readonly payloadJson: string;
 }
+
+type PrepareDeliveryResult =
+  | { readonly kind: 'ready'; readonly prepared: PreparedDeliverySend }
+  | { readonly kind: 'finalize'; readonly jobId: string }
+  | { readonly kind: 'skip' };
 
 async function finalizeJobIfAllDeliveriesTerminal(tx: Tx, jobId: string): Promise<void> {
   const deliveries = await tx
@@ -99,6 +111,7 @@ export class ReminderScheduler {
   private readonly now: InstantClock;
   private readonly pollIntervalMs: number;
   private readonly batchSize: number;
+  private readonly testHooks: SchedulerTestHooks | undefined;
 
   private readonly startedAt: Temporal.Instant;
   private lastTickAt: Temporal.Instant | null = null;
@@ -117,6 +130,7 @@ export class ReminderScheduler {
     this.now = options.now;
     this.pollIntervalMs = options.pollIntervalMs ?? SCHEDULER_POLL_INTERVAL_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.testHooks = options.testHooks;
     this.startedAt = this.now();
   }
 
@@ -495,44 +509,62 @@ export class ReminderScheduler {
       nowInstant.add({ seconds: DELIVERY_CLAIM_TTL_SECONDS }),
     );
 
-    const prepared = await this.db.transaction(async (tx): Promise<PreparedDeliverySend | null> => {
+    const prepareResult = await this.db.transaction(async (tx): Promise<PrepareDeliveryResult> => {
+      // 1. Read the delivery's job_id without a lock so we can acquire locks in the global order
+      // (task -> reminder_jobs -> notification_action_tokens -> notification_deliveries).
+      const [deliveryMeta] = await tx
+        .select({ jobId: notificationDeliveries.jobId })
+        .from(notificationDeliveries)
+        .where(eq(notificationDeliveries.id, deliveryId))
+        .limit(1);
+      if (!deliveryMeta) return { kind: 'skip' };
+
+      // 2. Lock the job FIRST (`FOR SHARE SKIP LOCKED`). If a concurrent cancel, snooze, or
+      // outcome holds an exclusive lock on the job, skip this delivery for now instead of
+      // blocking or deadlocking.
+      const [job] = await tx
+        .select()
+        .from(reminderJobs)
+        .where(eq(reminderJobs.id, deliveryMeta.jobId))
+        .for('share', { skipLocked: true })
+        .limit(1);
+      if (!job) return { kind: 'skip' };
+
+      await this.testHooks?.beforePrepareSecondLock?.({ deliveryId, jobId: job.id });
+
+      // 3. Lock the delivery (`FOR UPDATE SKIP LOCKED`) and re-check its state and attempt fence.
       const [delivery] = await tx
         .select()
         .from(notificationDeliveries)
-        .where(eq(notificationDeliveries.id, deliveryId))
+        .where(
+          and(eq(notificationDeliveries.id, deliveryId), eq(notificationDeliveries.jobId, job.id)),
+        )
         .for('update', { skipLocked: true })
         .limit(1);
-      if (!delivery) return null;
+      if (!delivery) return { kind: 'skip' };
 
       // Hard guard: terminal deliveries (especially 'accepted') are never sent again.
       if ((TERMINAL_DELIVERY_STATUSES as readonly string[]).includes(delivery.status)) {
-        return null;
+        return { kind: 'skip' };
       }
       if (
         delivery.status === 'pending' &&
         delivery.nextRetryAt !== null &&
         delivery.nextRetryAt.getTime() > nowTs.getTime()
       ) {
-        return null;
+        return { kind: 'skip' };
       }
       if (
         delivery.status === 'sending' &&
         (delivery.claimExpiresAt === null || delivery.claimExpiresAt.getTime() > nowTs.getTime())
       ) {
-        return null;
+        return { kind: 'skip' };
       }
 
       // Staleness check right before sending: job liveness is decided strictly by `status`
       // (a concurrent complete/edit/delete sets status='cancelled'), NOT by comparing
       // reminder_jobs.generation against tasks.version (DATA-MODEL.md).
-      const [job] = await tx
-        .select()
-        .from(reminderJobs)
-        .where(eq(reminderJobs.id, delivery.jobId))
-        .for('share')
-        .limit(1);
-
-      if (!job || job.status !== 'dispatching') {
+      if (job.status !== 'dispatching') {
         await tx
           .update(notificationDeliveries)
           .set({
@@ -542,7 +574,7 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
-        return null;
+        return { kind: 'skip' };
       }
 
       if (job.handledAt !== null) {
@@ -555,8 +587,7 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
-        await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
-        return null;
+        return { kind: 'finalize', jobId: job.id };
       }
 
       const expiryCutoff = nowInstant.subtract({ seconds: JOB_EXPIRY_OVERDUE_SECONDS });
@@ -571,7 +602,6 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
-        await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
         const overdueSeconds = Math.floor(
           (nowInstant.epochMilliseconds - fireAtInstant.epochMilliseconds) / 1000,
         );
@@ -579,7 +609,7 @@ export class ReminderScheduler {
           { jobId: job.id, taskId: job.taskId, deliveryId: delivery.id, overdueSeconds },
           'notification delivery expired before send (overdue by more than 1 hour)',
         );
-        return null;
+        return { kind: 'finalize', jobId: job.id };
       }
 
       if (delivery.attempts >= MAX_DELIVERY_ATTEMPTS) {
@@ -592,8 +622,7 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
-        await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
-        return null;
+        return { kind: 'finalize', jobId: job.id };
       }
 
       const [subscription] = await tx
@@ -612,8 +641,7 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
-        await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
-        return null;
+        return { kind: 'finalize', jobId: job.id };
       }
 
       const [task] = await tx
@@ -638,19 +666,25 @@ export class ReminderScheduler {
             nextRetryAt: null,
           })
           .where(eq(notificationDeliveries.id, delivery.id));
-        await finalizeJobIfAllDeliveriesTerminal(tx, job.id);
-        return null;
+        return { kind: 'finalize', jobId: job.id };
       }
 
       const nextAttempts = delivery.attempts + 1;
-      await tx
+      const claimedDelivery = await tx
         .update(notificationDeliveries)
         .set({
           status: 'sending',
           attempts: nextAttempts,
           claimExpiresAt: claimExpiresTs,
         })
-        .where(eq(notificationDeliveries.id, delivery.id));
+        .where(
+          and(
+            eq(notificationDeliveries.id, delivery.id),
+            eq(notificationDeliveries.attempts, delivery.attempts),
+          ),
+        )
+        .returning({ id: notificationDeliveries.id });
+      if (claimedDelivery.length === 0) return { kind: 'skip' };
 
       // Issue a single-use action token bound to tasks.version AT SEND TIME.
       const rawToken = await issueActionTokenInTx(tx, {
@@ -671,22 +705,30 @@ export class ReminderScheduler {
       );
 
       return {
-        deliveryId: delivery.id,
-        jobId: job.id,
-        tag: delivery.tag,
-        attempts: nextAttempts,
-        subscription: {
-          id: subscription.id,
-          platform: subscription.platform as PushPlatform,
-          endpoint: subscription.endpoint,
-          p256dh: subscription.p256dh,
-          auth: subscription.auth,
+        kind: 'ready',
+        prepared: {
+          deliveryId: delivery.id,
+          jobId: job.id,
+          tag: delivery.tag,
+          attempts: nextAttempts,
+          subscription: {
+            id: subscription.id,
+            platform: subscription.platform as PushPlatform,
+            endpoint: subscription.endpoint,
+            p256dh: subscription.p256dh,
+            auth: subscription.auth,
+          },
+          payloadJson,
         },
-        payloadJson,
       };
     });
 
-    if (!prepared) return false;
+    if (prepareResult.kind === 'finalize') {
+      await this.finalizeJobInTx(prepareResult.jobId);
+      return false;
+    }
+    if (prepareResult.kind !== 'ready') return false;
+    const { prepared } = prepareResult;
 
     // Outbound provider HTTP call happens outside any DB transaction.
     const provider = this.providers.get(prepared.subscription.platform);
@@ -707,6 +749,24 @@ export class ReminderScheduler {
     );
 
     const applied = await this.db.transaction(async (tx): Promise<boolean> => {
+      // Lock the job FIRST (`FOR UPDATE`) to follow global lock order (task -> reminder_jobs ->
+      // tokens -> notification_deliveries) and avoid lock-upgrade deadlocks before the fenced
+      // delivery update, retryable job-lease extension, and job finalization.
+      const [lockedJob] = await tx
+        .select({ id: reminderJobs.id })
+        .from(reminderJobs)
+        .where(eq(reminderJobs.id, prepared.jobId))
+        .for('update')
+        .limit(1);
+      if (!lockedJob) {
+        return false;
+      }
+
+      await this.testHooks?.beforeOutcomeSecondLock?.({
+        deliveryId: prepared.deliveryId,
+        jobId: prepared.jobId,
+      });
+
       let updated: { id: string }[];
       if (result.outcome === 'accepted') {
         updated = await tx
@@ -813,6 +873,19 @@ export class ReminderScheduler {
     );
 
     return true;
+  }
+
+  private async finalizeJobInTx(jobId: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [lockedJob] = await tx
+        .select({ id: reminderJobs.id })
+        .from(reminderJobs)
+        .where(and(eq(reminderJobs.id, jobId), eq(reminderJobs.status, 'dispatching')))
+        .for('update', { skipLocked: true })
+        .limit(1);
+      if (!lockedJob) return;
+      await finalizeJobIfAllDeliveriesTerminal(tx, jobId);
+    });
   }
 
   private async finalizeCompletedJobs(): Promise<void> {

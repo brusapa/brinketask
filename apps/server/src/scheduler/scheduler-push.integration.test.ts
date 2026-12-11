@@ -2037,4 +2037,306 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     const recoveredHealth = await hbApp.request('/healthz');
     expect(recoveredHealth.status).toBe(200);
   });
+
+  it('scheduler prepare and outcome follow global job->delivery lock order with no deadlock under concurrent cancel and snooze', async () => {
+    const devA = await subscribeDevice(alice, 'lock-order-dev');
+
+    async function waitForBlockedConnection(): Promise<void> {
+      for (let i = 0; i < 5000; i += 1) {
+        const [row] = await sql<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting
+          FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND state = 'active'
+            AND wait_event_type = 'Lock'
+            AND pid <> pg_backend_pid()
+        `;
+        if ((row?.waiting ?? 0) >= 1) return;
+      }
+      throw new Error('Concurrent transaction never blocked on row lock');
+    }
+
+    async function seedDispatchingDelivery(title: string, deliveryUuid: string) {
+      const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title,
+        dateKind: 'datetime',
+        dueDate: '2026-06-01',
+        dueTime: '09:00', // 07:00Z
+        reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+      });
+      const task = (await taskRes.json()) as TaskDto;
+      const [job] = await sql<{ id: string }[]>`
+        SELECT id FROM reminder_jobs WHERE task_id = ${task.id}
+      `;
+      await sql`
+        UPDATE reminder_jobs
+        SET status = 'dispatching', claimed_at = '2026-06-01T07:00:00Z', claim_expires_at = '2026-06-01T07:02:00Z'
+        WHERE id = ${job!.id}
+      `;
+      await sql`
+        INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, next_retry_at, tag)
+        VALUES (${deliveryUuid}, ${job!.id}, ${devA.id}, 'pending', 0, '2026-06-01T07:00:00Z', ${`reminder:${job!.id}`})
+      `;
+      return { task, jobId: job!.id, reminderId: task.reminders[0]!.id, deliveryId: deliveryUuid };
+    }
+
+    // --- Case 1a: Prepare paused before 2nd lock vs concurrent complete (cancel) ---
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:05Z');
+    const c1a = await seedDispatchingDelivery(
+      'Lock order prepare + complete',
+      '01950000-0000-7000-8000-000000000601',
+    );
+    let enteredPrepareCancel!: () => void;
+    const prepareCancelEntered = new Promise<void>((r) => {
+      enteredPrepareCancel = r;
+    });
+    let releasePrepareCancel!: () => void;
+    const prepareCancelGate = new Promise<void>((r) => {
+      releasePrepareCancel = r;
+    });
+    const sched1a = new ReminderScheduler({
+      db,
+      logger: silentLogger,
+      providers,
+      enabled: true,
+      now: nowInstant,
+      testHooks: {
+        beforePrepareSecondLock: async () => {
+          enteredPrepareCancel();
+          await prepareCancelGate;
+        },
+      },
+    });
+    const tick1aPromise = sched1a.tick();
+    await prepareCancelEntered;
+    const complete1aPromise = apiRequest(alice, 'POST', `/tasks/${c1a.task.id}/complete`, {
+      version: c1a.task.version,
+    });
+    try {
+      await waitForBlockedConnection();
+    } finally {
+      releasePrepareCancel();
+    }
+    const [tick1a, complete1aRes] = await Promise.all([tick1aPromise, complete1aPromise]);
+    expect(complete1aRes.status).toBe(200);
+    expect(tick1a.sentDeliveries).toBe(1);
+    const [task1a] = await sql<{ status: string }[]>`
+      SELECT status FROM tasks WHERE id = ${c1a.task.id}
+    `;
+    expect(task1a).toEqual({ status: 'completed' });
+    const [job1a] = await sql<{ status: string; claim_expires_at: Date | null }[]>`
+      SELECT status, claim_expires_at FROM reminder_jobs WHERE id = ${c1a.jobId}
+    `;
+    expect(job1a).toEqual({ status: 'cancelled', claim_expires_at: null });
+    const [del1a] = await sql<{ status: string; error: string | null }[]>`
+      SELECT status, error FROM notification_deliveries WHERE id = ${c1a.deliveryId}
+    `;
+    expect(del1a).toEqual({ status: 'failed', error: 'job_cancelled' });
+
+    // --- Case 1b: Prepare paused before 2nd lock vs concurrent snooze ---
+    const c1b = await seedDispatchingDelivery(
+      'Lock order prepare + snooze',
+      '01950000-0000-7000-8000-000000000602',
+    );
+    let enteredPrepareSnooze!: () => void;
+    const prepareSnoozeEntered = new Promise<void>((r) => {
+      enteredPrepareSnooze = r;
+    });
+    let releasePrepareSnooze!: () => void;
+    const prepareSnoozeGate = new Promise<void>((r) => {
+      releasePrepareSnooze = r;
+    });
+    const sched1b = new ReminderScheduler({
+      db,
+      logger: silentLogger,
+      providers,
+      enabled: true,
+      now: nowInstant,
+      testHooks: {
+        beforePrepareSecondLock: async () => {
+          enteredPrepareSnooze();
+          await prepareSnoozeGate;
+        },
+      },
+    });
+    const tick1bPromise = sched1b.tick();
+    await prepareSnoozeEntered;
+    const snooze1bPromise = apiRequest(
+      alice,
+      'POST',
+      `/tasks/${c1b.task.id}/reminders/${c1b.reminderId}/snooze`,
+      { preset: '10m' },
+    );
+    try {
+      await waitForBlockedConnection();
+    } finally {
+      releasePrepareSnooze();
+    }
+    const [tick1b, snooze1bRes] = await Promise.all([tick1bPromise, snooze1bPromise]);
+    expect(snooze1bRes.status).toBe(200);
+    const snooze1bBody = (await snooze1bRes.json()) as SnoozeReminderResponse;
+    expect(snooze1bBody.status).toBe('snoozed');
+    expect(snooze1bBody.fireAt).toBe('2026-06-01T07:10:05Z');
+    expect(tick1b.sentDeliveries).toBe(1);
+    const [job1b] = await sql<{ status: string; handled_at: Date | null }[]>`
+      SELECT status, handled_at FROM reminder_jobs WHERE id = ${c1b.jobId}
+    `;
+    expect(job1b?.status).toBe('done');
+    expect(job1b?.handled_at?.toISOString()).toBe('2026-06-01T07:00:05.000Z');
+    const [del1b] = await sql<{ status: string; error: string | null }[]>`
+      SELECT status, error FROM notification_deliveries WHERE id = ${c1b.deliveryId}
+    `;
+    expect(del1b).toEqual({ status: 'failed', error: 'job_handled' });
+    const children1b = await sql<{ id: string; status: string }[]>`
+      SELECT id, status FROM reminder_jobs WHERE snoozed_from_job_id = ${c1b.jobId}
+    `;
+    expect(children1b).toEqual([{ id: snooze1bBody.jobId, status: 'pending' }]);
+    const tokens1b = await sql<{ used_at: Date | null }[]>`
+      SELECT used_at FROM notification_action_tokens WHERE job_id = ${c1b.jobId}
+    `;
+    expect(tokens1b.every((t) => t.used_at !== null)).toBe(true);
+
+    // --- Case 2a: Outcome paused before 2nd lock vs concurrent complete (cancel) ---
+    const c2a = await seedDispatchingDelivery(
+      'Lock order outcome + complete',
+      '01950000-0000-7000-8000-000000000603',
+    );
+    let enteredOutcomeCancel!: () => void;
+    const outcomeCancelEntered = new Promise<void>((r) => {
+      enteredOutcomeCancel = r;
+    });
+    let releaseOutcomeCancel!: () => void;
+    const outcomeCancelGate = new Promise<void>((r) => {
+      releaseOutcomeCancel = r;
+    });
+    const sched2a = new ReminderScheduler({
+      db,
+      logger: silentLogger,
+      providers,
+      enabled: true,
+      now: nowInstant,
+      testHooks: {
+        beforeOutcomeSecondLock: async () => {
+          enteredOutcomeCancel();
+          await outcomeCancelGate;
+        },
+      },
+    });
+    const tick2aPromise = sched2a.tick();
+    await outcomeCancelEntered;
+    const complete2aPromise = apiRequest(alice, 'POST', `/tasks/${c2a.task.id}/complete`, {
+      version: c2a.task.version,
+    });
+    try {
+      await waitForBlockedConnection();
+    } finally {
+      releaseOutcomeCancel();
+    }
+    const [tick2a, complete2aRes] = await Promise.all([tick2aPromise, complete2aPromise]);
+    expect(complete2aRes.status).toBe(200);
+    expect(tick2a.sentDeliveries).toBe(1);
+    const [task2a] = await sql<{ status: string }[]>`
+      SELECT status FROM tasks WHERE id = ${c2a.task.id}
+    `;
+    expect(task2a).toEqual({ status: 'completed' });
+    const [job2a] = await sql<{ status: string; claim_expires_at: Date | null }[]>`
+      SELECT status, claim_expires_at FROM reminder_jobs WHERE id = ${c2a.jobId}
+    `;
+    expect(job2a).toEqual({ status: 'done', claim_expires_at: null });
+    const [del2a] = await sql<{ status: string; attempts: number }[]>`
+      SELECT status, attempts FROM notification_deliveries WHERE id = ${c2a.deliveryId}
+    `;
+    expect(del2a).toEqual({ status: 'accepted', attempts: 1 });
+
+    // --- Case 2b: Outcome paused before 2nd lock vs concurrent snooze ---
+    const c2b = await seedDispatchingDelivery(
+      'Lock order outcome + snooze',
+      '01950000-0000-7000-8000-000000000604',
+    );
+    let enteredOutcomeSnooze!: () => void;
+    const outcomeSnoozeEntered = new Promise<void>((r) => {
+      enteredOutcomeSnooze = r;
+    });
+    let releaseOutcomeSnooze!: () => void;
+    const outcomeSnoozeGate = new Promise<void>((r) => {
+      releaseOutcomeSnooze = r;
+    });
+    const sched2b = new ReminderScheduler({
+      db,
+      logger: silentLogger,
+      providers,
+      enabled: true,
+      now: nowInstant,
+      testHooks: {
+        beforeOutcomeSecondLock: async () => {
+          enteredOutcomeSnooze();
+          await outcomeSnoozeGate;
+        },
+      },
+    });
+    const tick2bPromise = sched2b.tick();
+    await outcomeSnoozeEntered;
+    const snooze2bPromise = apiRequest(
+      alice,
+      'POST',
+      `/tasks/${c2b.task.id}/reminders/${c2b.reminderId}/snooze`,
+      { preset: '10m' },
+    );
+    try {
+      await waitForBlockedConnection();
+    } finally {
+      releaseOutcomeSnooze();
+    }
+    const [tick2b, snooze2bRes] = await Promise.all([tick2bPromise, snooze2bPromise]);
+    expect(snooze2bRes.status).toBe(200);
+    const snooze2bBody = (await snooze2bRes.json()) as SnoozeReminderResponse;
+    expect(snooze2bBody.status).toBe('snoozed');
+    expect(snooze2bBody.fireAt).toBe('2026-06-01T07:10:05Z');
+    expect(tick2b.sentDeliveries).toBe(1);
+    const [job2b] = await sql<{ status: string; handled_at: Date | null }[]>`
+      SELECT status, handled_at FROM reminder_jobs WHERE id = ${c2b.jobId}
+    `;
+    expect(job2b?.status).toBe('done');
+    expect(job2b?.handled_at?.toISOString()).toBe('2026-06-01T07:00:05.000Z');
+    const [del2b] = await sql<{ status: string; attempts: number }[]>`
+      SELECT status, attempts FROM notification_deliveries WHERE id = ${c2b.deliveryId}
+    `;
+    expect(del2b).toEqual({ status: 'accepted', attempts: 1 });
+    const children2b = await sql<{ id: string; status: string }[]>`
+      SELECT id, status FROM reminder_jobs WHERE snoozed_from_job_id = ${c2b.jobId}
+    `;
+    expect(children2b).toEqual([{ id: snooze2bBody.jobId, status: 'pending' }]);
+
+    // --- Case 3: Prepare skips immediately (FOR SHARE SKIP LOCKED) when job is already locked ---
+    const c3 = await seedDispatchingDelivery(
+      'Lock order prepare skip locked job',
+      '01950000-0000-7000-8000-000000000605',
+    );
+    let jobLocked!: () => void;
+    const jobLockedPromise = new Promise<void>((r) => {
+      jobLocked = r;
+    });
+    let releaseJobLock!: () => void;
+    const jobLockGate = new Promise<void>((r) => {
+      releaseJobLock = r;
+    });
+    const holderTx = sql.begin(async (tx) => {
+      await tx`SELECT id FROM reminder_jobs WHERE id = ${c3.jobId} FOR UPDATE`;
+      jobLocked();
+      await jobLockGate;
+    });
+    await jobLockedPromise;
+    try {
+      const skipTick = await scheduler.tick();
+      expect(skipTick.sentDeliveries).toBe(0);
+      const [del3] = await sql<{ status: string; attempts: number }[]>`
+        SELECT status, attempts FROM notification_deliveries WHERE id = ${c3.deliveryId}
+      `;
+      expect(del3).toEqual({ status: 'pending', attempts: 0 });
+    } finally {
+      releaseJobLock();
+    }
+    await holderTx;
+  });
 });
