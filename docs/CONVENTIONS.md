@@ -35,7 +35,7 @@ Imperative rules distilled from recurring findings and every `BLOCKING`/`IMPORTA
 - **Validate OIDC `state` before side effects:** consume the browser-bound `state` first; never clear the transient `__Host-` login cookie or trust an IdP `error=` query param before state validation succeeds (`apps/server/src/auth/routes.ts`).
 - **Mount session resolution on `/api/*` only:** `/auth/*` routes read cookies directly so a denied callback cannot bump timestamps on an existing session (`apps/server/src/app.ts`).
 - **Re-validate `redirect_to` after URL normalization:** check `!url.pathname.startsWith('//')`, reject `\` and `/auth/*`, and verify `new URL(normalized, BASE)` is idempotent so dot segments (`/.//evil.example`, `/%2e%2e//evil.example`) cannot open-redirect (`apps/server/src/auth/redirect.ts`).
-- **Fail closed on `groups` claims and CSRF:** query userinfo only when `groups` is absent (deny malformed `null`/object/mixed claims with `403` and zero DB writes), and enforce `Origin === BRINKETASK_PUBLIC_URL` on all mutating routes (only `/api/v1/notification-actions` allows an absent `Origin`, still rejecting foreign origins) (`apps/server/src/auth/routes.ts`, `apps/server/src/http/origin.ts`).
+- **Fail closed on `groups` claims and CSRF:** query userinfo only when `groups` is absent (denying unauthorized or malformed `null`/object/mixed claims with `403` consumes the login state and creates no user, Inbox, membership, or session), and enforce `Origin === BRINKETASK_PUBLIC_URL` on all mutating routes (only `/api/v1/notification-actions` allows an absent `Origin`, still rejecting foreign origins) (`apps/server/src/auth/routes.ts`, `apps/server/src/http/origin.ts`).
 
 ## 5. Input validation and API contracts
 
