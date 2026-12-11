@@ -26,3 +26,8 @@ because the sources used did not cover it. Opus 5.5 is still rated better on amb
 - Trivial tasks/lookups: Haiku 5.5
 
 Pending: validate with a real test (same screen with 2-3 models) before fixing the allocation.
+
+## Allocation rule (2026-12-11)
+- Default implementer: Gemini 4 Neon (backend, domain, infra, Nix) and GPT-6.2 Astra (web UI).
+- Claude Opus: reviewer and design-heavy tasks only. Reason: Claude's quota is shared with Hermes (the orchestrator);
+  using it as the main implementer stalled all work when the 5-hour limit was hit.
