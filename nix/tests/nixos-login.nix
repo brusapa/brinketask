@@ -301,37 +301,37 @@ let
         status, headers, _, body = browser.request("GET", authorize_url)
         assert status in (302, 303), (status, body)
         next_location = headers["location"]
-        if next_location.startswith("/interaction?"):
-            interaction_id = urllib.parse.parse_qs(urllib.parse.urlsplit(next_location).query)[
-                "interaction"
-            ][0]
-            status, _, _, body = browser.request(
-                "GET",
-                f"{ISSUER}/api/oidc/interactions/{interaction_id}",
-                headers={"Accept": "application/json"},
-            )
-            assert status == 200, (status, body)
-            interaction = json.loads(body.decode("utf-8"))
-            assert interaction["currentStep"] == "consent", interaction
+        assert next_location.startswith("/interaction?"), next_location
+        interaction_id = urllib.parse.parse_qs(urllib.parse.urlsplit(next_location).query)[
+            "interaction"
+        ][0]
+        status, _, _, body = browser.request(
+            "GET",
+            f"{ISSUER}/api/oidc/interactions/{interaction_id}",
+            headers={"Accept": "application/json"},
+        )
+        assert status == 200, (status, body)
+        interaction = json.loads(body.decode("utf-8"))
+        assert interaction["currentStep"] == "consent", interaction
 
-            status, _, _, body = browser.request(
-                "POST",
-                f"{ISSUER}/api/oidc/interactions/{interaction_id}/complete",
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "Origin": ISSUER,
-                },
-                body=json.dumps({"step": "consent"}).encode("utf-8"),
-            )
-            assert status == 200, (status, body)
-            completed = json.loads(body.decode("utf-8"))
-            resume_path = completed["redirectUrl"]
-            assert resume_path.startswith("/authorize?interaction="), completed
+        status, _, _, body = browser.request(
+            "POST",
+            f"{ISSUER}/api/oidc/interactions/{interaction_id}/complete",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Origin": ISSUER,
+            },
+            body=json.dumps({"step": "consent"}).encode("utf-8"),
+        )
+        assert status == 200, (status, body)
+        completed = json.loads(body.decode("utf-8"))
+        resume_path = completed["redirectUrl"]
+        assert resume_path.startswith("/authorize?interaction="), completed
 
-            status, headers, _, body = browser.request("GET", f"{ISSUER}{resume_path}")
-            assert status in (302, 303), (status, body)
-            next_location = headers["location"]
+        status, headers, _, body = browser.request("GET", f"{ISSUER}{resume_path}")
+        assert status in (302, 303), (status, body)
+        next_location = headers["location"]
 
         assert next_location.startswith(f"{CALLBACK_URL}?"), next_location
         cb_query = urllib.parse.parse_qs(urllib.parse.urlsplit(next_location).query)
