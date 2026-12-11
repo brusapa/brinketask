@@ -757,7 +757,9 @@ export class ReminderScheduler {
             .set({
               claimExpiresAt: sql`GREATEST(COALESCE(${reminderJobs.claimExpiresAt}, ${extendedJobLeaseIso}::timestamptz), ${extendedJobLeaseIso}::timestamptz)`,
             })
-            .where(and(eq(reminderJobs.id, prepared.jobId), eq(reminderJobs.status, 'dispatching')));
+            .where(
+              and(eq(reminderJobs.id, prepared.jobId), eq(reminderJobs.status, 'dispatching')),
+            );
         }
       } else {
         updated = await tx
