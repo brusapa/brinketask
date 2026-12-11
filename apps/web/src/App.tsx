@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Me } from '@brinketask/core';
+import { Workspace } from './Workspace';
 import { fetchMe, loginUrl, logout } from '@/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -38,8 +39,38 @@ export function App() {
       .finally(() => setSigningOut(false));
   };
 
+  const expire = useCallback(() => setState({ status: 'signedOut' }), []);
+
   const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
+  if (state.status === 'signedIn')
+    return (
+      <Workspace
+        onExpired={expire}
+        account={
+          <>
+            <p className="text-sm" data-testid="signed-in-as">
+              {t('session.signedInAs', {
+                name: state.me.displayName ?? state.me.email ?? t('session.unnamed'),
+              })}
+            </p>
+            <button
+              type="button"
+              className={`${buttonClass} border bg-secondary text-secondary-foreground`}
+              onClick={signOut}
+              disabled={signingOut}
+            >
+              {t('session.signOut')}
+            </button>
+            {signOutFailed && (
+              <p className="text-destructive text-sm" role="alert">
+                {t('session.signOutError')}
+              </p>
+            )}
+          </>
+        }
+      />
+    );
   return (
     <main className="flex min-h-svh items-center justify-center p-6">
       <Card className="w-full max-w-sm">
@@ -69,28 +100,6 @@ export function App() {
               >
                 {t('session.signIn')}
               </a>
-            </>
-          )}
-          {state.status === 'signedIn' && (
-            <>
-              <p className="text-sm" data-testid="signed-in-as">
-                {t('session.signedInAs', {
-                  name: state.me.displayName ?? state.me.email ?? t('session.unnamed'),
-                })}
-              </p>
-              <button
-                type="button"
-                className={`${buttonClass} border bg-secondary text-secondary-foreground`}
-                onClick={signOut}
-                disabled={signingOut}
-              >
-                {t('session.signOut')}
-              </button>
-              {signOutFailed && (
-                <p className="text-destructive text-sm" role="alert">
-                  {t('session.signOutError')}
-                </p>
-              )}
             </>
           )}
         </CardContent>

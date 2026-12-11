@@ -1,0 +1,136 @@
+import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { X } from 'lucide-react';
+import type { TaskDto, TaskPriority, UpdateTaskInput } from '@brinketask/core';
+
+export function Detail({
+  task,
+  busy,
+  close,
+  save,
+  remove,
+}: {
+  task: TaskDto;
+  busy: boolean;
+  close: () => void;
+  save: (patch: UpdateTaskInput) => void;
+  remove: () => void;
+}) {
+  const { t } = useTranslation();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const trigger = document.activeElement;
+    heading.current?.focus();
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+    };
+  }, []);
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [close]);
+  return (
+    <aside className="detail" aria-label={t('detail.heading')}>
+      <header>
+        <h2 ref={heading} tabIndex={-1}>
+          {t('detail.heading')}
+        </h2>
+        <button aria-label={t('detail.close')} onClick={close}>
+          <X />
+        </button>
+      </header>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          const title = String(data.get('title')).trim();
+          if (!title) return;
+          const dueDate = String(data.get('dueDate')) || null;
+          const patch: UpdateTaskInput = {
+            version: task.version,
+            title,
+            description: String(data.get('description')),
+            priority: Number(data.get('priority')) as TaskPriority,
+          };
+          if (dueDate !== task.dueDate) {
+            patch.dueDate = dueDate;
+            if (!dueDate) Object.assign(patch, { dateKind: 'none', dueTime: null, timeZone: null });
+            else if (task.dateKind === 'none') patch.dateKind = 'allday';
+          }
+          save(patch);
+        }}
+      >
+        <label>
+          {t('detail.title')}
+          <input name="title" required maxLength={500} defaultValue={task.title} />
+        </label>
+        <label>
+          {t('detail.description')}
+          <textarea name="description" rows={3} maxLength={50000} defaultValue={task.description} />
+        </label>
+        <label>
+          {t('detail.priority')}
+          <select name="priority" defaultValue={task.priority}>
+            {([0, 1, 3, 5] as const).map((p) => (
+              <option key={p} value={p}>
+                {t(`priority.p${p}`)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {t('detail.date')}
+          <input type="date" name="dueDate" defaultValue={task.dueDate ?? ''} />
+        </label>
+        <button className="primary" disabled={busy}>
+          {t('detail.save')}
+        </button>
+      </form>
+      {task.subtasks.length > 0 && (
+        <section>
+          <h2>{t('detail.subtasks')}</h2>
+          {task.subtasks.map((r) => (
+            <p key={r.id}>
+              <input type="checkbox" disabled checked={r.status === 'completed'} /> {r.title}
+            </p>
+          ))}
+        </section>
+      )}
+      {task.checklist.length > 0 && (
+        <section>
+          <h2>{t('detail.checklist')}</h2>
+          {task.checklist.map((r) => (
+            <p key={r.id}>
+              <input type="checkbox" disabled checked={r.checked} /> {r.text}
+            </p>
+          ))}
+        </section>
+      )}
+      {task.rrule && (
+        <section>
+          <h2>{t('detail.recurrence')}</h2>
+          <p>{task.rrule}</p>
+        </section>
+      )}
+      {task.reminders.length > 0 && (
+        <section>
+          <h2>{t('detail.reminders')}</h2>
+          {task.reminders.map((r) => (
+            <p key={r.id}>
+              {r.kind === 'offset'
+                ? t('detail.minutes', { count: r.offsetMinutes ?? 0 })
+                : t('detail.days', { count: r.daysBefore ?? 0 })}{' '}
+              {r.atTime}
+            </p>
+          ))}
+        </section>
+      )}
+      <button className="delete" disabled={busy} onClick={remove}>
+        {t('detail.delete')}
+      </button>
+    </aside>
+  );
+}
