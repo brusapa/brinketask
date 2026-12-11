@@ -277,7 +277,7 @@ it('refreshes a conflicted edit and displays the authoritative version', async (
   fireEvent.click(screen.getByText('Save changes'));
   expect(await screen.findByDisplayValue('Updated draft')).toHaveFocus();
   expect(screen.getByLabelText('Task details')).toBe(panel);
-  expect(screen.getByRole('status')).toHaveTextContent('This task changed');
+  expect(screen.getByRole('alert')).toHaveTextContent('This task changed');
   expect(reads.slice(3)).toEqual([taskPath]);
   expect(mutations.mock.calls).toEqual([
     [taskPath, 'PATCH', { version: 1, title: 'My draft', description: '', priority: 0 }],
@@ -308,6 +308,23 @@ it('uses the deletion version for restore and reports expiry', async () => {
     [taskPath + '/restore', 'POST', { version: 2 }],
   ]);
 });
+it('announces errors in a persistent alert and supports dismissal or timeout', async () => {
+  await workspace();
+  const alert = screen.getByRole('alert');
+  vi.useFakeTimers();
+  try {
+    mutations.mockRejectedValue(new Error('offline'));
+    const fail = async () => act(async () => { fireEvent.click(screen.getByRole('checkbox')); });
+    await fail();
+    expect(alert).toHaveTextContent('The request failed.');
+    fireEvent.click(screen.getByText('Dismiss'));
+    expect(alert).toBeEmptyDOMElement();
+    await fail();
+    act(() => vi.advanceTimersByTime(10000));
+    expect(alert).toBeEmptyDOMElement();
+  } finally { vi.useRealTimers(); }
+});
+
 it('returns to sign-in after session expiry', async () => {
   await workspace();
   mutations.mockReturnValueOnce(new Response(null, { status: 401 }));
@@ -329,7 +346,7 @@ it('persists a manual theme across initialization', async () => {
   document.documentElement.classList.remove('dark');
 });
 it('resolves all static and parameterized translation keys used by the shell', async () => {
-  const sources = import.meta.glob('./{App,Workspace,TaskList,Detail}.tsx', {
+  const sources = import.meta.glob('./{App,Workspace,TaskList,Detail,Notices}.tsx', {
     query: '?raw',
     import: 'default',
     eager: true,
@@ -350,7 +367,7 @@ it('resolves all static and parameterized translation keys used by the shell', a
       'cannot_undo',
     ].map((k) => 'errors.' + k),
   );
-  expect(Object.keys(sources)).toHaveLength(4);
+  expect(Object.keys(sources)).toHaveLength(5);
   const i18n = await initI18n();
   expect(keys.filter((key) => !i18n.exists(key))).toEqual([]);
 });

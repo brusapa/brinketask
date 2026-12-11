@@ -25,6 +25,7 @@
     "completed": "Task completed",
     "deleted": "Task deleted",
     "saved": "Changes saved",
+    "dismiss": "Dismiss",
     "undo": "Undo",
     "count": "{count, plural, one {# open task} other {# open tasks}}",
     "empty": "No open tasks in this list.",

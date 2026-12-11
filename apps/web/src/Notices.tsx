@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
-export type Notice = { text: string; undo?: () => void; duration?: number };
+export type Notice = { text: string; undo?: () => void; duration: number; error?: boolean };
 
 export function Notices({ notice, dismiss, busy }: {
-  notice?: Notice;
+  notice: Notice | undefined;
   dismiss: (notice: undefined) => void;
   busy: boolean;
 }) {
@@ -52,10 +52,17 @@ export function Notices({ notice, dismiss, busy }: {
     };
   }, [notice, dismiss]);
 
-  return notice && (
-    <div ref={toast} className="notice" role="status">
+  const message = notice && (
+    <div ref={toast} className="notice">
       {notice.text}
       {notice.undo && <button className="focus-visible:outline-2" disabled={busy} onClick={notice.undo}>{t('shell.undo')}</button>}
+      {notice.error && <button onClick={() => dismiss(undefined)}>{t('shell.dismiss')}</button>}
+    </div>
+  );
+  return (
+    <div>
+      <div role="status">{!notice?.error && message}</div>
+      <div role="alert">{notice?.error && message}</div>
     </div>
   );
 }

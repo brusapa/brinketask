@@ -10,6 +10,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
   const { t } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, retry] = useState(0);
   const [selected, select] = useState<string>();
   const [completing, setCompleting] = useState<string>();
@@ -23,7 +24,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
   function report(e: unknown) {
     const kind = e instanceof api.ApiError ? e.kind : 'failed';
     if (kind === 'unauthenticated') onExpired();
-    else notify({ text: t(`errors.${kind}`) });
+    else notify({ text: t(`errors.${kind}`), error: true, duration: 10000 });
   }
   useEffect(() => {
     let live = true;
@@ -39,7 +40,10 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
       .catch((e) => {
         if (!live) return;
         if (e instanceof api.ApiError && e.kind === 'unauthenticated') onExpired();
-        else notify({ text: t('errors.failed') });
+        else {
+          setLoadFailed(true);
+          notify({ text: t('errors.failed'), error: true, duration: 10000 });
+        }
       });
     return () => {
       live = false;
@@ -181,8 +185,8 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
             </ul>
             {!visibleRows.length && <p>{t('shell.empty')}</p>}
           </>
-        ) : notice ? (
-          <button onClick={() => retry(attempt + 1)}>{t('shell.retry')}</button>
+        ) : loadFailed ? (
+          <button onClick={() => { setLoadFailed(false); notify(undefined); retry(attempt + 1); }}>{t('shell.retry')}</button>
         ) : (
           <p>{t('session.loading')}</p>
         )}
