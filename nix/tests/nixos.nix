@@ -15,6 +15,8 @@ let
   issuer = "https://${idpDomain}";
   # Not a secret: only proves that variables from environmentFile reach the service.
   envMarker = "BRINKETASK_TEST_MARKER=from-environment-file";
+  # Throwaway client secret, only used inside the test VM; must never reach the journal.
+  clientSecret = "nixos-test-client-secret";
 
   discovery = builtins.toJSON {
     inherit issuer;
@@ -92,7 +94,7 @@ testers.runNixOSTest {
         };
       };
 
-      environment.etc."brinketask-test/oidc-client-secret".text = "nixos-test-client-secret";
+      environment.etc."brinketask-test/oidc-client-secret".text = clientSecret;
 
       networking.hosts."127.0.0.1" = [
         domain
@@ -201,5 +203,9 @@ testers.runNixOSTest {
         machine.wait_for_unit("brinketask.service")
         machine.wait_until_succeeds(f"curl --fail --silent {base}/healthz", timeout=60)
         machine.succeed("journalctl -u brinketask.service | grep -q 'shutdown complete'")
+
+    with subtest("the OIDC client secret never reaches the journal"):
+        # Debug logging, two starts, a login redirect and a database outage are in the journal now.
+        machine.fail("journalctl -u brinketask.service --output=cat | grep -qF '${clientSecret}'")
   '';
 }
