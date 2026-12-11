@@ -140,3 +140,28 @@ Addressed all 12 items from the PR #11 round-1 review (`reviews/PR11-r1-gpt.md` 
 | `apps/server` (with real Postgres) | 17 passed (17) | **231 passed (231)** |
 | `apps/web` | 2 passed (2) | **6 passed (6)** |
 | **Total** | **28 passed (28)** | **655 passed (655)** |
+
+## Fix round 2
+
+Addressed all 4 arbitrated items from the PR #11 round-2 review (`reviews/PR11-r2-gpt.md` and `reviews/PR11-r2-claude.md`). Migration `0002_tasks_and_reminders` required no further changes (`drizzle-kit check` clean, `0001 -> 0002` upgrade test passing). Deferred per review arbitration: extracting `visibleTaskCondition` / `resolveExistingCreate` helpers (Claude MINOR 1, tracked in issue #12).
+
+| # | Item | Commit | Regression Test(s) |
+| ---: | --- | --- | --- |
+| 1 | Date-only `PATCH /tasks/:id` moving `dueDate` before `seriesStart` without a canonical `rrule`/`repeatFrom` change re-anchors `seriesStart` while preserving `occurrenceCount` (both when omitting and when re-sending unchanged recurrence fields); rule documented in `docs/api.md` | `ea90bc8` | `apps/server/src/tasks/tasks.integration.test.ts` — `PATCH moving due date before seriesStart without recurrence change re-anchors seriesStart while preserving occurrenceCount` |
+| 2 | Normalize validated UUIDs (`uuidSchema` and `uuidv7Schema`) to lowercase in `packages/core/src/task-schemas.ts` before duplicate detection, fingerprinting, and DB access so mixed-case duplicate inline IDs return `400` and case-only create retries return idempotent `200` | `aee3965` | `packages/core/src/task-schemas.test.ts` — `normalizes validated UUIDs to lowercase and rejects mixed-case duplicates`; `apps/server/src/tasks/tasks.integration.test.ts` — `handles client-ID retries, visible conflicts, cross-user collisions, and duplicate inline IDs on nested resources` |
+| 3 | Scope the initial `parentId` metadata lookup in `advanceOrCompleteTask` by active list membership (`list_members` + non-deleted `lists` and task) while preserving parent-before-child lock order (`FOR SHARE` parent then `FOR UPDATE` child) | `84c1691` | `apps/server/src/tasks/tasks.integration.test.ts` — `completion scopes the initial parentId metadata lookup by active list membership while keeping parent-before-child lock order` |
+| 4 | Document `POST /tasks` create-retry semantics after edits (`200` returning current task) and deletion (`409 id_conflict`) in `docs/api.md` | `e731cd6` | `apps/server/src/tasks/tasks.integration.test.ts` — `POST /tasks is idempotent on retry with the same client UUIDv7 id + payload and returns 409 on payload mismatch` |
+| — | Prettier formatting pass on `packages/core/src/task-schemas.test.ts` | `59fb899` | `pnpm lint` (`eslint . && prettier --check .`) |
+
+### Fix round 2 Verification & Test Counts
+
+- `pnpm -r typecheck`, `pnpm lint`, `pnpm -r build`, `pnpm -r test` (throwaway Postgres via `BRINKETASK_TEST_DATABASE_URL`), and `drizzle-kit check`: all passed (`Everything's fine`).
+- `nix build --no-link .#checks.x86_64-linux.quality -L`: exit 0 (`core` 419/419, `server` 233/233 incl. 29 task integration + 4 DB migration tests, `web` 6/6).
+- `git diff --check origin/main...HEAD` and diff hygiene scan (no absolute paths, hostnames, private IPs, secrets, or file URLs): clean.
+
+| Package | Test Files | Tests |
+| --- | ---: | ---: |
+| `packages/core` | 9 passed (9) | **419 passed (419)** |
+| `apps/server` (with real Postgres) | 17 passed (17) | **233 passed (233)** |
+| `apps/web` | 2 passed (2) | **6 passed (6)** |
+| **Total** | **28 passed (28)** | **658 passed (658)** |
