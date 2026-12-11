@@ -154,3 +154,63 @@ Branch: `p0/scaffold` (not pushed, not merged). Implementer: Claude Opus 5.5 (Cl
 9. The `aarch64-linux` system is not enabled or tested. The structure only needs it added to
    `systems` in `flake.nix` (the pnpm deps hash may differ per platform because of optional
    native packages).
+
+## Fix round 1
+
+Addresses the round-1 cross-reviews (`reviews/PR1-r1-*.md`), as arbitrated by Hermes. All items
+are implemented; every command below was run on this host on the final tree.
+
+### Item → change → evidence
+
+| # | Item | Change (commit) | Test / command |
+| --- | --- | --- | --- |
+| 1 | `environmentFile` must never land in the Nix store | `types.nullOr types.externalPath` (present in the pinned nixos-26.11 lib; rejects path literals, store paths and relative paths). New `checks.module-eval` evaluates the module (`fix(nix): keep environmentFile out of the Nix store …`) | `checks.module-eval` passes: runtime string `"/run/secrets/x.env"` accepted and passed to systemd unchanged; path literal, store-path string and relative string rejected. With `types.path` temporarily restored, the check fails on the path-literal and store-path cases. |
+| 2 | `/healthz` must not leak DB errors | Full error logged (`health check failed`); 503 body is `{"status":"error","checks":{"database":{"status":"error","error":"database_unreachable"\|"timeout"}}}` (`fix(server): return a stable error code …`) | Route test injects `password authentication failed for user "s3cret-role" at db.internal.test`: absent from the body, present in the log; timeout maps to `timeout`. VM test asserts the stable code and the journal entry. Docker run against an unreachable DB returns `database_unreachable` only. |
+| 3 | Bounded readiness work | `createProbe` shares one in-flight query until it settles; timeouts raise `DatabaseTimeoutError`; `main.ts` uses `createDatabasePing(sql)` (`fix(server): keep at most one readiness query outstanding`) | `client.test.ts`: 5 sequential + 3 concurrent probes against a stalled query all time out while the query runs once; after it settles the next probe sends a fresh query; concurrent callers share one query; errors propagate and the next call retries. |
+| 4 | No shell in the runtime closure | `makeBinaryWrapper` (`build(nix): use a compiled wrapper …`); `docs/deployment.md` lists the real image contents | `nix why-depends` and image layer listing below. |
+| 5 | README dev quick start | Private `PGHOST` dir (0700), `listen_addresses=''`, commands via `PGDATA`/`PGHOST`, `HOST=127.0.0.1 pnpm dev`; `.pgsocket/` ignored (`docs(readme): …`) | Ran the exact sequence in a scratch dir: socket dir mode `700`, `SHOW listen_addresses` empty, no TCP listener; `pnpm dev` → API bound to `127.0.0.1:8080`, `/healthz` 200, `/api/v1/meta` 200 through Vite on :5173. |
+| 6 | nixosTest `environmentFile`; doc wording | tmpfiles creates `/run/secrets/brinketask.env` (root:root 0400) with a marker variable; subtest checks owner/mode and that the variable is in `/proc/<MainPID>/environ`. Doc now says "when PostgreSQL refuses connections" (`test(nix): cover environmentFile …`, `docs(deployment): …`) | VM subtest "environmentFile is loaded into the service environment" passes. |
+| 7 | Module guards / `database.user` description | Assertion rejects `HOST`, `PORT`, `BRINKETASK_PUBLIC_URL` in `settings`; `database.user` described as always the service user and, with `createLocally`, also the role | `checks.module-eval`: each of the three settings triggers the assertion; `settings.DATABASE_URL` still does. |
+| 8 | `migrate.ts` unlock masking errors | Unlock in `finally` wrapped in try/catch, logs `failed to release the migration lock` (`fix(server): never let a failed migration unlock …`) | Integration tests (concurrent migrations) pass in the quality check. No dedicated test for a dropped connection during migration. |
+| 9 | CI / checks | Cache key includes `flake.nix`; `cancel-in-progress` only for non-main refs; actions pinned to SHAs (`actions/checkout` v5.1.0, `cachix/install-nix-action` v31.11.5, `nix-community/cache-nix-action` v6.1.3, resolved with `git ls-remote`); new `checks.format` (`nixfmt --check` over all `.nix` files); quality check source now includes `compose.yaml` and `.github` (`test(nix): …`, `ci: …`) | `checks.format` passes; with a deliberately misformatted `nix/image.nix` it fails (`./nix/image.nix: not formatted`). Quality check Prettier output lists `compose.yaml` and `.github/workflows/ci.yml`. CI itself not run (nothing pushed). |
+| 10 | `compose.yaml` hardening, URL-safe password | App: `read_only`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`; URL-safe (hex) password note in `compose.yaml` and `docs/deployment.md` (`feat(deploy): …`) | `podman compose up`: `/livez`, `/healthz`, `/` 200; `podman inspect` shows `ReadonlyRootfs=true`, all default caps dropped, `no-new-privileges`, tmpfs `/tmp`. |
+
+### Item 4: shell removed from the closure
+
+```
+$ nix why-depends <brinketask before (157aa3b)> <bash-5.3p20>
+/nix/store/…-brinketask-0.0.0
+└───/nix/store/…-bash-5.3p20
+
+$ nix why-depends <brinketask after> <bash-5.3p20>
+'/nix/store/…-brinketask-0.0.0' does not depend on '/nix/store/…-bash-5.3p20'
+
+$ nix path-info -r <brinketask after> | grep -- '-bash-'     # (no output)
+$ head -c 4 result/bin/brinketask | od -c                    # 177 E L F (native launcher)
+```
+
+Image (`nix build .#image`): the store paths in its layers are `brinketask`, `nodejs-slim-24.22.3`,
+its shared libraries (glibc, gcc-lib/libgcc, openssl, icu4c, zlib, zstd, brotli, libuv, c-ares,
+nghttp2, llhttp, ada, simdjson, simdutf, sqlite, uvwasi, libidn2, libunistring, nbytes, merve,
+hdrhistogram_c, gtest), `nss-cacert` and the fake NSS files (`passwd`, `group`,
+`nsswitch.conf`). No `bash`/`sh` entry in any layer, and `podman exec <app> sh` fails with
+"executable file `sh` not found". Package closure 201.8 MB → 199.9 MB.
+
+### Verification on the final tree
+
+| Command | Result |
+| --- | --- |
+| `nix flake check -L` | pass: `brinketask`, `format`, `module-eval`, `nixos` (all subtests incl. the new environmentFile one and the stable 503 code), `quality` (server 23/23 incl. 3 DB integration tests) |
+| `nix develop -c pnpm typecheck && pnpm lint && pnpm test && pnpm build` | pass (core 2, server 20 + 3 DB tests skipped without a DB, web 2) |
+| `nix build .#brinketask .#image` | pass |
+| `podman load` + `podman compose up -d` (hardened compose) | `/livez`, `/healthz`, `/` 200 on `127.0.0.1:8080` |
+| `sudo docker load` + `docker run -p 127.0.0.1:…:8080` | `/livez` 200 |
+| `sudo docker run --network host` (unreachable DB, migrations off) | `/livez` 200; `/healthz` 503 `{"…","error":"database_unreachable"}` |
+
+No Node/Nix segfaults occurred in this round. Docker Compose was not re-tested (host firewall,
+see the earlier limitations; Podman Compose covers the compose file).
+
+### Remaining notes
+- The `/healthz` limitation in "Known limitations" item 5 above is resolved by item 2.
+- `docker load` of the new image renamed a previously loaded `brinketask:dev` to an untagged
+  image in the local Docker store; it was left in place.
