@@ -26,11 +26,13 @@ export interface PushRoutesDeps {
   readonly now: InstantClock;
   readonly logger: Logger;
   /** Present when VAPID is configured; `undefined` disables push endpoints with 503 `push_not_configured`. */
-  readonly push?: {
-    readonly vapidPublicKey: string;
-    readonly provider: PushProvider;
-    readonly outboundPolicy: OutboundPolicy;
-  } | undefined;
+  readonly push?:
+    | {
+        readonly vapidPublicKey: string;
+        readonly provider: PushProvider;
+        readonly outboundPolicy: OutboundPolicy;
+      }
+    | undefined;
 }
 
 function requireUserId(c: Context<AppEnv>): string {

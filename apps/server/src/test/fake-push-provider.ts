@@ -19,7 +19,8 @@ export function generateFakeDeviceKeys(): FakeDeviceKeys {
   const ecdh = createECDH('prime256v1');
   ecdh.generateKeys();
   const priv = ecdh.getPrivateKey();
-  const privateKey = priv.length < 32 ? Buffer.concat([Buffer.alloc(32 - priv.length), priv]) : priv;
+  const privateKey =
+    priv.length < 32 ? Buffer.concat([Buffer.alloc(32 - priv.length), priv]) : priv;
   return {
     privateKey,
     p256dh: ecdh.getPublicKey().toString('base64url'),
@@ -32,7 +33,8 @@ export function generateTestVapidConfig(subject = 'mailto:test@example.com'): Va
   const ecdh = createECDH('prime256v1');
   ecdh.generateKeys();
   const priv = ecdh.getPrivateKey();
-  const paddedPriv = priv.length < 32 ? Buffer.concat([Buffer.alloc(32 - priv.length), priv]) : priv;
+  const paddedPriv =
+    priv.length < 32 ? Buffer.concat([Buffer.alloc(32 - priv.length), priv]) : priv;
   return {
     publicKey: ecdh.getPublicKey().toString('base64url'),
     privateKey: paddedPriv.toString('base64url'),
@@ -155,7 +157,9 @@ export interface FakePushServer {
 }
 
 /** Starts a local HTTP server on `127.0.0.1:0` acting as a programmable fake Web Push provider. */
-export async function startFakePushServer(initialHandler?: FakePushHandler): Promise<FakePushServer> {
+export async function startFakePushServer(
+  initialHandler?: FakePushHandler,
+): Promise<FakePushServer> {
   const requests: CapturedPushRequest[] = [];
   let handler: FakePushHandler =
     initialHandler ??

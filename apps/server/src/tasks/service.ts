@@ -1435,11 +1435,7 @@ export async function advanceOrCompleteTaskInTx(
   if (params.mode === 'skip' && task.rrule === null) {
     throw badRequest('not_recurring');
   }
-  if (
-    params.mode === 'complete' &&
-    task.rrule !== null &&
-    params.completeSubtasks !== undefined
-  ) {
+  if (params.mode === 'complete' && task.rrule !== null && params.completeSubtasks !== undefined) {
     throw badRequest('complete_subtasks_not_allowed');
   }
   if (task.status !== 'open') {
@@ -1480,245 +1476,104 @@ export async function advanceOrCompleteTaskInTx(
     throw new NeedsAppForOpenSubtasksError(task.id);
   }
 
-    const allTaskIds = [task.id, ...subtasks.map((s) => s.id)];
-    const [allChecklist, allReminders, allPendingJobs] = await Promise.all([
-      tx
-        .select()
-        .from(checklistItems)
-        .where(and(inArray(checklistItems.taskId, allTaskIds), isNull(checklistItems.deletedAt)))
-        .orderBy(asc(checklistItems.sortKey), asc(checklistItems.id)),
-      tx
-        .select()
-        .from(reminders)
-        .where(and(inArray(reminders.taskId, allTaskIds), isNull(reminders.deletedAt)))
-        .orderBy(asc(reminders.createdAt), asc(reminders.id)),
-      tx
-        .select()
-        .from(reminderJobs)
-        .where(and(inArray(reminderJobs.taskId, allTaskIds), eq(reminderJobs.status, 'pending'))),
-    ]);
+  const allTaskIds = [task.id, ...subtasks.map((s) => s.id)];
+  const [allChecklist, allReminders, allPendingJobs] = await Promise.all([
+    tx
+      .select()
+      .from(checklistItems)
+      .where(and(inArray(checklistItems.taskId, allTaskIds), isNull(checklistItems.deletedAt)))
+      .orderBy(asc(checklistItems.sortKey), asc(checklistItems.id)),
+    tx
+      .select()
+      .from(reminders)
+      .where(and(inArray(reminders.taskId, allTaskIds), isNull(reminders.deletedAt)))
+      .orderBy(asc(reminders.createdAt), asc(reminders.id)),
+    tx
+      .select()
+      .from(reminderJobs)
+      .where(and(inArray(reminderJobs.taskId, allTaskIds), eq(reminderJobs.status, 'pending'))),
+  ]);
 
-    const checklistByTask = new Map<string, ChecklistRow[]>();
-    for (const c of allChecklist) {
-      const list = checklistByTask.get(c.taskId) ?? [];
-      list.push(c);
-      checklistByTask.set(c.taskId, list);
-    }
+  const checklistByTask = new Map<string, ChecklistRow[]>();
+  for (const c of allChecklist) {
+    const list = checklistByTask.get(c.taskId) ?? [];
+    list.push(c);
+    checklistByTask.set(c.taskId, list);
+  }
 
-    const remindersByTask = new Map<string, ReminderRow[]>();
-    for (const r of allReminders) {
-      const list = remindersByTask.get(r.taskId) ?? [];
-      list.push(r);
-      remindersByTask.set(r.taskId, list);
-    }
+  const remindersByTask = new Map<string, ReminderRow[]>();
+  for (const r of allReminders) {
+    const list = remindersByTask.get(r.taskId) ?? [];
+    list.push(r);
+    remindersByTask.set(r.taskId, list);
+  }
 
-    const pendingJobsByTask = new Map<string, SnapshotPendingJob[]>();
-    for (const job of allPendingJobs) {
-      const list = pendingJobsByTask.get(job.taskId) ?? [];
-      list.push({
-        reminderId: job.reminderId,
-        userId: job.userId,
-        occurrenceDate: job.occurrenceDate,
-        occurrenceTime: job.occurrenceTime,
-        fireAt: formatDbTimestampIso(job.fireAt),
-        generation: job.generation,
-      });
-      pendingJobsByTask.set(job.taskId, list);
-    }
-
-    const toChecklistSnap = (rows: readonly ChecklistRow[]): SnapshotChecklistState[] =>
-      rows.map((c) => ({
-        id: c.id,
-        checked: c.checked,
-        checkedAt: c.checkedAt ? formatDbTimestampIso(c.checkedAt) : null,
-      }));
-
-    const buildSnapshot = (
-      subtaskVersionAfterMap: Map<string, number>,
-    ): TaskCompletionSnapshot => ({
-      taskVersion: task.version,
-      userTimeZone: userSettings.timeZone,
-      task: {
-        status: task.status as TaskStatus,
-        completedAt: task.completedAt ? formatDbTimestampIso(task.completedAt) : null,
-        completedBy: task.completedBy,
-        dateKind: task.dateKind as TaskDateKind,
-        dueDate: task.dueDate,
-        dueTime: task.dueTime,
-        timeZone: task.timeZone,
-        dueAt: task.dueAt ? formatDbTimestampIso(task.dueAt) : null,
-        rrule: task.rrule,
-        repeatFrom: task.repeatFrom as RepeatFrom | null,
-        seriesStart: task.seriesStart,
-        occurrenceCount: task.occurrenceCount,
-      },
-      subtasks: subtasks.map((sub): SnapshotSubtaskState => ({
-        id: sub.id,
-        versionBefore: sub.version,
-        versionAfter: subtaskVersionAfterMap.get(sub.id) ?? sub.version,
-        status: sub.status as TaskStatus,
-        completedAt: sub.completedAt ? formatDbTimestampIso(sub.completedAt) : null,
-        completedBy: sub.completedBy,
-        dateKind: sub.dateKind as TaskDateKind,
-        dueDate: sub.dueDate,
-        dueTime: sub.dueTime,
-        timeZone: sub.timeZone,
-        dueAt: sub.dueAt ? formatDbTimestampIso(sub.dueAt) : null,
-        pendingJobs: pendingJobsByTask.get(sub.id) ?? [],
-        checklist: toChecklistSnap(checklistByTask.get(sub.id) ?? []),
-      })),
-      checklist: toChecklistSnap(checklistByTask.get(task.id) ?? []),
-      pendingJobs: pendingJobsByTask.get(task.id) ?? [],
+  const pendingJobsByTask = new Map<string, SnapshotPendingJob[]>();
+  for (const job of allPendingJobs) {
+    const list = pendingJobsByTask.get(job.taskId) ?? [];
+    list.push({
+      reminderId: job.reminderId,
+      userId: job.userId,
+      occurrenceDate: job.occurrenceDate,
+      occurrenceTime: job.occurrenceTime,
+      fireAt: formatDbTimestampIso(job.fireAt),
+      generation: job.generation,
     });
+    pendingJobsByTask.set(job.taskId, list);
+  }
 
-    const completionKind = params.mode === 'skip' ? 'skipped' : 'completed';
+  const toChecklistSnap = (rows: readonly ChecklistRow[]): SnapshotChecklistState[] =>
+    rows.map((c) => ({
+      id: c.id,
+      checked: c.checked,
+      checkedAt: c.checkedAt ? formatDbTimestampIso(c.checkedAt) : null,
+    }));
 
-    // --- Non-recurring complete ---
-    if (task.rrule === null) {
-      const subVersionAfter = new Map<string, number>();
-      const subtasksToComplete =
-        params.completeSubtasks === true ? subtasks.filter((s) => s.status === 'open') : [];
-      for (const s of subtasksToComplete) {
-        subVersionAfter.set(s.id, s.version + 1);
-      }
-      const snapshot = buildSnapshot(subVersionAfter);
+  const buildSnapshot = (subtaskVersionAfterMap: Map<string, number>): TaskCompletionSnapshot => ({
+    taskVersion: task.version,
+    userTimeZone: userSettings.timeZone,
+    task: {
+      status: task.status as TaskStatus,
+      completedAt: task.completedAt ? formatDbTimestampIso(task.completedAt) : null,
+      completedBy: task.completedBy,
+      dateKind: task.dateKind as TaskDateKind,
+      dueDate: task.dueDate,
+      dueTime: task.dueTime,
+      timeZone: task.timeZone,
+      dueAt: task.dueAt ? formatDbTimestampIso(task.dueAt) : null,
+      rrule: task.rrule,
+      repeatFrom: task.repeatFrom as RepeatFrom | null,
+      seriesStart: task.seriesStart,
+      occurrenceCount: task.occurrenceCount,
+    },
+    subtasks: subtasks.map((sub): SnapshotSubtaskState => ({
+      id: sub.id,
+      versionBefore: sub.version,
+      versionAfter: subtaskVersionAfterMap.get(sub.id) ?? sub.version,
+      status: sub.status as TaskStatus,
+      completedAt: sub.completedAt ? formatDbTimestampIso(sub.completedAt) : null,
+      completedBy: sub.completedBy,
+      dateKind: sub.dateKind as TaskDateKind,
+      dueDate: sub.dueDate,
+      dueTime: sub.dueTime,
+      timeZone: sub.timeZone,
+      dueAt: sub.dueAt ? formatDbTimestampIso(sub.dueAt) : null,
+      pendingJobs: pendingJobsByTask.get(sub.id) ?? [],
+      checklist: toChecklistSnap(checklistByTask.get(sub.id) ?? []),
+    })),
+    checklist: toChecklistSnap(checklistByTask.get(task.id) ?? []),
+    pendingJobs: pendingJobsByTask.get(task.id) ?? [],
+  });
 
-      const [completion] = await tx
-        .insert(taskCompletions)
-        .values({
-          taskId: task.id,
-          occurrenceDate,
-          occurrenceTime,
-          completedAt: nowTs,
-          completedBy: userId,
-          kind: completionKind,
-          revertsId: null,
-          snapshot,
-        })
-        .returning();
-      if (!completion) throw new Error('task_completions insert returned no row');
+  const completionKind = params.mode === 'skip' ? 'skipped' : 'completed';
 
-      const [updatedTask] = await tx
-        .update(tasks)
-        .set({
-          status: 'completed',
-          completedAt: nowTs,
-          completedBy: userId,
-          updatedAt: nowTs,
-          version: task.version + 1,
-        })
-        .where(eq(tasks.id, task.id))
-        .returning();
-      if (!updatedTask) throw notFound();
-
-      await cancelPendingReminderJobs(tx, [task.id, ...subtasksToComplete.map((s) => s.id)]);
-
-      if (subtasksToComplete.length > 0) {
-        await tx
-          .update(tasks)
-          .set({
-            status: 'completed',
-            completedAt: nowTs,
-            completedBy: userId,
-            updatedAt: nowTs,
-            version: sql`${tasks.version} + 1`,
-          })
-          .where(
-            inArray(
-              tasks.id,
-              subtasksToComplete.map((s) => s.id),
-            ),
-          );
-      }
-
-      const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
-      return {
-        task: hydrated!,
-        completion: toCompletionDto(completion),
-        seriesEnded: false,
-      };
-    }
-
-    // --- Recurring complete / skip ---
-    const recurringTask: RecurringTask =
-      task.dateKind === 'datetime'
-        ? {
-            dateKind: 'datetime',
-            dueDate: parseIsoPlainDate(task.dueDate!),
-            dueTime: parseIsoPlainTime(task.dueTime!),
-            timeZone: task.timeZone,
-            rrule: task.rrule,
-            repeatFrom: task.repeatFrom as RepeatFrom,
-            seriesStart: parseIsoPlainDate(task.seriesStart!),
-            occurrenceCount: task.occurrenceCount,
-          }
-        : {
-            dateKind: 'allday',
-            dueDate: parseIsoPlainDate(task.dueDate!),
-            rrule: task.rrule,
-            repeatFrom: task.repeatFrom as RepeatFrom,
-            seriesStart: parseIsoPlainDate(task.seriesStart!),
-            occurrenceCount: task.occurrenceCount,
-          };
-
-    let next;
-    try {
-      next = nextOccurrence(recurringTask, {
-        completedAt: now,
-        userTimeZone: userSettings.timeZone,
-      });
-    } catch (err) {
-      mapDomainError(err);
-    }
-
-    if (next.status === 'ended') {
-      const snapshot = buildSnapshot(new Map());
-      const [completion] = await tx
-        .insert(taskCompletions)
-        .values({
-          taskId: task.id,
-          occurrenceDate,
-          occurrenceTime,
-          completedAt: nowTs,
-          completedBy: userId,
-          kind: completionKind,
-          revertsId: null,
-          snapshot,
-        })
-        .returning();
-      if (!completion) throw new Error('task_completions insert returned no row');
-
-      const [updatedTask] = await tx
-        .update(tasks)
-        .set({
-          status: 'completed',
-          completedAt: nowTs,
-          completedBy: userId,
-          occurrenceCount: next.occurrenceCount,
-          updatedAt: nowTs,
-          version: task.version + 1,
-        })
-        .where(eq(tasks.id, task.id))
-        .returning();
-      if (!updatedTask) throw notFound();
-
-      await cancelPendingReminderJobs(tx, [task.id]);
-
-      const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
-      return {
-        task: hydrated!,
-        completion: toCompletionDto(completion),
-        seriesEnded: true,
-        endReason: next.reason,
-      };
-    }
-
-    // Advance recurring task to next occurrence (SPEC §5.4 steps 1–4).
+  // --- Non-recurring complete ---
+  if (task.rrule === null) {
     const subVersionAfter = new Map<string, number>();
-    for (const sub of subtasks) {
-      const needsUpdate =
-        sub.status !== 'open' || (sub.dateKind !== 'none' && sub.dueDate !== null);
-      subVersionAfter.set(sub.id, needsUpdate ? sub.version + 1 : sub.version);
+    const subtasksToComplete =
+      params.completeSubtasks === true ? subtasks.filter((s) => s.status === 'open') : [];
+    for (const s of subtasksToComplete) {
+      subVersionAfter.set(s.id, s.version + 1);
     }
     const snapshot = buildSnapshot(subVersionAfter);
 
@@ -1726,8 +1581,8 @@ export async function advanceOrCompleteTaskInTx(
       .insert(taskCompletions)
       .values({
         taskId: task.id,
-        occurrenceDate: task.dueDate,
-        occurrenceTime: task.dueTime,
+        occurrenceDate,
+        occurrenceTime,
         completedAt: nowTs,
         completedBy: userId,
         kind: completionKind,
@@ -1737,19 +1592,102 @@ export async function advanceOrCompleteTaskInTx(
       .returning();
     if (!completion) throw new Error('task_completions insert returned no row');
 
-    const nextDueDateStr = next.dueDate.toString();
-    const nextDueTimeStr = next.dueTime ? normalizeWallClockTime(next.dueTime.toString()) : null;
-    const nextDueAt = next.dueAt ? instantToDbTimestamp(next.dueAt) : null;
+    const [updatedTask] = await tx
+      .update(tasks)
+      .set({
+        status: 'completed',
+        completedAt: nowTs,
+        completedBy: userId,
+        updatedAt: nowTs,
+        version: task.version + 1,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning();
+    if (!updatedTask) throw notFound();
+
+    await cancelPendingReminderJobs(tx, [task.id, ...subtasksToComplete.map((s) => s.id)]);
+
+    if (subtasksToComplete.length > 0) {
+      await tx
+        .update(tasks)
+        .set({
+          status: 'completed',
+          completedAt: nowTs,
+          completedBy: userId,
+          updatedAt: nowTs,
+          version: sql`${tasks.version} + 1`,
+        })
+        .where(
+          inArray(
+            tasks.id,
+            subtasksToComplete.map((s) => s.id),
+          ),
+        );
+    }
+
+    const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
+    return {
+      task: hydrated!,
+      completion: toCompletionDto(completion),
+      seriesEnded: false,
+    };
+  }
+
+  // --- Recurring complete / skip ---
+  const recurringTask: RecurringTask =
+    task.dateKind === 'datetime'
+      ? {
+          dateKind: 'datetime',
+          dueDate: parseIsoPlainDate(task.dueDate!),
+          dueTime: parseIsoPlainTime(task.dueTime!),
+          timeZone: task.timeZone,
+          rrule: task.rrule,
+          repeatFrom: task.repeatFrom as RepeatFrom,
+          seriesStart: parseIsoPlainDate(task.seriesStart!),
+          occurrenceCount: task.occurrenceCount,
+        }
+      : {
+          dateKind: 'allday',
+          dueDate: parseIsoPlainDate(task.dueDate!),
+          rrule: task.rrule,
+          repeatFrom: task.repeatFrom as RepeatFrom,
+          seriesStart: parseIsoPlainDate(task.seriesStart!),
+          occurrenceCount: task.occurrenceCount,
+        };
+
+  let next;
+  try {
+    next = nextOccurrence(recurringTask, {
+      completedAt: now,
+      userTimeZone: userSettings.timeZone,
+    });
+  } catch (err) {
+    mapDomainError(err);
+  }
+
+  if (next.status === 'ended') {
+    const snapshot = buildSnapshot(new Map());
+    const [completion] = await tx
+      .insert(taskCompletions)
+      .values({
+        taskId: task.id,
+        occurrenceDate,
+        occurrenceTime,
+        completedAt: nowTs,
+        completedBy: userId,
+        kind: completionKind,
+        revertsId: null,
+        snapshot,
+      })
+      .returning();
+    if (!completion) throw new Error('task_completions insert returned no row');
 
     const [updatedTask] = await tx
       .update(tasks)
       .set({
-        status: 'open',
-        completedAt: null,
-        completedBy: null,
-        dueDate: nextDueDateStr,
-        dueTime: nextDueTimeStr,
-        dueAt: nextDueAt,
+        status: 'completed',
+        completedAt: nowTs,
+        completedBy: userId,
         occurrenceCount: next.occurrenceCount,
         updatedAt: nowTs,
         version: task.version + 1,
@@ -1758,78 +1696,133 @@ export async function advanceOrCompleteTaskInTx(
       .returning();
     if (!updatedTask) throw notFound();
 
-    // Step 3: uncheck checklist items (parent + subtasks) and reopen/shift subtasks.
-    await tx
-      .update(checklistItems)
-      .set({
-        checked: false,
-        checkedAt: null,
-        updatedAt: nowTs,
-        version: sql`${checklistItems.version} + 1`,
-      })
-      .where(
-        and(
-          inArray(checklistItems.taskId, allTaskIds),
-          eq(checklistItems.checked, true),
-          isNull(checklistItems.deletedAt),
-        ),
-      );
-
-    for (const sub of subtasks) {
-      const hasDate = sub.dateKind !== 'none' && sub.dueDate !== null;
-      const needsUpdate = sub.status !== 'open' || hasDate;
-      if (!needsUpdate) continue;
-
-      const shiftedDate = hasDate
-        ? parseIsoPlainDate(sub.dueDate!).add({ days: next.civilDayDelta }).toString()
-        : null;
-      const shiftedDueAt = computeDueAtDb(
-        sub.dateKind as TaskDateKind,
-        shiftedDate,
-        sub.dueTime,
-        sub.timeZone,
-      );
-
-      const [updatedSub] = await tx
-        .update(tasks)
-        .set({
-          status: 'open',
-          completedAt: null,
-          completedBy: null,
-          dueDate: shiftedDate,
-          dueAt: shiftedDueAt,
-          updatedAt: nowTs,
-          version: sub.version + 1,
-        })
-        .where(eq(tasks.id, sub.id))
-        .returning();
-
-      if (updatedSub) {
-        await materializeReminderJobsForTask(tx, {
-          task: updatedSub,
-          activeReminders: remindersByTask.get(sub.id) ?? [],
-          userId,
-          userTimeZone: userSettings.timeZone,
-          defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
-        });
-      }
-    }
-
-    // Step 4: cancel previous pending jobs and reschedule reminders for the next occurrence.
-    await materializeReminderJobsForTask(tx, {
-      task: updatedTask,
-      activeReminders: remindersByTask.get(task.id) ?? [],
-      userId,
-      userTimeZone: userSettings.timeZone,
-      defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
-    });
+    await cancelPendingReminderJobs(tx, [task.id]);
 
     const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
     return {
       task: hydrated!,
       completion: toCompletionDto(completion),
-      seriesEnded: false,
+      seriesEnded: true,
+      endReason: next.reason,
     };
+  }
+
+  // Advance recurring task to next occurrence (SPEC §5.4 steps 1–4).
+  const subVersionAfter = new Map<string, number>();
+  for (const sub of subtasks) {
+    const needsUpdate = sub.status !== 'open' || (sub.dateKind !== 'none' && sub.dueDate !== null);
+    subVersionAfter.set(sub.id, needsUpdate ? sub.version + 1 : sub.version);
+  }
+  const snapshot = buildSnapshot(subVersionAfter);
+
+  const [completion] = await tx
+    .insert(taskCompletions)
+    .values({
+      taskId: task.id,
+      occurrenceDate: task.dueDate,
+      occurrenceTime: task.dueTime,
+      completedAt: nowTs,
+      completedBy: userId,
+      kind: completionKind,
+      revertsId: null,
+      snapshot,
+    })
+    .returning();
+  if (!completion) throw new Error('task_completions insert returned no row');
+
+  const nextDueDateStr = next.dueDate.toString();
+  const nextDueTimeStr = next.dueTime ? normalizeWallClockTime(next.dueTime.toString()) : null;
+  const nextDueAt = next.dueAt ? instantToDbTimestamp(next.dueAt) : null;
+
+  const [updatedTask] = await tx
+    .update(tasks)
+    .set({
+      status: 'open',
+      completedAt: null,
+      completedBy: null,
+      dueDate: nextDueDateStr,
+      dueTime: nextDueTimeStr,
+      dueAt: nextDueAt,
+      occurrenceCount: next.occurrenceCount,
+      updatedAt: nowTs,
+      version: task.version + 1,
+    })
+    .where(eq(tasks.id, task.id))
+    .returning();
+  if (!updatedTask) throw notFound();
+
+  // Step 3: uncheck checklist items (parent + subtasks) and reopen/shift subtasks.
+  await tx
+    .update(checklistItems)
+    .set({
+      checked: false,
+      checkedAt: null,
+      updatedAt: nowTs,
+      version: sql`${checklistItems.version} + 1`,
+    })
+    .where(
+      and(
+        inArray(checklistItems.taskId, allTaskIds),
+        eq(checklistItems.checked, true),
+        isNull(checklistItems.deletedAt),
+      ),
+    );
+
+  for (const sub of subtasks) {
+    const hasDate = sub.dateKind !== 'none' && sub.dueDate !== null;
+    const needsUpdate = sub.status !== 'open' || hasDate;
+    if (!needsUpdate) continue;
+
+    const shiftedDate = hasDate
+      ? parseIsoPlainDate(sub.dueDate!).add({ days: next.civilDayDelta }).toString()
+      : null;
+    const shiftedDueAt = computeDueAtDb(
+      sub.dateKind as TaskDateKind,
+      shiftedDate,
+      sub.dueTime,
+      sub.timeZone,
+    );
+
+    const [updatedSub] = await tx
+      .update(tasks)
+      .set({
+        status: 'open',
+        completedAt: null,
+        completedBy: null,
+        dueDate: shiftedDate,
+        dueAt: shiftedDueAt,
+        updatedAt: nowTs,
+        version: sub.version + 1,
+      })
+      .where(eq(tasks.id, sub.id))
+      .returning();
+
+    if (updatedSub) {
+      await materializeReminderJobsForTask(tx, {
+        task: updatedSub,
+        activeReminders: remindersByTask.get(sub.id) ?? [],
+        userId,
+        userTimeZone: userSettings.timeZone,
+        defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+      });
+    }
+  }
+
+  // Step 4: cancel previous pending jobs and reschedule reminders for the next occurrence.
+  await materializeReminderJobsForTask(tx, {
+    task: updatedTask,
+    activeReminders: remindersByTask.get(task.id) ?? [],
+    userId,
+    userTimeZone: userSettings.timeZone,
+    defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+  });
+
+  const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
+  return {
+    task: hydrated!,
+    completion: toCompletionDto(completion),
+    seriesEnded: false,
+  };
 }
 
 export async function completeTask(
@@ -1844,7 +1837,11 @@ export async function completeTask(
       tx,
       userId,
       taskId,
-      { mode: 'complete', expectedVersion: input.version, completeSubtasks: input.completeSubtasks },
+      {
+        mode: 'complete',
+        expectedVersion: input.version,
+        completeSubtasks: input.completeSubtasks,
+      },
       now,
     ),
   );
@@ -1875,7 +1872,12 @@ function normalizeOptionalTime(value: string | null): string | null {
 }
 
 function isJobForCurrentOccurrence(task: TaskRow, job: ReminderJobRow): boolean {
-  if (task.status !== 'open' || task.deletedAt !== null || task.dateKind === 'none' || task.dueDate === null) {
+  if (
+    task.status !== 'open' ||
+    task.deletedAt !== null ||
+    task.dateKind === 'none' ||
+    task.dueDate === null
+  ) {
     return false;
   }
   return (
@@ -1989,7 +1991,12 @@ export async function snoozeFromJobInTx(
   await tx
     .update(notificationActionTokens)
     .set({ usedAt: nowTs })
-    .where(and(eq(notificationActionTokens.jobId, sourceJob.id), isNull(notificationActionTokens.usedAt)));
+    .where(
+      and(
+        eq(notificationActionTokens.jobId, sourceJob.id),
+        isNull(notificationActionTokens.usedAt),
+      ),
+    );
 
   return {
     status: 'snoozed',
@@ -2018,7 +2025,13 @@ export async function snoozeReminder(
     const [reminder] = await tx
       .select()
       .from(reminders)
-      .where(and(eq(reminders.id, reminderId), eq(reminders.taskId, task.id), isNull(reminders.deletedAt)))
+      .where(
+        and(
+          eq(reminders.id, reminderId),
+          eq(reminders.taskId, task.id),
+          isNull(reminders.deletedAt),
+        ),
+      )
       .limit(1);
     if (!reminder) throw notFound();
 

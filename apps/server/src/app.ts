@@ -103,10 +103,7 @@ export function createApp({
       const scheduler = await checkScheduler();
       if (scheduler.status === 'error') {
         logger.warn({ scheduler }, 'scheduler health check failed');
-        return c.json(
-          { status: 'error', checks: { database: { status: 'ok' }, scheduler } },
-          503,
-        );
+        return c.json({ status: 'error', checks: { database: { status: 'ok' }, scheduler } }, 503);
       }
       return c.json({ status: 'ok', checks: { database: { status: 'ok' }, scheduler } });
     } catch (error) {

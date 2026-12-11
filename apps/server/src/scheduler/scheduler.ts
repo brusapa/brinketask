@@ -75,10 +75,7 @@ async function finalizeJobIfAllDeliveriesTerminal(tx: Tx, jobId: string): Promis
   }
 }
 
-export function computeRetryBackoffSeconds(
-  attempts: number,
-  retryAfterSeconds?: number | undefined,
-): number {
+export function computeRetryBackoffSeconds(attempts: number, retryAfterSeconds?: number): number {
   const exponential = RETRY_BACKOFF_BASE_SECONDS * 4 ** Math.max(0, attempts - 1);
   return retryAfterSeconds !== undefined ? Math.max(exponential, retryAfterSeconds) : exponential;
 }

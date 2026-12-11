@@ -17,8 +17,7 @@ export interface ValidatedEndpoint {
 }
 
 export type EndpointSyntaxResult =
-  | { readonly ok: true; readonly url: URL }
-  | { readonly ok: false; readonly reason: string };
+  { readonly ok: true; readonly url: URL } | { readonly ok: false; readonly reason: string };
 
 export type EndpointValidationResult =
   | { readonly ok: true; readonly target: ValidatedEndpoint }

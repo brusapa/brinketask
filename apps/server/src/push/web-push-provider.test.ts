@@ -106,7 +106,10 @@ describe('WebPushProvider', () => {
 
     for (const [status, expectedOutcome, retryAfter] of cases) {
       server.setHandler((_req, res) => {
-        res.writeHead(status, retryAfter !== undefined ? { 'Retry-After': String(retryAfter) } : {});
+        res.writeHead(
+          status,
+          retryAfter !== undefined ? { 'Retry-After': String(retryAfter) } : {},
+        );
         res.end();
       });
       const result = await provider.send(
@@ -170,7 +173,7 @@ describe('WebPushProvider', () => {
       connectTimeoutMs: 150,
       totalTimeoutMs: 150,
     });
-    server.setHandler((_req, _res) => {
+    server.setHandler(() => {
       // Intentionally hang without responding.
     });
     const result = await fastTimeoutProvider.send(

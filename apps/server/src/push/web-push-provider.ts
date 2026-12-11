@@ -9,7 +9,12 @@ import {
   type OutboundPolicy,
   type ValidatedEndpoint,
 } from './outbound-policy.js';
-import type { PushProvider, PushSendOptions, PushSendResult, PushSubscriptionTarget } from './provider.js';
+import type {
+  PushProvider,
+  PushSendOptions,
+  PushSendResult,
+  PushSubscriptionTarget,
+} from './provider.js';
 
 /** Maximum UTF-8 byte length of plaintext push payload before RFC 8291 encryption. */
 export const MAX_PUSH_PAYLOAD_BYTES = 3800;
@@ -109,13 +114,12 @@ function sendPinnedRequest(
   return new Promise<PushSendResult>((resolve) => {
     let settled = false;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
-    let totalTimer: ReturnType<typeof setTimeout> | undefined;
 
     const finish = (result: PushSendResult) => {
       if (settled) return;
       settled = true;
       if (connectTimer) clearTimeout(connectTimer);
-      if (totalTimer) clearTimeout(totalTimer);
+      clearTimeout(totalTimer);
       resolve(result);
     };
 
@@ -139,7 +143,7 @@ function sendPinnedRequest(
           ...(isIP(target.hostname) === 0 ? { servername: target.hostname } : {}),
         });
 
-    totalTimer = setTimeout(() => {
+    const totalTimer = setTimeout(() => {
       req.destroy(new Error('total_timeout'));
       finish({ outcome: 'retryable', statusCode: null, error: 'timeout' });
     }, options.totalTimeoutMs);
