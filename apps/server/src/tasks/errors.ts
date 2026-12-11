@@ -5,7 +5,7 @@ import {
   RRuleParseError,
 } from '@brinketask/core';
 
-export type ApiErrorStatus = 400 | 401 | 403 | 404 | 409;
+export type ApiErrorStatus = 400 | 401 | 403 | 404 | 409 | 503;
 
 /** Structured domain/API error mapped cleanly to a stable JSON error response. */
 export class ApiError extends Error {

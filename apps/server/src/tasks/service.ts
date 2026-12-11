@@ -4,6 +4,7 @@ import {
   assertReminderCompatibleWithDateKind,
   computePinnedDueAt,
   computeReminderFireAt,
+  computeSnoozeFireAt,
   generateKeyBetween,
   generateNKeysBetween,
   MAX_REMINDERS_PER_TASK,
@@ -30,6 +31,9 @@ import {
   type RepeatFrom,
   type RestoreTaskInput,
   type SkipTaskInput,
+  type SnoozePreset,
+  type SnoozeReminderInput,
+  type SnoozeReminderResponse,
   type SubtaskDto,
   type TaskDateKind,
   type TaskDto,
@@ -41,13 +45,14 @@ import {
   type UpdateReminderInput,
   type UpdateTaskInput,
 } from '@brinketask/core';
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { databaseErrorCode, databaseErrorConstraint } from '../db/errors.js';
 import {
   checklistItems,
   listMembers,
   lists,
+  notificationActionTokens,
   reminderJobs,
   reminders,
   taskCompletions,
@@ -1378,82 +1383,102 @@ async function hasCurrentOccurrenceCompletion(
   return rows.length > 0;
 }
 
-async function advanceOrCompleteTask(
-  db: Db,
+/**
+ * Internal rollback signal thrown inside a notification-action transaction when completing a
+ * non-recurring parent task that has open subtasks (SPEC §5.2 / P1-T3 Deliverable 6).
+ */
+export class NeedsAppForOpenSubtasksError extends Error {
+  override name = 'NeedsAppForOpenSubtasksError';
+  constructor(readonly taskId: string) {
+    super('needs_app');
+  }
+}
+
+export async function advanceOrCompleteTaskInTx(
+  tx: Tx,
   userId: string,
   taskId: string,
   params: {
     readonly mode: 'complete' | 'skip';
-    readonly version: number;
+    /** Optimistic concurrency check; `null` for cookie-free notification actions (checked via token generation). */
+    readonly expectedVersion: number | null;
     readonly completeSubtasks: boolean | undefined;
+    readonly rejectIfNonRecurringWithOpenSubtasks?: boolean | undefined;
   },
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
-  return db.transaction(async (tx) => {
-    // Scope the parentId metadata lookup by active list membership so foreign task metadata is
-    // never read, then lock parent FOR SHARE before locking the subtask FOR UPDATE to match
-    // parent->child lock order (preventing deadlocks).
-    const membershipCondition = sql`EXISTS (
+  // Scope the parentId metadata lookup by active list membership so foreign task metadata is
+  // never read, then lock parent FOR SHARE before locking the subtask FOR UPDATE to match
+  // parent->child lock order (preventing deadlocks).
+  const membershipCondition = sql`EXISTS (
       SELECT 1 FROM list_members lm
       JOIN lists l ON l.id = lm.list_id
       WHERE lm.list_id = ${tasks.listId}
         AND lm.user_id = ${userId}
         AND l.deleted_at IS NULL
     )`;
-    const [taskMeta] = await tx
-      .select({ parentId: tasks.parentId })
-      .from(tasks)
-      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
-      .limit(1);
-    if (!taskMeta) throw notFound();
-    const parentTask =
-      taskMeta.parentId !== null
-        ? await lockMemberTask(tx, userId, taskMeta.parentId, { lockMode: 'share' })
-        : null;
+  const [taskMeta] = await tx
+    .select({ parentId: tasks.parentId })
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
+    .limit(1);
+  if (!taskMeta) throw notFound();
+  const parentTask =
+    taskMeta.parentId !== null
+      ? await lockMemberTask(tx, userId, taskMeta.parentId, { lockMode: 'share' })
+      : null;
 
-    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
-    if (task.version !== params.version) {
-      throw conflict('version_conflict', { currentVersion: task.version });
-    }
-    if (params.mode === 'skip' && task.rrule === null) {
-      throw badRequest('not_recurring');
-    }
-    if (
-      params.mode === 'complete' &&
-      task.rrule !== null &&
-      params.completeSubtasks !== undefined
-    ) {
-      throw badRequest('complete_subtasks_not_allowed');
-    }
-    if (task.status !== 'open') {
-      throw conflict('already_completed');
-    }
+  const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+  if (params.expectedVersion !== null && task.version !== params.expectedVersion) {
+    throw conflict('version_conflict', { currentVersion: task.version });
+  }
+  if (params.mode === 'skip' && task.rrule === null) {
+    throw badRequest('not_recurring');
+  }
+  if (
+    params.mode === 'complete' &&
+    task.rrule !== null &&
+    params.completeSubtasks !== undefined
+  ) {
+    throw badRequest('complete_subtasks_not_allowed');
+  }
+  if (task.status !== 'open') {
+    throw conflict('already_completed');
+  }
 
-    // For an undated subtask of a recurring parent, key its completion history to the parent's
-    // current occurrence so reopening on parent advance allows completing it on each occurrence.
-    const occurrenceDate =
-      task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
-        ? parentTask.dueDate
-        : task.dueDate;
-    const occurrenceTime =
-      task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
-        ? parentTask.dueTime
-        : task.dueTime;
+  // For an undated subtask of a recurring parent, key its completion history to the parent's
+  // current occurrence so reopening on parent advance allows completing it on each occurrence.
+  const occurrenceDate =
+    task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
+      ? parentTask.dueDate
+      : task.dueDate;
+  const occurrenceTime =
+    task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
+      ? parentTask.dueTime
+      : task.dueTime;
 
-    if (await hasCurrentOccurrenceCompletion(tx, task.id, occurrenceDate, occurrenceTime)) {
-      throw conflict('already_completed');
-    }
+  if (await hasCurrentOccurrenceCompletion(tx, task.id, occurrenceDate, occurrenceTime)) {
+    throw conflict('already_completed');
+  }
 
-    const userSettings = await readUserSettingsForShare(tx, userId);
-    const nowTs = instantToDbTimestamp(now);
+  const userSettings = await readUserSettingsForShare(tx, userId);
+  const nowTs = instantToDbTimestamp(now);
 
-    // Lock subtasks in deterministic order and load checklist, reminders, and pending jobs for snapshot.
-    const subtasks = await tx
-      .select()
-      .from(tasks)
-      .where(and(eq(tasks.parentId, task.id), isNull(tasks.deletedAt)))
-      .orderBy(asc(tasks.id))
-      .for('update');
+  // Lock subtasks in deterministic order and load checklist, reminders, and pending jobs for snapshot.
+  const subtasks = await tx
+    .select()
+    .from(tasks)
+    .where(and(eq(tasks.parentId, task.id), isNull(tasks.deletedAt)))
+    .orderBy(asc(tasks.id))
+    .for('update');
+
+  if (
+    params.rejectIfNonRecurringWithOpenSubtasks &&
+    task.rrule === null &&
+    subtasks.some((s) => s.status === 'open')
+  ) {
+    throw new NeedsAppForOpenSubtasksError(task.id);
+  }
 
     const allTaskIds = [task.id, ...subtasks.map((s) => s.id)];
     const [allChecklist, allReminders, allPendingJobs] = await Promise.all([
@@ -1805,7 +1830,6 @@ async function advanceOrCompleteTask(
       completion: toCompletionDto(completion),
       seriesEnded: false,
     };
-  });
 }
 
 export async function completeTask(
@@ -1815,12 +1839,14 @@ export async function completeTask(
   input: CompleteTaskInput,
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
-  return advanceOrCompleteTask(
-    db,
-    userId,
-    taskId,
-    { mode: 'complete', version: input.version, completeSubtasks: input.completeSubtasks },
-    now,
+  return db.transaction((tx) =>
+    advanceOrCompleteTaskInTx(
+      tx,
+      userId,
+      taskId,
+      { mode: 'complete', expectedVersion: input.version, completeSubtasks: input.completeSubtasks },
+      now,
+    ),
   );
 }
 
@@ -1831,13 +1857,207 @@ export async function skipTask(
   input: SkipTaskInput,
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
-  return advanceOrCompleteTask(
-    db,
-    userId,
-    taskId,
-    { mode: 'skip', version: input.version, completeSubtasks: undefined },
-    now,
+  return db.transaction((tx) =>
+    advanceOrCompleteTaskInTx(
+      tx,
+      userId,
+      taskId,
+      { mode: 'skip', expectedVersion: input.version, completeSubtasks: undefined },
+      now,
+    ),
   );
+}
+
+type ReminderJobRow = typeof reminderJobs.$inferSelect;
+
+function normalizeOptionalTime(value: string | null): string | null {
+  return value !== null ? normalizeWallClockTime(value) : null;
+}
+
+function isJobForCurrentOccurrence(task: TaskRow, job: ReminderJobRow): boolean {
+  if (task.status !== 'open' || task.deletedAt !== null || task.dateKind === 'none' || task.dueDate === null) {
+    return false;
+  }
+  return (
+    job.occurrenceDate === task.dueDate &&
+    normalizeOptionalTime(job.occurrenceTime) === normalizeOptionalTime(task.dueTime)
+  );
+}
+
+/**
+ * Creates a single snoozed pending `reminder_jobs` row from `sourceJob` inside an existing
+ * transaction where `task` and `sourceJob` are already locked `FOR UPDATE`.
+ *
+ * - Uses `@brinketask/core`'s `computeSnoozeFireAt` (no ad-hoc date math).
+ * - Guarantees at most one snoozed child per `sourceJob` (`already_handled` on repeat/race).
+ * - Marks any unused action tokens of `sourceJob` as used so notification buttons cannot re-fire.
+ * - Never changes `tasks.version`.
+ */
+export async function snoozeFromJobInTx(
+  tx: Tx,
+  params: {
+    readonly userId: string;
+    readonly task: TaskRow;
+    readonly sourceJob: ReminderJobRow;
+    readonly preset: SnoozePreset;
+    readonly now: Temporal.Instant;
+  },
+): Promise<SnoozeReminderResponse> {
+  const { userId, task, sourceJob, preset, now } = params;
+
+  const [existingChild] = await tx
+    .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt })
+    .from(reminderJobs)
+    .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
+    .limit(1);
+  if (existingChild) {
+    return {
+      status: 'already_handled',
+      jobId: existingChild.id,
+      fireAt: formatDbTimestampIso(existingChild.fireAt),
+    };
+  }
+
+  const userSettings = await readUserSettingsForShare(tx, userId);
+  const target =
+    preset === '10m'
+      ? { kind: 'minutes' as const, minutes: 10 }
+      : preset === '1h'
+        ? { kind: 'minutes' as const, minutes: 60 }
+        : { kind: 'tomorrow' as const, reminderFireAt: dbTimestampToInstant(sourceJob.fireAt) };
+
+  let fireAtInstant: Temporal.Instant;
+  try {
+    fireAtInstant = computeSnoozeFireAt(toCoreOccurrenceForReminder(task), target, now, {
+      userTimeZone: userSettings.timeZone,
+      defaultAllDayReminderTime: parseIsoPlainTime(userSettings.defaultAlldayReminderTime),
+    });
+  } catch (err) {
+    mapDomainError(err);
+  }
+
+  const normalizedOccTime = normalizeOptionalTime(sourceJob.occurrenceTime);
+  const idempotencyKey = computeReminderJobIdempotencyKey({
+    reminderId: sourceJob.reminderId,
+    occurrenceDate: sourceJob.occurrenceDate,
+    occurrenceTime: normalizedOccTime,
+    generation: sourceJob.generation,
+    snoozedFromJobId: sourceJob.id,
+  });
+
+  const [inserted] = await tx
+    .insert(reminderJobs)
+    .values({
+      reminderId: sourceJob.reminderId,
+      taskId: task.id,
+      userId,
+      occurrenceDate: sourceJob.occurrenceDate,
+      occurrenceTime: normalizedOccTime,
+      fireAt: instantToDbTimestamp(fireAtInstant),
+      status: 'pending',
+      generation: sourceJob.generation,
+      snoozedFromJobId: sourceJob.id,
+      idempotencyKey,
+    })
+    .onConflictDoNothing()
+    .returning({ id: reminderJobs.id, fireAt: reminderJobs.fireAt });
+
+  if (!inserted) {
+    const [raceWinner] = await tx
+      .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt })
+      .from(reminderJobs)
+      .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
+      .limit(1);
+    if (!raceWinner) {
+      throw conflict('already_handled');
+    }
+    return {
+      status: 'already_handled',
+      jobId: raceWinner.id,
+      fireAt: formatDbTimestampIso(raceWinner.fireAt),
+    };
+  }
+
+  const nowTs = instantToDbTimestamp(now);
+  if (sourceJob.status === 'pending') {
+    await tx
+      .update(reminderJobs)
+      .set({ status: 'cancelled', claimExpiresAt: null })
+      .where(eq(reminderJobs.id, sourceJob.id));
+  }
+
+  await tx
+    .update(notificationActionTokens)
+    .set({ usedAt: nowTs })
+    .where(and(eq(notificationActionTokens.jobId, sourceJob.id), isNull(notificationActionTokens.usedAt)));
+
+  return {
+    status: 'snoozed',
+    jobId: inserted.id,
+    snoozedFromJobId: sourceJob.id,
+    fireAt: fireAtInstant.toString(),
+  };
+}
+
+/**
+ * App-initiated snooze (`POST /api/v1/tasks/:id/reminders/:reminderId/snooze`).
+ * Requires the target reminder job to belong to the task's current occurrence (`409 stale_occurrence`
+ * otherwise). Does not modify `tasks.version`.
+ */
+export async function snoozeReminder(
+  db: Db,
+  userId: string,
+  taskId: string,
+  reminderId: string,
+  input: SnoozeReminderInput,
+  now: Temporal.Instant,
+): Promise<SnoozeReminderResponse> {
+  return db.transaction(async (tx) => {
+    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+
+    const [reminder] = await tx
+      .select()
+      .from(reminders)
+      .where(and(eq(reminders.id, reminderId), eq(reminders.taskId, task.id), isNull(reminders.deletedAt)))
+      .limit(1);
+    if (!reminder) throw notFound();
+
+    const jobConditions = [
+      eq(reminderJobs.taskId, task.id),
+      eq(reminderJobs.reminderId, reminder.id),
+      eq(reminderJobs.userId, userId),
+    ];
+    if (input.jobId !== undefined) {
+      jobConditions.push(eq(reminderJobs.id, input.jobId));
+    } else {
+      jobConditions.push(inArray(reminderJobs.status, ['done', 'dispatching', 'pending']));
+    }
+
+    const [sourceJob] = await tx
+      .select()
+      .from(reminderJobs)
+      .where(and(...jobConditions))
+      .orderBy(desc(reminderJobs.fireAt), desc(reminderJobs.id))
+      .for('update')
+      .limit(1);
+    if (!sourceJob) throw notFound();
+
+    if (
+      sourceJob.status === 'cancelled' ||
+      sourceJob.status === 'expired' ||
+      !isJobForCurrentOccurrence(task, sourceJob)
+    ) {
+      throw conflict('stale_occurrence');
+    }
+
+    return snoozeFromJobInTx(tx, {
+      userId,
+      task,
+      sourceJob,
+      preset: input.preset,
+      now,
+    });
+  });
 }
 
 export async function undoTaskCompletion(
