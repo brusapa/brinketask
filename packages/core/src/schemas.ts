@@ -1,0 +1,180 @@
+import { z } from 'zod';
+import { RecurrenceValidationError, RRuleParseError } from './errors.js';
+import { validateRepeatFromRule } from './recurrence.js';
+import {
+  MAX_REMINDER_DAYS_BEFORE,
+  MAX_REMINDER_OFFSET_MINUTES,
+  MAX_REMINDERS_PER_TASK,
+} from './reminders.js';
+import { formatRRule, parseRRule } from './rrule.js';
+import { isValidIsoPlainDateString, isValidIsoPlainTimeString } from './temporal.js';
+import { regionTimeZoneSchema } from './time-zone-schema.js';
+
+export { regionTimeZoneSchema };
+
+/**
+ * Zod schema for a strict civil date string (`YYYY-MM-DD`).
+ * Emits stable error code `'invalid_date'`.
+ */
+export const isoPlainDateSchema = z
+  .string({ error: 'invalid_date' })
+  .refine(isValidIsoPlainDateString, { error: 'invalid_date' });
+
+/**
+ * Zod schema for a strict wall-clock time string (`HH:MM` or `HH:MM:SS`).
+ * Emits stable error code `'invalid_time'`.
+ */
+export const isoPlainTimeSchema = z
+  .string({ error: 'invalid_time' })
+  .refine(isValidIsoPlainTimeString, { error: 'invalid_time' });
+
+/** Zod schema for `tasks.date_kind`. Emits stable error code `'invalid_date_kind'`. */
+export const dateKindSchema = z.enum(['none', 'allday', 'datetime'], {
+  error: 'invalid_date_kind',
+});
+
+/**
+ * Zod schema for the task date fields accepted by the API (`dateKind` + civil date/time +
+ * optional pinned IANA time zone). Enforces cross-field invariants per DATA-MODEL.md and
+ * emits stable error codes only.
+ */
+export const taskDateInputSchema = z.discriminatedUnion(
+  'dateKind',
+  [
+    z.object(
+      {
+        dateKind: z.literal('none'),
+        dueDate: z.null({ error: 'unexpected_due_date' }).optional().default(null),
+        dueTime: z.null({ error: 'unexpected_due_time' }).optional().default(null),
+        timeZone: z.null({ error: 'unexpected_time_zone' }).optional().default(null),
+      },
+      { error: 'invalid_task_date' },
+    ),
+    z.object(
+      {
+        dateKind: z.literal('allday'),
+        dueDate: isoPlainDateSchema,
+        dueTime: z.null({ error: 'unexpected_due_time' }).optional().default(null),
+        timeZone: z.null({ error: 'unexpected_time_zone' }).optional().default(null),
+      },
+      { error: 'invalid_task_date' },
+    ),
+    z.object(
+      {
+        dateKind: z.literal('datetime'),
+        dueDate: isoPlainDateSchema,
+        dueTime: isoPlainTimeSchema,
+        timeZone: regionTimeZoneSchema.nullable().optional().default(null),
+      },
+      { error: 'invalid_task_date' },
+    ),
+  ],
+  { error: 'invalid_date_kind' },
+);
+
+export type TaskDateInput = z.infer<typeof taskDateInputSchema>;
+
+/** Zod schema for `tasks.repeat_from`. Emits stable error code `'invalid_repeat_from'`. */
+export const repeatFromSchema = z.enum(['due', 'completion'], {
+  error: 'invalid_repeat_from',
+});
+
+/**
+ * Zod schema for an RFC 5545 / RFC 7529 RRULE string (strict create/update mode),
+ * normalized via {@link formatRRule}. Emits stable error code `'invalid_rrule'`.
+ */
+export const rruleStringSchema = z.string({ error: 'invalid_rrule' }).transform((value, ctx) => {
+  try {
+    return formatRRule(parseRRule(value));
+  } catch (err) {
+    if (err instanceof RRuleParseError) {
+      ctx.addIssue({ code: 'custom', message: err.code });
+      return z.NEVER;
+    }
+    throw err;
+  }
+});
+
+/**
+ * Zod schema for recurrence fields (`rrule` + `repeatFrom`).
+ *
+ * Validates `repeatFrom = 'completion'` against the raw parsed RRULE BEFORE canonicalization,
+ * so explicit default-valued parts like `WKST=MO` or `RSCALE=GREGORIAN;SKIP=OMIT` are
+ * rejected with `'invalid_rrule_for_completion_mode'` per DECISIONS.md.
+ */
+export const taskRecurrenceInputSchema = z
+  .object(
+    {
+      rrule: z.string({ error: 'invalid_rrule' }),
+      repeatFrom: repeatFromSchema,
+    },
+    { error: 'invalid_recurrence' },
+  )
+  .transform((value, ctx) => {
+    let parsed;
+    try {
+      parsed = parseRRule(value.rrule);
+    } catch (err) {
+      if (err instanceof RRuleParseError) {
+        ctx.addIssue({ code: 'custom', path: ['rrule'], message: err.code });
+        return z.NEVER;
+      }
+      throw err;
+    }
+    try {
+      validateRepeatFromRule(parsed, value.repeatFrom);
+    } catch (err) {
+      if (err instanceof RecurrenceValidationError) {
+        ctx.addIssue({ code: 'custom', path: ['rrule'], message: err.code });
+        return z.NEVER;
+      }
+      throw err;
+    }
+    return {
+      rrule: formatRRule(parsed),
+      repeatFrom: value.repeatFrom,
+    };
+  });
+
+export type TaskRecurrenceInput = z.infer<typeof taskRecurrenceInputSchema>;
+
+/** Zod schema for datetime task reminders (`offsetMinutes >= 0`). */
+export const offsetReminderInputSchema = z.object(
+  {
+    kind: z.literal('offset'),
+    offsetMinutes: z
+      .number({ error: 'invalid_offset_minutes' })
+      .int({ error: 'invalid_offset_minutes' })
+      .min(0, { error: 'invalid_offset_minutes' })
+      .max(MAX_REMINDER_OFFSET_MINUTES, { error: 'offset_minutes_too_large' }),
+  },
+  { error: 'invalid_reminder' },
+);
+
+/** Zod schema for all-day task reminders (`daysBefore >= 0`, optional `atTime`). */
+export const allDayReminderInputSchema = z.object(
+  {
+    kind: z.literal('allday'),
+    daysBefore: z
+      .number({ error: 'invalid_days_before' })
+      .int({ error: 'invalid_days_before' })
+      .min(0, { error: 'invalid_days_before' })
+      .max(MAX_REMINDER_DAYS_BEFORE, { error: 'days_before_too_large' }),
+    atTime: isoPlainTimeSchema.nullable().optional().default(null),
+  },
+  { error: 'invalid_reminder' },
+);
+
+/** Zod schema for a single reminder definition accepted by the API. */
+export const reminderInputSchema = z.discriminatedUnion(
+  'kind',
+  [offsetReminderInputSchema, allDayReminderInputSchema],
+  { error: 'invalid_reminder_kind' },
+);
+
+export type ReminderInput = z.infer<typeof reminderInputSchema>;
+
+/** Zod schema for the list of reminders on a task (max 5 per SPEC-MVP §5.5). */
+export const remindersListInputSchema = z
+  .array(reminderInputSchema, { error: 'invalid_reminders' })
+  .max(MAX_REMINDERS_PER_TASK, { error: 'too_many_reminders' });
