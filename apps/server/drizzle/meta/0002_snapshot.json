@@ -1,5 +1,5 @@
 {
-  "id": "d7fa48df-efd6-4934-88b6-3ba5076f5fbf",
+  "id": "d4ec81da-448f-413a-8740-1da424f25624",
   "prevId": "45dd2395-1d2a-4461-903a-da996b9bca7d",
   "version": "7",
   "dialect": "postgresql",
@@ -1195,6 +1195,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "delete_batch_id": {
+          "name": "delete_batch_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "search_vector": {
           "name": "search_vector",
           "type": "tsvector",
@@ -1452,6 +1458,10 @@
         "tasks_recurrence_consistency_check": {
           "name": "tasks_recurrence_consistency_check",
           "value": "(\"tasks\".\"rrule\" IS NULL AND \"tasks\".\"repeat_from\" IS NULL AND \"tasks\".\"series_start\" IS NULL) OR (\"tasks\".\"rrule\" IS NOT NULL AND \"tasks\".\"repeat_from\" IS NOT NULL AND \"tasks\".\"series_start\" IS NOT NULL AND \"tasks\".\"date_kind\" <> 'none')"
+        },
+        "tasks_delete_batch_consistency_check": {
+          "name": "tasks_delete_batch_consistency_check",
+          "value": "\"tasks\".\"deleted_at\" IS NOT NULL OR \"tasks\".\"delete_batch_id\" IS NULL"
         }
       },
       "isRLSEnabled": false

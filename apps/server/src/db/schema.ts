@@ -185,6 +185,8 @@ export const tasks = pgTable(
     occurrenceCount: integer('occurrence_count').notNull().default(0),
     /** SHA-256 of canonical create payload for order-independent idempotent POST retries. */
     createFingerprint: text('create_fingerprint'),
+    /** Shared operation UUIDv7 for a soft delete + its cascade-deleted subtasks (cleared on restore). */
+    deleteBatchId: uuid('delete_batch_id'),
     searchVector: tsvector('search_vector')
       .notNull()
       .generatedAlwaysAs(
@@ -219,6 +221,10 @@ export const tasks = pgTable(
     check(
       'tasks_recurrence_consistency_check',
       sql`(${t.rrule} IS NULL AND ${t.repeatFrom} IS NULL AND ${t.seriesStart} IS NULL) OR (${t.rrule} IS NOT NULL AND ${t.repeatFrom} IS NOT NULL AND ${t.seriesStart} IS NOT NULL AND ${t.dateKind} <> 'none')`,
+    ),
+    check(
+      'tasks_delete_batch_consistency_check',
+      sql`${t.deletedAt} IS NOT NULL OR ${t.deleteBatchId} IS NULL`,
     ),
     index('tasks_list_status_sort_key_idx')
       .on(t.listId, t.status, t.sortKey)

@@ -813,6 +813,67 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(await lateRestore.json()).toEqual({ error: 'cannot_restore' });
   });
 
+  it('restore does not resurrect a subtask independently deleted at the exact same instant as its parent', async () => {
+    const parent = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Parent with two children',
+        dateKind: 'datetime',
+        dueDate: '2026-06-10',
+        dueTime: '11:00',
+        reminders: [{ kind: 'offset', offsetMinutes: 15 }],
+      })
+    ).json()) as TaskDto;
+
+    const childIndependent = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        parentId: parent.id,
+        title: 'Independently deleted child',
+        dateKind: 'allday',
+        dueDate: '2026-06-10',
+        reminders: [{ kind: 'allday', daysBefore: 0, atTime: '08:00' }],
+      })
+    ).json()) as TaskDto;
+
+    const childCascaded = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        parentId: parent.id,
+        title: 'Cascade deleted child',
+        dateKind: 'allday',
+        dueDate: '2026-06-10',
+        reminders: [{ kind: 'allday', daysBefore: 0, atTime: '09:00' }],
+      })
+    ).json()) as TaskDto;
+
+    // Delete childIndependent and then parent at the EXACT same injected instant.
+    currentInstant = Temporal.Instant.from('2026-06-01T09:00:00Z');
+    const delChild = await apiRequest(alice, 'DELETE', `/tasks/${childIndependent.id}`);
+    expect(delChild.status).toBe(200);
+    const delParent = await apiRequest(alice, 'DELETE', `/tasks/${parent.id}`);
+    expect(delParent.status).toBe(200);
+    const delParentBody = (await delParent.json()) as DeleteTaskResponse;
+
+    // Restore parent 10 s later: only parent + childCascaded come back; childIndependent stays deleted with 0 pending jobs.
+    currentInstant = currentInstant.add({ seconds: 10 });
+    const restoreRes = await apiRequest(alice, 'POST', `/tasks/${parent.id}/restore`, {
+      version: delParentBody.version,
+    });
+    expect(restoreRes.status).toBe(200);
+    const restored = (await restoreRes.json()) as TaskDto;
+    expect(restored.subtasks.map((s) => s.id)).toEqual([childCascaded.id]);
+
+    expect((await apiRequest(alice, 'GET', `/tasks/${childIndependent.id}`)).status).toBe(404);
+    expect(
+      (await queryReminderJobs(childIndependent.id)).filter((j) => j.status === 'pending'),
+    ).toHaveLength(0);
+    expect(
+      (await queryReminderJobs(childCascaded.id)).filter((j) => j.status === 'pending'),
+    ).toHaveLength(1);
+    expect((await queryReminderJobs(parent.id)).filter((j) => j.status === 'pending')).toHaveLength(
+      1,
+    );
+  });
+
   it('enforces 5-reminder limit, reminder/date-kind mismatch 400, and reminder CRUD', async () => {
     const noDateRes = await apiRequest(alice, 'POST', '/tasks', {
       listId: alice.inboxId,

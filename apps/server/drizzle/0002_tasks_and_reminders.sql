@@ -81,6 +81,7 @@ CREATE TABLE "tasks" (
 	"series_start" date,
 	"occurrence_count" integer DEFAULT 0 NOT NULL,
 	"create_fingerprint" text,
+	"delete_batch_id" uuid,
 	"search_vector" "tsvector" GENERATED ALWAYS AS (setweight(to_tsvector('simple', coalesce("title", '')), 'A') || setweight(to_tsvector('simple', coalesce("description", '')), 'B')) STORED NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -95,7 +96,8 @@ CREATE TABLE "tasks" (
 	CONSTRAINT "tasks_repeat_from_check" CHECK ("tasks"."repeat_from" IS NULL OR "tasks"."repeat_from" IN ('due', 'completion')),
 	CONSTRAINT "tasks_occurrence_count_check" CHECK ("tasks"."occurrence_count" >= 0),
 	CONSTRAINT "tasks_date_consistency_check" CHECK (("tasks"."date_kind" = 'none' AND "tasks"."due_date" IS NULL AND "tasks"."due_time" IS NULL AND "tasks"."time_zone" IS NULL AND "tasks"."due_at" IS NULL) OR ("tasks"."date_kind" = 'allday' AND "tasks"."due_date" IS NOT NULL AND "tasks"."due_time" IS NULL AND "tasks"."time_zone" IS NULL AND "tasks"."due_at" IS NULL) OR ("tasks"."date_kind" = 'datetime' AND "tasks"."due_date" IS NOT NULL AND "tasks"."due_time" IS NOT NULL AND (("tasks"."time_zone" IS NULL AND "tasks"."due_at" IS NULL) OR ("tasks"."time_zone" IS NOT NULL AND "tasks"."due_at" IS NOT NULL)))),
-	CONSTRAINT "tasks_recurrence_consistency_check" CHECK (("tasks"."rrule" IS NULL AND "tasks"."repeat_from" IS NULL AND "tasks"."series_start" IS NULL) OR ("tasks"."rrule" IS NOT NULL AND "tasks"."repeat_from" IS NOT NULL AND "tasks"."series_start" IS NOT NULL AND "tasks"."date_kind" <> 'none'))
+	CONSTRAINT "tasks_recurrence_consistency_check" CHECK (("tasks"."rrule" IS NULL AND "tasks"."repeat_from" IS NULL AND "tasks"."series_start" IS NULL) OR ("tasks"."rrule" IS NOT NULL AND "tasks"."repeat_from" IS NOT NULL AND "tasks"."series_start" IS NOT NULL AND "tasks"."date_kind" <> 'none')),
+	CONSTRAINT "tasks_delete_batch_consistency_check" CHECK ("tasks"."deleted_at" IS NOT NULL OR "tasks"."delete_batch_id" IS NULL)
 );
 --> statement-breakpoint
 ALTER TABLE "checklist_items" ADD CONSTRAINT "checklist_items_task_id_tasks_id_fk" FOREIGN KEY ("task_id") REFERENCES "public"."tasks"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

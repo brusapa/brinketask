@@ -79,6 +79,9 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   - `series_start date null` (the series' original DTSTART, base for COUNT)
   - `occurrence_count integer not null default 0` (consumed occurrences, for COUNT)
 - `create_fingerprint text null` (SHA-256 of canonical normalized `POST /tasks` payload for idempotent retries)
+- `delete_batch_id uuid null` (shared UUIDv7 recorded on a soft-deleted task and any subtasks cascade-deleted in
+  the same operation so restore only resurrects children from that delete; cleared on restore;
+  CHECK `deleted_at IS NOT NULL OR delete_batch_id IS NULL`)
 - `search_vector tsvector` STORED generated column over title + description (GIN index); trigram index on
   title. The checklist is searched with `EXISTS (… ILIKE …)` (no triggers).
 - Indexes (partial WHERE deleted_at IS NULL): (list_id, status, sort_key), (list_id, due_date), (parent_id),

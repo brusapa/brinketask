@@ -41,7 +41,7 @@ import {
   type UpdateReminderInput,
   type UpdateTaskInput,
 } from '@brinketask/core';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { databaseErrorCode, databaseErrorConstraint } from '../db/errors.js';
 import {
@@ -54,6 +54,7 @@ import {
   tasks,
   users,
 } from '../db/schema.js';
+import { uuidv7 } from '../db/uuid.js';
 import {
   dbTimestampToInstant,
   formatDbTimestampIso,
@@ -1163,16 +1164,22 @@ export async function deleteTask(
 
     const nowTs = instantToDbTimestamp(now);
     const nextVersion = task.version + 1;
+    const deleteBatchId = uuidv7();
 
     await tx
       .update(tasks)
-      .set({ deletedAt: nowTs, updatedAt: nowTs, version: nextVersion })
+      .set({ deletedAt: nowTs, deleteBatchId, updatedAt: nowTs, version: nextVersion })
       .where(eq(tasks.id, task.id));
 
     if (subtasks.length > 0) {
       await tx
         .update(tasks)
-        .set({ deletedAt: nowTs, updatedAt: nowTs, version: sql`${tasks.version} + 1` })
+        .set({
+          deletedAt: nowTs,
+          deleteBatchId,
+          updatedAt: nowTs,
+          version: sql`${tasks.version} + 1`,
+        })
         .where(
           inArray(
             tasks.id,
@@ -1227,18 +1234,26 @@ export async function restoreTask(
 
     const userSettings = await readUserSettingsForShare(tx, userId);
     const nowTs = instantToDbTimestamp(now);
-    const deletedAtTs = task.deletedAt;
 
-    const deletedSubtasks = await tx
-      .select()
-      .from(tasks)
-      .where(and(eq(tasks.parentId, task.id), eq(tasks.deletedAt, deletedAtTs)))
-      .orderBy(asc(tasks.id))
-      .for('update');
+    const deletedSubtasks =
+      task.deleteBatchId !== null
+        ? await tx
+            .select()
+            .from(tasks)
+            .where(
+              and(
+                eq(tasks.parentId, task.id),
+                isNotNull(tasks.deletedAt),
+                eq(tasks.deleteBatchId, task.deleteBatchId),
+              ),
+            )
+            .orderBy(asc(tasks.id))
+            .for('update')
+        : [];
 
     const [restored] = await tx
       .update(tasks)
-      .set({ deletedAt: null, updatedAt: nowTs, version: task.version + 1 })
+      .set({ deletedAt: null, deleteBatchId: null, updatedAt: nowTs, version: task.version + 1 })
       .where(eq(tasks.id, task.id))
       .returning();
     if (!restored) throw notFound();
@@ -1247,7 +1262,7 @@ export async function restoreTask(
     for (const sub of deletedSubtasks) {
       const [restoredSub] = await tx
         .update(tasks)
-        .set({ deletedAt: null, updatedAt: nowTs, version: sub.version + 1 })
+        .set({ deletedAt: null, deleteBatchId: null, updatedAt: nowTs, version: sub.version + 1 })
         .where(eq(tasks.id, sub.id))
         .returning();
       if (restoredSub) restoredSubtasks.push(restoredSub);
