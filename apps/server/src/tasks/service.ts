@@ -2144,6 +2144,15 @@ export async function snoozeReminder(
       throw conflict('stale_occurrence');
     }
 
+    // Never move a not-yet-fired reminder earlier: accept only dispatching/done jobs or pending
+    // jobs whose fire_at has already been reached (<= now).
+    if (
+      sourceJob.status === 'pending' &&
+      Temporal.Instant.compare(dbTimestampToInstant(sourceJob.fireAt), now) > 0
+    ) {
+      throw conflict('not_fired');
+    }
+
     return snoozeFromJobInTx(tx, {
       userId,
       task,

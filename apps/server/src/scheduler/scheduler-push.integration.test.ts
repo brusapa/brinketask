@@ -1881,4 +1881,65 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     `;
     expect(children2).toHaveLength(1);
   });
+
+  it('app snooze rejects not-yet-fired pending jobs with 409 not_fired (with and without jobId) without moving them earlier', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z'); // 09:00 Europe/Madrid
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Evening reminder',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '18:00', // 16:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await taskRes.json()) as TaskDto;
+    const remId = task.reminders[0]!.id;
+    const [futureJob] = await sql<{ id: string; fire_at: Date; status: string }[]>`
+      SELECT id, fire_at, status FROM reminder_jobs WHERE task_id = ${task.id}
+    `;
+    expect(futureJob?.status).toBe('pending');
+    expect(futureJob?.fire_at.toISOString()).toBe('2026-06-01T16:00:00.000Z');
+
+    // Without jobId at 07:00Z (9 h before fire_at) -> 409 not_fired.
+    const resWithoutId = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task.id}/reminders/${remId}/snooze`,
+      { preset: '10m' },
+    );
+    expect(resWithoutId.status).toBe(409);
+    expect(await resWithoutId.json()).toEqual({ error: 'not_fired' });
+
+    // With explicit jobId at 07:00Z -> 409 not_fired.
+    const resWithId = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task.id}/reminders/${remId}/snooze`,
+      { preset: '10m', jobId: futureJob!.id },
+    );
+    expect(resWithId.status).toBe(409);
+    expect(await resWithId.json()).toEqual({ error: 'not_fired' });
+
+    // Original future job is untouched and 0 snooze children were created.
+    const jobsAfterReject = await sql<{ id: string; status: string; fire_at: Date }[]>`
+      SELECT id, status, fire_at FROM reminder_jobs WHERE task_id = ${task.id}
+    `;
+    expect(jobsAfterReject).toHaveLength(1);
+    expect(jobsAfterReject[0]!.id).toBe(futureJob!.id);
+    expect(jobsAfterReject[0]!.status).toBe('pending');
+    expect(jobsAfterReject[0]!.fire_at.toISOString()).toBe('2026-06-01T16:00:00.000Z');
+
+    // Once clock reaches fire_at (16:00Z), app snooze is accepted.
+    currentInstant = Temporal.Instant.from('2026-06-01T16:00:00Z');
+    const resAtFire = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task.id}/reminders/${remId}/snooze`,
+      { preset: '10m' },
+    );
+    expect(resAtFire.status).toBe(200);
+    const bodyAtFire = (await resAtFire.json()) as SnoozeReminderResponse;
+    expect(bodyAtFire.status).toBe('snoozed');
+    expect(bodyAtFire.fireAt).toBe('2026-06-01T16:10:00Z');
+  });
 });
