@@ -42,7 +42,7 @@ import {
 } from '@brinketask/core';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { databaseErrorCode } from '../db/errors.js';
+import { databaseErrorCode, databaseErrorConstraint } from '../db/errors.js';
 import {
   checklistItems,
   listMembers,
@@ -585,23 +585,22 @@ export async function createTask(
         mapDomainError(err);
       }
 
-      // Idempotency check when client provides an explicit UUIDv7 `id`.
+      // Idempotency check when client provides an explicit UUIDv7 `id` (scoped by membership).
       if (input.id !== undefined) {
-        const [existing] = await tx.select().from(tasks).where(eq(tasks.id, input.id)).limit(1);
+        const membershipCondition = sql`EXISTS (
+          SELECT 1 FROM list_members lm
+          JOIN lists l ON l.id = lm.list_id
+          WHERE lm.list_id = ${tasks.listId}
+            AND lm.user_id = ${userId}
+            AND l.deleted_at IS NULL
+        )`;
+        const [existing] = await tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, input.id), membershipCondition))
+          .limit(1);
         if (existing) {
-          const [member] = await tx
-            .select({ role: listMembers.role })
-            .from(listMembers)
-            .innerJoin(lists, eq(lists.id, listMembers.listId))
-            .where(
-              and(
-                eq(listMembers.listId, existing.listId),
-                eq(listMembers.userId, userId),
-                isNull(lists.deletedAt),
-              ),
-            )
-            .limit(1);
-          if (!member || existing.deletedAt !== null) {
+          if (existing.deletedAt !== null) {
             throw conflict('id_conflict');
           }
           const [hydrated] = await hydrateTasks(tx, [existing]);
@@ -707,9 +706,58 @@ export async function createTask(
   try {
     return await attempt();
   } catch (error) {
-    // Handle concurrent duplicate POST with the same client-generated UUIDv7 id cleanly.
-    if (input.id !== undefined && databaseErrorCode(error) === '23505') {
-      return attempt();
+    // Handle `tasks_pkey` unique violation (concurrent same-user retry or foreign task ID).
+    if (
+      input.id !== undefined &&
+      databaseErrorCode(error) === '23505' &&
+      databaseErrorConstraint(error) === 'tasks_pkey'
+    ) {
+      return db.transaction(async (tx) => {
+        let resolvedListId: string;
+        if (input.parentId !== null) {
+          const parentMembership = sql`EXISTS (
+            SELECT 1 FROM list_members lm
+            JOIN lists l ON l.id = lm.list_id
+            WHERE lm.list_id = ${tasks.listId}
+              AND lm.user_id = ${userId}
+              AND l.deleted_at IS NULL
+          )`;
+          const [parent] = await tx
+            .select({ listId: tasks.listId })
+            .from(tasks)
+            .where(and(eq(tasks.id, input.parentId), isNull(tasks.deletedAt), parentMembership))
+            .limit(1);
+          if (!parent) throw notFound();
+          resolvedListId = parent.listId;
+        } else {
+          resolvedListId = input.listId!;
+        }
+
+        const membershipCondition = sql`EXISTS (
+          SELECT 1 FROM list_members lm
+          JOIN lists l ON l.id = lm.list_id
+          WHERE lm.list_id = ${tasks.listId}
+            AND lm.user_id = ${userId}
+            AND l.deleted_at IS NULL
+        )`;
+        const [existing] = await tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, input.id!), membershipCondition))
+          .limit(1);
+        if (!existing) {
+          // Exists in DB (tasks_pkey) but belongs to a list the caller cannot see.
+          throw notFound();
+        }
+        if (existing.deletedAt !== null) {
+          throw conflict('id_conflict');
+        }
+        const [hydrated] = await hydrateTasks(tx, [existing]);
+        if (hydrated && matchesIdempotentCreate(hydrated, input, resolvedListId)) {
+          return { task: hydrated, created: false };
+        }
+        throw conflict('id_conflict');
+      });
     }
     throw error;
   }

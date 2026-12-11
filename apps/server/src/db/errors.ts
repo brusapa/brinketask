@@ -44,6 +44,7 @@ export async function dbOperation<T>(operation: DbOperation, fn: () => PromiseLi
 }
 
 const CODE = /^[A-Za-z0-9_]{1,40}$/;
+const CONSTRAINT_NAME = /^[A-Za-z0-9_]{1,63}$/;
 
 /** The SQLSTATE or driver code found in an error or its causes, if any. */
 export function databaseErrorCode(error: unknown): string | undefined {
@@ -51,6 +52,18 @@ export function databaseErrorCode(error: unknown): string | undefined {
   for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
     const code = (current as Error & { code?: unknown }).code;
     if (typeof code === 'string' && CODE.test(code)) return code;
+    current = current.cause;
+  }
+  return undefined;
+}
+
+/** The PostgreSQL constraint name found in an error or its causes, if any. */
+export function databaseErrorConstraint(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    const record = current as Error & { constraint_name?: unknown; constraint?: unknown };
+    const name = record.constraint_name ?? record.constraint;
+    if (typeof name === 'string' && CONSTRAINT_NAME.test(name)) return name;
     current = current.cause;
   }
   return undefined;

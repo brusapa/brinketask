@@ -1107,6 +1107,7 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     const crossUserCases: Array<[string, string, unknown?]> = [
       ['GET', `/lists/${alice.inboxId}/tasks`],
       ['POST', '/tasks', { listId: alice.inboxId, title: 'Injected' }],
+      ['POST', '/tasks', { id: aliceTask.id, listId: bob.inboxId, title: 'Foreign task ID' }],
       ['POST', '/tasks', { parentId: aliceTask.id, title: 'Injected subtask' }],
       ['GET', `/tasks/${aliceTask.id}`],
       ['PATCH', `/tasks/${aliceTask.id}`, { version: aliceTask.version, title: 'Hijack' }],
@@ -1138,6 +1139,12 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
       expect(res.status, `${method} ${path} should return 404 to Bob`).toBe(404);
       expect(await res.json()).toEqual({ error: 'not_found' });
     }
+
+    // Verify the foreign-ID POST did not create anything in Bob's Inbox.
+    const bobInboxTasks = (await (
+      await apiRequest(bob, 'GET', `/lists/${bob.inboxId}/tasks`)
+    ).json()) as TasksResponse;
+    expect(bobInboxTasks.tasks.map((t) => t.id)).toEqual([bobTask.id]);
   });
 
   it('concurrency: two parallel completes of the same occurrence produce exactly one completion', async () => {
