@@ -13,12 +13,18 @@ export type ErrorKind =
   | 'unauthenticated'
   | 'not_found'
   | 'validation'
+  | 'id_conflict'
+  | 'invalid_title'
+  | 'title_too_long'
+  | 'description_too_long'
+  | 'invalid_priority'
+  | 'invalid_date'
   | 'cannot_restore'
   | 'cannot_undo'
   | 'failed';
 export class ApiError extends Error {
-  constructor(readonly kind: ErrorKind) {
-    super(kind);
+  constructor(readonly kind: ErrorKind, readonly status: number, readonly code: string = kind) {
+    super(code);
   }
 }
 
@@ -36,14 +42,27 @@ async function request<T>(
       : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (!response.ok) {
-    if (response.status === 401) throw new ApiError('unauthenticated');
-    if (response.status === 404) throw new ApiError('not_found');
-    if (response.status === 400) throw new ApiError('validation');
+    const { status } = response;
     const payload: unknown = await response.json().catch(() => null);
-    const code = payload && typeof payload === 'object' && 'error' in payload && payload.error;
-    if (code === 'version_conflict' || code === 'cannot_restore' || code === 'cannot_undo')
-      throw new ApiError(code);
-    throw new ApiError('failed');
+    const code = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+      ? payload.error : undefined;
+    if (status === 401) throw new ApiError('unauthenticated', status, code);
+    if (status === 404) throw new ApiError('not_found', status, code);
+    if (status === 409 && (code === 'id_conflict' || code === 'version_conflict' || code === 'cannot_restore' || code === 'cannot_undo'))
+      throw new ApiError(code, status);
+    if (status === 400) {
+      switch (code) {
+        case 'invalid_title':
+        case 'title_too_long':
+        case 'description_too_long':
+        case 'invalid_priority':
+        case 'invalid_date':
+          throw new ApiError(code, status);
+        default:
+          throw new ApiError('validation', status, code);
+      }
+    }
+    throw new ApiError('failed', status, code);
   }
   return schema.parse(await response.json());
 }

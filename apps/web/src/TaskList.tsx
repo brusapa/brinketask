@@ -86,7 +86,13 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
     void run(async () => {
       if (pendingCreate.current?.title !== trimmed)
         pendingCreate.current = { title: trimmed, id: api.newTaskId(), listId: list.id };
-      replace(await api.create(pendingCreate.current));
+      try {
+        replace(await api.create(pendingCreate.current));
+      } catch (e) {
+        if (e instanceof api.ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)
+          pendingCreate.current = null;
+        throw e;
+      }
       pendingCreate.current = null;
       setTitle('');
       notify(undefined);

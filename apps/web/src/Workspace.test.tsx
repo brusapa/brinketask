@@ -143,6 +143,28 @@ it('submits one UUIDv7 create and reuses the body after an uncertain result', as
   const body = { title: 'New draft', listId, id };
   expect(mutations.mock.calls).toEqual(Array(2).fill(['/api/v1/tasks', 'POST', body]));
 });
+it.each([
+  [409, 'id_conflict', 'This task ID is already in use.'],
+  [400, 'invalid_title', 'Enter a task title.'],
+  [400, 'unknown_field', 'Check the task fields'],
+  [404, 'not_found', 'This item is no longer available.'],
+] as const)('uses a fresh UUIDv7 after a definitive %s %s rejection', async (status, error, message) => {
+  await workspace([]);
+  mutations.mockReturnValueOnce(Response.json({ error }, { status }))
+    .mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.change(input, { target: { value: 'New draft' } });
+  fireEvent.submit(input.closest('form')!);
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(message));
+  fireEvent.submit(input.closest('form')!);
+  await screen.findByText('New draft');
+  const ids = mutations.mock.calls.map(([, , body]) => body.id);
+  expect(ids).toHaveLength(2);
+  expect(ids[1]).toMatch(/^019b76da-a800-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(ids[1]).not.toBe(ids[0]);
+  expect(mutations.mock.calls).toEqual(ids.map((id) => ['/api/v1/tasks', 'POST', { id, title: 'New draft', listId }]));
+});
+
 it('completes and undoes once using the returned completion id', async () => {
   await workspace();
   mutations
@@ -359,6 +381,12 @@ it('resolves all static and parameterized translation keys used by the shell', a
     ...['0', '1', '3', '5'].map((k) => 'priority.p' + k),
     ...[
       'failed',
+      'id_conflict',
+      'invalid_title',
+      'title_too_long',
+      'description_too_long',
+      'invalid_priority',
+      'invalid_date',
       'validation',
       'not_found',
       'version_conflict',
