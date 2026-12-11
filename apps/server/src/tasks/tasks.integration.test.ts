@@ -499,6 +499,21 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(diffChildRetry.status).toBe(409);
     expect(await diffChildRetry.json()).toEqual({ error: 'id_conflict' });
 
+    // `listId` is compared as sent: omitting it and sending the parent's list are different payloads.
+    const childRetryWithOriginalParentList = await apiRequest(alice, 'POST', '/tasks', {
+      ...childPayload,
+      listId: alice.inboxId,
+    });
+    expect(childRetryWithOriginalParentList.status).toBe(409);
+    expect(await childRetryWithOriginalParentList.json()).toEqual({ error: 'id_conflict' });
+
+    const childRetryWithCurrentParentList = await apiRequest(alice, 'POST', '/tasks', {
+      ...childPayload,
+      listId: secondListId,
+    });
+    expect(childRetryWithCurrentParentList.status).toBe(409);
+    expect(await childRetryWithCurrentParentList.json()).toEqual({ error: 'id_conflict' });
+
     // (b) Delete the parent (cascade-deleting the child); retrying the identical child payload returns 409 id_conflict.
     const delParentRes = await apiRequest(alice, 'DELETE', `/tasks/${parent.id}`);
     expect(delParentRes.status).toBe(200);
