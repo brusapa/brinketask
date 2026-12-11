@@ -24,6 +24,13 @@ let
     else
       toString value;
 
+  # Environment variables owned by dedicated, typed options.
+  reservedSettings = builtins.filter (name: cfg.settings ? ${name}) [
+    "HOST"
+    "PORT"
+    "BRINKETASK_PUBLIC_URL"
+  ];
+
   localDatabaseUrl = "postgresql://${cfg.database.user}@/${cfg.database.name}?host=/run/postgresql";
 
   environment = {
@@ -67,13 +74,16 @@ in
     };
 
     environmentFile = mkOption {
-      type = types.nullOr types.path;
+      # externalPath: an absolute path string outside the Nix store. Path literals such as
+      # ./secrets.env are rejected because Nix would copy them into the world-readable store.
+      type = types.nullOr types.externalPath;
       default = null;
       example = "/run/secrets/brinketask.env";
       description = ''
-        File with additional environment variables, typically secrets (for example
-        `DATABASE_URL`). Loaded by systemd, so it is never copied to the Nix store. Compatible with
-        sops-nix and agenix.
+        Absolute path, as a string, of a file with additional environment variables, typically
+        secrets (for example `DATABASE_URL`). systemd reads it when the service starts, so its
+        contents never enter the Nix store. Nix path literals (`./secrets.env`) and store paths are
+        rejected. Compatible with sops-nix and agenix (pass their `.path` string).
       '';
     };
 
@@ -95,6 +105,9 @@ in
         Extra environment variables for the service (see the configuration reference in the
         README). Do not put secrets here: they would end up in the world-readable Nix store; use
         {option}`services.brinketask.environmentFile` instead. Booleans become `true`/`false`.
+        `HOST`, `PORT` and `BRINKETASK_PUBLIC_URL` are rejected: use the
+        {option}`services.brinketask.host`, {option}`services.brinketask.port` and
+        {option}`services.brinketask.publicUrl` options.
       '';
     };
 
@@ -119,9 +132,9 @@ in
         type = types.str;
         default = "brinketask";
         description = ''
-          Database role (and system user the service runs as) when
-          {option}`services.brinketask.database.createLocally` is true. Peer authentication requires
-          both names to match.
+          Name of the (dynamic) system user and group the service always runs as. When
+          {option}`services.brinketask.database.createLocally` is true it is also the PostgreSQL
+          role that is created and used, since peer authentication requires both names to match.
         '';
       };
     };
@@ -135,6 +148,10 @@ in
 
   config = mkIf cfg.enable {
     assertions = [
+      {
+        assertion = reservedSettings == [ ];
+        message = "services.brinketask.settings must not set ${lib.concatStringsSep ", " reservedSettings}; use the dedicated options (host, port, publicUrl).";
+      }
       {
         assertion = cfg.database.createLocally -> cfg.database.name == cfg.database.user;
         message = "services.brinketask.database: name and user must be equal when createLocally is true (ensureDBOwnership).";
