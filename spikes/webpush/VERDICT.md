@@ -15,40 +15,78 @@ The probe queues a real encrypted push for ten seconds later, closes the tab, an
 
 ### Recorded test output
 
+`node --test action.test.js`
+
 ```text
-✔ worker payloadand competing cookie-free actions (10173.23149ms)
-chromium 160.0.8195.19 Secure context: true | Notification.maxActions: 2 SW ready
-Cookie echo: secure-sid=spike; __Host-sid=spike
-Same-tag notifications: [{"body":"second","actions":["complete","snooze"],"renotify":true}]
-Subscription provider https://jmt17.google.com
-Subscription: Subscribed
-Push accepted 3b9590e8-b02d-4d22-99b7-930b4a3b21c3 1 201
-After tab closure: push event true notifications [ 'Test delivery 1' ]
-✔ chromium localhost probes (24861.288321ms)
-firefox 162.0 Secure context: true | Notification.maxActions: 2 SW ready
-Cookie echo: secure-sid=spike; __Host-sid=spike
-Same-tag notifications: {"error":"[Exception... \"Failure\"  nsresult: \"0x80004005 (NS_ERROR_FAILURE)\"  location: \"<unknown>\"  data: no]","permission":"granted"}
-Subscription provider https://updates.push.services.mozilla.com
-Subscription: Subscribed
-Push accepted d6647704-03d3-4082-9033-9a175ae949f0 1 201
-After tab closure: push event true notifications []
-✔ firefox localhost probes (22940.351499ms)
-ℹ Native notification not confirmed. See provider and worker observations.
-ℹ tests 3
+✔ worker payload and competing cookie-free actions (168.378603ms)
+✔ provider 404 removes subscription and cancels repeat (5313.027521ms)
+✔ provider 410 removes subscription and cancels repeat (5313.650028ms)
+✔ expired unused token is rejected (116.101546ms)
+✔ malformed bodies and invalid subscriptions return 400 (113.090469ms)
+✔ partial VAPID configuration explains the required pair (174.362382ms)
+✔ Web Push encrypts the action token and signs the provider request offline (6.6286ms)
+✔ failed actions show feedback and display failures settle the worker event (2.185612ms)
+ℹ tests 8
 ℹ suites 0
-ℹ pass 3
+ℹ pass 8
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 48140.714408
+ℹ duration_ms 11285.432351
+```
+
+`node --test *.test.js`
+
+```text
+✔ worker payload and competing cookie-free actions (171.908031ms)
+✔ provider 404 removes subscription and cancels repeat (5320.152712ms)
+✔ provider 410 removes subscription and cancels repeat (5326.268028ms)
+✔ expired unused token is rejected (111.971463ms)
+✔ malformed bodies and invalid subscriptions return 400 (116.082041ms)
+✔ partial VAPID configuration explains the required pair (176.77965ms)
+✔ Web Push encrypts the action token and signs the provider request offline (8.386718ms)
+✔ failed actions show feedback and display failures settle the worker event (1.980617ms)
+chromium 160.0.8195.19 Secure context: true | Notification.maxActions: 2 SW ready
+Cookie echo: secure-sid=spike; __Host-sid=spike
+Same-tag notifications: [{"body":"second","actions":["complete","snooze"],"renotify":true}]
+Subscription provider Google
+Subscription: Subscribed
+Push accepted ea02749e-8557-4931-bb1c-1a244b8c6281 1 201
+After tab closure: push event true notifications [ 'Test delivery 1' ]
+✔ chromium localhost probes (26069.356201ms)
+firefox 162.0 Secure context: true | Notification.maxActions: 2 SW ready
+Cookie echo: secure-sid=spike; __Host-sid=spike
+Same-tag notifications: {"error":"[Exception... \"Failure\"  nsresult: \"0x80004005 (NS_ERROR_FAILURE)\"  location: \"<unknown>\"  data: no]","permission":"granted"}
+▶ firefox localhost probes
+  ✔ same-tag notification display (0.301493ms) # Headless Firefox cannot display the native notification
+Subscription provider Mozilla
+Subscription: Subscribed
+Push accepted f6c45b8c-d82b-48f9-8eda-5a2e7f016c95 1 201
+After tab closure: push event true notifications []
+✔ firefox localhost probes (23379.606718ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 1
+ℹ duration_ms 49808.180072
 ```
 
 ## Cookie-free actions
 
 Both browsers use the same worker. In a transport-fixture test the server issued a real token, the worker built the notification from the captured payload, and two competing worker click handlers posted Complete and Snooze with `credentials: 'omit'` to the live HTTP endpoint. Both returned HTTP 200. One returned `handled` and the other `already handled`. An unknown token returned 401 and an unsupported action returned 400. This establishes cookie-free authorization and single consumption for the single-process spike. A native click from either browser still requires desktop verification.
 
-Use Hono and `web-push` for the Node prototype. The latter handles VAPID key generation, signing, payload encryption and provider requests. A provider acceptance is a delivery-log event. Only the worker and the desktop observer can establish that a notification was displayed. Each test send represents one reminder on one device, with a 24-hour token stored by hash. A repeat send shares the tag and token. Device registrations, action effects and jobs live in memory. Production still needs persistent job/generation checks and transactional cross-device consumption as specified in the data model.
+## Limitations / do not copy into phase 1
+
+- **Action tokens.** The spike stores a token hash, tag, expiry and effect in memory. It checks expiry before replay, applies a global action list and reuses the token for a repeated send. SPEC §5.6 and DATA-MODEL `notification_action_tokens` bind each token to the user, notification and current task generation, and store its `allowed_actions`. Production issues per-device sibling tokens, consumes the winning token and applies its effect in one transaction, and invalidates the siblings. A used token returns “already handled” even after expiry.
+- **Subscriptions and delivery history.** The spike deletes a registration on provider 404 or 410. Production sets `revoked_at` so delivery history can still reference the subscription. Provider acceptance records the send outcome. The worker receipt establishes decryption, and desktop observation establishes visible rendering.
+- **VAPID configuration.** The spike generates a pair at startup unless both key variables are set. Production loads persistent `BRINKETASK_VAPID_*` settings through the environment or their `_FILE` variants. Rotating the key pair invalidates all existing subscriptions and requires each device to subscribe again.
+- **Outbound request policy.** The spike limits endpoints to its test providers. Production needs no hostname allowlist because fixed provider lists exclude Edge, Safari and future UnifiedPush deployments. Require HTTPS, resolve the host, reject loopback, private, link-local and reserved addresses for IPv4 and IPv6, and connect only to a validated address. Cap payload size, use short timeouts and disable redirects.
+- **Library choice.** Use `web-push` for this Node prototype. It provides VAPID generation and signing, encrypted payloads and provider requests in one tested implementation. A WebCrypto-based alternative could reduce dependency and legacy API exposure. The pinned release uses older crypto dependencies and legacy URL parsing, so reassess maintenance and runtime compatibility before production adoption.
+- **Headless verification.** The Firefox display subtest marks the observed `NS_ERROR_FAILURE` with `t.todo`; closed-tab receipt is still required. Both browsers fail on subscription errors or timeouts by default. Setting `ALLOW_OFFLINE_SKIP=1` explicitly permits skipping the subscription-dependent probe.
 
 ## Bruno's desktop check
 
