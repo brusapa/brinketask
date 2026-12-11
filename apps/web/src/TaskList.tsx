@@ -169,7 +169,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                     disabled={busy}
                     onChange={() => complete(row)}
                   />
-                  <button onClick={() => select(row.id)}>
+                  <button aria-current={selected === row.id ? true : undefined} onClick={() => select(row.id)}>
                     {row.title}
                     {row.dueDate && <small>{row.dueDate}</small>}
                   </button>

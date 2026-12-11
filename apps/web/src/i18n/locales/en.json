@@ -14,6 +14,7 @@
     "signOutError": "Could not sign out. Please try again."
   },
   "shell": {
+    "sidebar": "Workspace",
     "lists": "My lists",
     "theme": "Appearance",
     "system": "System",

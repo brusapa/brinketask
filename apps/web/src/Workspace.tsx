@@ -41,13 +41,13 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
         </button>
         {t('app.name')}
       </header>
-      <aside className={'sidebar ' + (menu ? 'expanded' : '')}>
-        <h1>
+      <aside aria-label={t('shell.sidebar')} className={'sidebar ' + (menu ? 'expanded' : '')}>
+        <p className="brand">
           <Layers aria-hidden="true" />
           {t('app.name')}
-        </h1>
-        <h2>{t('shell.lists')}</h2>
-        <nav>
+        </p>
+        <h2 id="lists-heading">{t('shell.lists')}</h2>
+        <nav aria-labelledby="lists-heading">
           {lists.map((list) => (
             <button
               key={list.id}
@@ -80,14 +80,16 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
         </footer>
       </aside>
       {error ? (
-        <main role="alert">
-          {t('errors.failed')}{' '}
+        <main>
+          <h1>{t('app.name')}</h1>
+          <span role="alert">
+          {t('errors.failed')}</span>{' '}
           <button onClick={() => retry(attempt + 1)}>{t('shell.retry')}</button>
         </main>
       ) : active ? (
         <TaskList key={active.id} list={active} onExpired={onExpired} />
       ) : (
-        <main role="status">{t('session.loading')}</main>
+        <main><h1>{t('app.name')}</h1><p role="status">{t('session.loading')}</p></main>
       )}
     </div>
   );
