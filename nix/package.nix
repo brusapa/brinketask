@@ -6,7 +6,7 @@
   pnpm_12,
   fetchPnpmDeps,
   pnpmConfigHook,
-  makeWrapper,
+  makeBinaryWrapper,
 }:
 
 let
@@ -45,7 +45,7 @@ stdenv.mkDerivation (finalAttrs: {
     nodejs
     pnpm
     pnpmConfigHook
-    makeWrapper
+    makeBinaryWrapper
   ];
 
   buildPhase = ''
@@ -62,6 +62,8 @@ stdenv.mkDerivation (finalAttrs: {
     mkdir -p $app
     cp -r apps/server/dist apps/server/drizzle $app/
     cp -r apps/web/dist $app/public
+    # A compiled wrapper (makeBinaryWrapper still provides the makeWrapper function), so the
+    # runtime closure and the OCI image contain no shell.
     makeWrapper ${lib.getExe nodejs-slim_24} $out/bin/brinketask \
       --add-flags "--enable-source-maps $app/dist/main.js" \
       --set-default NODE_ENV production \
