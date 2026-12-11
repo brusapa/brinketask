@@ -1,3 +1,4 @@
+import { createECDH, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { normalizeRegionTimeZone } from '@brinketask/core';
@@ -67,6 +68,10 @@ const envSchema = z.object({
       }
       return result.entries;
     }),
+  BRINKETASK_SCHEDULER: booleanFlag(true),
+  BRINKETASK_VAPID_PUBLIC_KEY: z.string().min(1).optional(),
+  BRINKETASK_VAPID_PRIVATE_KEY: z.string().min(1).optional(),
+  BRINKETASK_VAPID_SUBJECT: z.string().min(1).optional(),
 });
 
 /** Settings of the OpenID Connect relying party (see docs/deployment.md). */
@@ -76,6 +81,13 @@ export interface OidcConfig {
   clientSecret: string;
   redirectUri: string;
   allowedGroup: string;
+}
+
+/** VAPID settings for Web Push delivery (see docs/deployment.md). */
+export interface VapidConfig {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
 }
 
 export interface Config {
@@ -92,6 +104,10 @@ export interface Config {
   defaultTimeZone: string;
   /** IPs/CIDRs of reverse proxies whose `X-Forwarded-For` header is trusted. */
   trustProxy: string[];
+  /** Whether the in-process reminder scheduler loop is enabled (default true). */
+  scheduler: boolean;
+  /** VAPID settings for Web Push; `undefined` when none of the VAPID variables are set. */
+  vapid: VapidConfig | undefined;
 }
 
 export class ConfigError extends Error {
@@ -151,6 +167,7 @@ export function loadConfig(env: Env = process.env): Config {
   const data = result.data;
   const publicUrl = data.BRINKETASK_PUBLIC_URL?.replace(/\/+$/, '');
   const oidc = oidcConfig(data, publicUrl, issues);
+  const vapid = vapidConfig(data, issues);
   if (issues.length > 0) throw new ConfigError(issues);
   return {
     host: data.HOST,
@@ -163,7 +180,107 @@ export function loadConfig(env: Env = process.env): Config {
     oidc,
     defaultTimeZone: data.BRINKETASK_DEFAULT_TIME_ZONE,
     trustProxy: data.BRINKETASK_TRUST_PROXY,
+    scheduler: data.BRINKETASK_SCHEDULER,
+    vapid,
   };
+}
+
+const BASE64URL_NO_PADDING = /^[A-Za-z0-9_-]+$/;
+
+function decodeBase64UrlExact(value: string, expectedBytes: number): Buffer | null {
+  if (!BASE64URL_NO_PADDING.test(value)) return null;
+  const buf = Buffer.from(value, 'base64url');
+  if (buf.length !== expectedBytes) return null;
+  // Reject non-canonical trailing bits in base64url encoding.
+  if (buf.toString('base64url') !== value) return null;
+  return buf;
+}
+
+function isValidVapidSubject(subject: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(subject);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'mailto:') {
+    return parsed.pathname.includes('@') && parsed.pathname.length >= 3;
+  }
+  if (parsed.protocol === 'https:') {
+    return parsed.hostname.length > 0;
+  }
+  return false;
+}
+
+function vapidConfig(data: z.infer<typeof envSchema>, issues: string[]): VapidConfig | undefined {
+  const publicKey = data.BRINKETASK_VAPID_PUBLIC_KEY;
+  const privateKey = data.BRINKETASK_VAPID_PRIVATE_KEY;
+  const subject = data.BRINKETASK_VAPID_SUBJECT;
+  if (publicKey === undefined && privateKey === undefined && subject === undefined) {
+    return undefined;
+  }
+  const before = issues.length;
+  if (publicKey === undefined) {
+    issues.push(
+      'BRINKETASK_VAPID_PUBLIC_KEY: is required (set both BRINKETASK_VAPID_PUBLIC_KEY and BRINKETASK_VAPID_PRIVATE_KEY, plus BRINKETASK_VAPID_SUBJECT)',
+    );
+  }
+  if (privateKey === undefined) {
+    issues.push(
+      'BRINKETASK_VAPID_PRIVATE_KEY: is required (or BRINKETASK_VAPID_PRIVATE_KEY_FILE; set both BRINKETASK_VAPID_PUBLIC_KEY and BRINKETASK_VAPID_PRIVATE_KEY, plus BRINKETASK_VAPID_SUBJECT)',
+    );
+  }
+  if (subject === undefined) {
+    issues.push('BRINKETASK_VAPID_SUBJECT: is required (must be a mailto: or https:// URI)');
+  }
+
+  let pubBuf: Buffer | null = null;
+  let privBuf: Buffer | null = null;
+  if (publicKey !== undefined) {
+    pubBuf = decodeBase64UrlExact(publicKey, 65);
+    if (pubBuf === null || pubBuf[0] !== 0x04) {
+      issues.push(
+        'BRINKETASK_VAPID_PUBLIC_KEY: must be an unpadded base64url-encoded 65-byte uncompressed P-256 public key',
+      );
+      pubBuf = null;
+    }
+  }
+  if (privateKey !== undefined) {
+    privBuf = decodeBase64UrlExact(privateKey, 32);
+    if (privBuf === null) {
+      issues.push(
+        'BRINKETASK_VAPID_PRIVATE_KEY: must be an unpadded base64url-encoded 32-byte P-256 private key',
+      );
+    }
+  }
+  if (subject !== undefined && !isValidVapidSubject(subject)) {
+    issues.push('BRINKETASK_VAPID_SUBJECT: must be a valid mailto: or https:// URI');
+  }
+
+  if (pubBuf !== null && privBuf !== null) {
+    try {
+      const ecdh = createECDH('prime256v1');
+      ecdh.setPrivateKey(privBuf);
+      const derivedPublic = ecdh.getPublicKey();
+      if (derivedPublic.length !== pubBuf.length || !timingSafeEqual(derivedPublic, pubBuf)) {
+        issues.push(
+          'BRINKETASK_VAPID_PUBLIC_KEY: does not match BRINKETASK_VAPID_PRIVATE_KEY (key pair mismatch)',
+        );
+      }
+    } catch {
+      issues.push('BRINKETASK_VAPID_PRIVATE_KEY: is not a valid P-256 scalar');
+    }
+  }
+
+  if (
+    issues.length > before ||
+    publicKey === undefined ||
+    privateKey === undefined ||
+    subject === undefined
+  ) {
+    return undefined;
+  }
+  return { publicKey, privateKey, subject };
 }
 
 function oidcConfig(

@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -187,5 +188,117 @@ describe('loadConfig', () => {
     expect(configError({ DATABASE_URL_FILE: join(tmp, 'missing') }).message).toContain(
       'DATABASE_URL_FILE: cannot read',
     );
+  });
+
+  describe('scheduler and VAPID configuration', () => {
+    function generateTestVapidKeys(): { publicKey: string; privateKey: string } {
+      const ecdh = createECDH('prime256v1');
+      ecdh.generateKeys();
+      const priv = ecdh.getPrivateKey();
+      const paddedPriv =
+        priv.length < 32 ? Buffer.concat([Buffer.alloc(32 - priv.length), priv]) : priv;
+      return {
+        publicKey: ecdh.getPublicKey().toString('base64url'),
+        privateKey: paddedPriv.toString('base64url'),
+      };
+    }
+
+    it('defaults scheduler to true and vapid to undefined', () => {
+      const config = loadConfig({ DATABASE_URL: databaseUrl });
+      expect(config.scheduler).toBe(true);
+      expect(config.vapid).toBeUndefined();
+    });
+
+    it('parses BRINKETASK_SCHEDULER=false', () => {
+      const config = loadConfig({ DATABASE_URL: databaseUrl, BRINKETASK_SCHEDULER: 'false' });
+      expect(config.scheduler).toBe(false);
+    });
+
+    it('parses complete VAPID settings and supports BRINKETASK_VAPID_PRIVATE_KEY_FILE', () => {
+      const pair = generateTestVapidKeys();
+      const direct = loadConfig({
+        DATABASE_URL: databaseUrl,
+        BRINKETASK_VAPID_PUBLIC_KEY: pair.publicKey,
+        BRINKETASK_VAPID_PRIVATE_KEY: pair.privateKey,
+        BRINKETASK_VAPID_SUBJECT: 'mailto:admin@example.com',
+      });
+      expect(direct.vapid).toEqual({
+        publicKey: pair.publicKey,
+        privateKey: pair.privateKey,
+        subject: 'mailto:admin@example.com',
+      });
+
+      const keyFile = join(tmp, 'vapid-private-key');
+      writeFileSync(keyFile, `${pair.privateKey}\n`);
+      const fromFile = loadConfig({
+        DATABASE_URL: databaseUrl,
+        BRINKETASK_VAPID_PUBLIC_KEY: pair.publicKey,
+        BRINKETASK_VAPID_PRIVATE_KEY_FILE: keyFile,
+        BRINKETASK_VAPID_SUBJECT: 'https://tasks.example.com',
+      });
+      expect(fromFile.vapid).toEqual({
+        publicKey: pair.publicKey,
+        privateKey: pair.privateKey,
+        subject: 'https://tasks.example.com',
+      });
+    });
+
+    it('rejects setting both BRINKETASK_VAPID_PRIVATE_KEY and its _FILE variant', () => {
+      const pair = generateTestVapidKeys();
+      const keyFile = join(tmp, 'vapid-private-both');
+      writeFileSync(keyFile, pair.privateKey);
+      const err = configError({
+        DATABASE_URL: databaseUrl,
+        BRINKETASK_VAPID_PUBLIC_KEY: pair.publicKey,
+        BRINKETASK_VAPID_PRIVATE_KEY: pair.privateKey,
+        BRINKETASK_VAPID_PRIVATE_KEY_FILE: keyFile,
+        BRINKETASK_VAPID_SUBJECT: 'mailto:admin@example.com',
+      });
+      expect(err.message).toContain(
+        'BRINKETASK_VAPID_PRIVATE_KEY and BRINKETASK_VAPID_PRIVATE_KEY_FILE are both set',
+      );
+    });
+
+    it('rejects partial VAPID configuration naming the required pair', () => {
+      const pair = generateTestVapidKeys();
+
+      const onlyPub = configError({
+        DATABASE_URL: databaseUrl,
+        BRINKETASK_VAPID_PUBLIC_KEY: pair.publicKey,
+      });
+      expect(onlyPub.message).toContain('BRINKETASK_VAPID_PRIVATE_KEY');
+      expect(onlyPub.message).toContain('BRINKETASK_VAPID_PUBLIC_KEY');
+      expect(onlyPub.message).toContain('BRINKETASK_VAPID_SUBJECT');
+
+      const onlyPriv = configError({
+        DATABASE_URL: databaseUrl,
+        BRINKETASK_VAPID_PRIVATE_KEY: pair.privateKey,
+      });
+      expect(onlyPriv.message).toContain('BRINKETASK_VAPID_PUBLIC_KEY');
+      expect(onlyPriv.message).toContain('BRINKETASK_VAPID_PRIVATE_KEY');
+      expect(onlyPriv.message).toContain('BRINKETASK_VAPID_SUBJECT');
+      expect(onlyPriv.message).not.toContain(pair.privateKey);
+
+      const onlySubject = configError({
+        DATABASE_URL: databaseUrl,
+        BRINKETASK_VAPID_SUBJECT: 'mailto:admin@example.com',
+      });
+      expect(onlySubject.message).toContain('BRINKETASK_VAPID_PUBLIC_KEY');
+      expect(onlySubject.message).toContain('BRINKETASK_VAPID_PRIVATE_KEY');
+    });
+
+    it('rejects mismatched VAPID key pairs and invalid subjects without leaking the private key', () => {
+      const pairA = generateTestVapidKeys();
+      const pairB = generateTestVapidKeys();
+      const mismatch = configError({
+        DATABASE_URL: databaseUrl,
+        BRINKETASK_VAPID_PUBLIC_KEY: pairA.publicKey,
+        BRINKETASK_VAPID_PRIVATE_KEY: pairB.privateKey,
+        BRINKETASK_VAPID_SUBJECT: 'http://insecure.example.com',
+      });
+      expect(mismatch.message).toContain('key pair mismatch');
+      expect(mismatch.message).toContain('BRINKETASK_VAPID_SUBJECT: must be a valid mailto:');
+      expect(mismatch.message).not.toContain(pairB.privateKey);
+    });
   });
 });
