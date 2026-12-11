@@ -10,7 +10,8 @@
 #   - ports 8080 and 1411 only listen on 127.0.0.1;
 #   - a second seed.sh run changes nothing;
 #   - with the volumes present, up.sh refuses to start when any secret a volume depends on is
-#     missing (naming the file and changing nothing), and starts again once it is restored.
+#     missing (naming the file and changing nothing), and starts again once it is restored;
+#   - up.sh stops without changing anything when a volume lookup fails with a Podman error.
 # Exits non-zero on any failure. One-time login codes are redacted from the output.
 #
 # Usage: smoke.sh [--skip-build]   (--skip-build is passed to up.sh)
@@ -24,7 +25,7 @@ for arg in "$@"; do
   case $arg in
     --skip-build) up_args+=(--skip-build) ;;
     -h | --help)
-      sed -n '2,16s/^# \{0,1\}//p' "$0"
+      sed -n '2,17s/^# \{0,1\}//p' "$0"
       exit 0
       ;;
     *) die "unknown argument: $arg (see --help)" ;;
@@ -234,6 +235,36 @@ sed 's/^/      | /' "$work/guard.log"
 expect "up.sh succeeds once the secrets are restored" 0 "$status"
 expect "the restored up.sh run kept .state/ and the containers" "$before" "$(state_fingerprint)"
 expect "BrinkeTask /healthz answers 200 after the restored up.sh run" 200 "$(http_status "$APP_LOCAL/healthz")"
+
+# Volume lookup errors: `podman volume exists` exits 1 when the volume is absent and another
+# status (e.g. 125) on a Podman error. A failed lookup must not count as "absent": with a secret
+# missing, up.sh would then generate a replacement for it next to the existing volume. A podman
+# wrapper first on PATH makes every volume lookup fail with 125; up.sh must stop, name the volume
+# and the status, and leave .state/ and the containers untouched.
+printf '\n### Volume lookup error\n'
+mkdir -m 700 "$work/shim"
+cat >"$work/shim/podman" <<SHIM
+#!/usr/bin/env bash
+if [[ \${1-} == volume && \${2-} == exists ]]; then
+  echo 'Error: injected failure (smoke.sh)' >&2
+  exit 125
+fi
+exec $(printf '%q' "$(command -v podman)") "\$@"
+SHIM
+chmod 700 "$work/shim/podman"
+mv -- "$STATE_DIR/pocket-id-encryption-key" "$work/hidden/pocket-id-encryption-key"
+before=$(state_fingerprint)
+status=0
+PATH="$work/shim:$PATH" "$TESTENV_DIR/up.sh" --skip-build >"$work/guard.log" 2>&1 || status=$?
+after=$(state_fingerprint)
+mv -- "$work/hidden/pocket-id-encryption-key" "$STATE_DIR/pocket-id-encryption-key"
+sed 's/^/      | /' "$work/guard.log"
+expect "up.sh fails when a volume lookup fails with status 125" 1 "$status"
+expect "up.sh names the volume and the status" 1 \
+  "$(grep -c "volume $DB_VOLUME exists: .* status 125\$" "$work/guard.log" || true)"
+expect "up.sh with a failed volume lookup generated nothing" 0 \
+  "$(grep -c 'generating' "$work/guard.log" || true)"
+expect "up.sh with a failed volume lookup changed nothing" "$before" "$after"
 
 echo
 if ((failures > 0)); then
