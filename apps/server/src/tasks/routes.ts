@@ -7,6 +7,7 @@ import {
   reorderChecklistInputSchema,
   restoreTaskInputSchema,
   skipTaskInputSchema,
+  snoozeReminderInputSchema,
   undoTaskInputSchema,
   updateChecklistItemInputSchema,
   updateReminderInputSchema,
@@ -34,6 +35,7 @@ import {
   reorderChecklistItems,
   restoreTask,
   skipTask,
+  snoozeReminder,
   undoTaskCompletion,
   updateChecklistItem,
   updateReminder,
@@ -283,6 +285,15 @@ export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
     const taskId = parseUuidParam(c.req.param('id'));
     const reminderId = parseUuidParam(c.req.param('reminderId'));
     const result = await deleteReminder(db, userId, taskId, reminderId, now());
+    return c.json(result, 200);
+  });
+
+  router.post('/tasks/:id/reminders/:reminderId/snooze', async (c) => {
+    const userId = requireUserId(c);
+    const taskId = parseUuidParam(c.req.param('id'));
+    const reminderId = parseUuidParam(c.req.param('reminderId'));
+    const input = await parseJsonBody(c, snoozeReminderInputSchema);
+    const result = await snoozeReminder(db, userId, taskId, reminderId, input, now());
     return c.json(result, 200);
   });
 

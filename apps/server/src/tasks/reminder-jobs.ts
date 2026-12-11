@@ -9,7 +9,7 @@ import {
 } from '@brinketask/core';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { reminderJobs, reminders, tasks } from '../db/schema.js';
+import { notificationDeliveries, reminderJobs, reminders, tasks } from '../db/schema.js';
 import { instantToDbTimestamp, normalizeWallClockTime } from './clock.js';
 
 export type Tx = Pick<Db, 'select' | 'insert' | 'update' | 'delete'>;
@@ -96,13 +96,43 @@ export function toCoreOccurrenceForReminder(task: {
   };
 }
 
-/** Cancels all pending `reminder_jobs` for the given task IDs inside the current transaction. */
+/**
+ * Cancels all pending and in-flight dispatching `reminder_jobs` for the given task IDs inside the
+ * current transaction. Cancelling `'dispatching'` jobs ensures the scheduler's pre-send liveness
+ * check aborts any send for a task that was concurrently edited, completed, or deleted.
+ */
 export async function cancelPendingReminderJobs(tx: Tx, taskIds: readonly string[]): Promise<void> {
   if (taskIds.length === 0) return;
-  await tx
+  const cancelledJobs = await tx
     .update(reminderJobs)
-    .set({ status: 'cancelled' })
-    .where(and(inArray(reminderJobs.taskId, [...taskIds]), eq(reminderJobs.status, 'pending')));
+    .set({ status: 'cancelled', claimExpiresAt: null })
+    .where(
+      and(
+        inArray(reminderJobs.taskId, [...taskIds]),
+        inArray(reminderJobs.status, ['pending', 'dispatching']),
+      ),
+    )
+    .returning({ id: reminderJobs.id });
+
+  if (cancelledJobs.length > 0) {
+    await tx
+      .update(notificationDeliveries)
+      .set({
+        status: 'failed',
+        error: 'job_cancelled',
+        claimExpiresAt: null,
+        nextRetryAt: null,
+      })
+      .where(
+        and(
+          inArray(
+            notificationDeliveries.jobId,
+            cancelledJobs.map((j) => j.id),
+          ),
+          inArray(notificationDeliveries.status, ['pending', 'sending']),
+        ),
+      );
+  }
 }
 
 /**

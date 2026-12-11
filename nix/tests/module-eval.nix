@@ -60,7 +60,7 @@ let
         (evalWith { environmentFile = "secrets.env"; })
         .systemd.services.brinketask.serviceConfig.EnvironmentFile;
 
-    "settings must not override host, port or publicUrl" =
+    "settings must not override host, port, publicUrl, scheduler or push options" =
       lib.all
         (
           name:
@@ -72,6 +72,10 @@ let
           "HOST"
           "PORT"
           "BRINKETASK_PUBLIC_URL"
+          "BRINKETASK_SCHEDULER"
+          "BRINKETASK_VAPID_PUBLIC_KEY"
+          "BRINKETASK_VAPID_SUBJECT"
+          "BRINKETASK_VAPID_PRIVATE_KEY_FILE"
         ];
 
     "settings must not contain DATABASE_URL" =
@@ -82,6 +86,11 @@ let
     "settings must not contain BRINKETASK_OIDC_CLIENT_SECRET" =
       failedAssertions (evalWith {
         settings.BRINKETASK_OIDC_CLIENT_SECRET = "not-a-real-secret";
+      }) != [ ];
+
+    "settings must not contain BRINKETASK_VAPID_PRIVATE_KEY" =
+      failedAssertions (evalWith {
+        settings.BRINKETASK_VAPID_PRIVATE_KEY = "not-a-real-secret";
       }) != [ ];
 
     "every secret variable of the server is rejected in settings" = lib.all (
@@ -95,6 +104,50 @@ let
       failedAssertions (evalWith {
         settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/run/secrets/oidc-client-secret";
       }) == [ ];
+
+    "scheduler.enable defaults to true and can be disabled" =
+      accepted.systemd.services.brinketask.environment.BRINKETASK_SCHEDULER == "true"
+      &&
+        (evalWith {
+          scheduler.enable = false;
+        }).systemd.services.brinketask.environment.BRINKETASK_SCHEDULER == "false";
+
+    "push options accept public key, subject and runtime private key file via LoadCredential" =
+      let
+        configured = evalWith {
+          push = {
+            vapidPublicKey = "test-public-key";
+            vapidSubject = "mailto:admin@example.com";
+            vapidPrivateKeyFile = "/run/secrets/vapid-private.key";
+          };
+        };
+      in
+      failedAssertions configured == [ ]
+      &&
+        configured.systemd.services.brinketask.environment.BRINKETASK_VAPID_PUBLIC_KEY == "test-public-key"
+      &&
+        configured.systemd.services.brinketask.environment.BRINKETASK_VAPID_SUBJECT
+        == "mailto:admin@example.com"
+      &&
+        configured.systemd.services.brinketask.serviceConfig.LoadCredential == [
+          "vapid-private-key:/run/secrets/vapid-private.key"
+        ]
+      &&
+        configured.systemd.services.brinketask.environment.BRINKETASK_VAPID_PRIVATE_KEY_FILE
+        == "/run/credentials/brinketask.service/vapid-private-key";
+
+    "push.vapidPrivateKeyFile rejects path literals, store paths and relative paths" =
+      throws
+        (evalWith { push.vapidPrivateKeyFile = ./module-eval.nix; })
+        .systemd.services.brinketask.serviceConfig.LoadCredential
+      &&
+        throws
+          (evalWith { push.vapidPrivateKeyFile = "${./module-eval.nix}"; })
+          .systemd.services.brinketask.serviceConfig.LoadCredential
+      &&
+        throws
+          (evalWith { push.vapidPrivateKeyFile = "vapid.key"; })
+          .systemd.services.brinketask.serviceConfig.LoadCredential;
   };
 
   failures = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);

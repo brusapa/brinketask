@@ -80,18 +80,62 @@ The identity provider may be down when BrinkeTask starts: discovery is retried o
 `Secure` cookies work because browsers reach BrinkeTask over HTTPS through the reverse proxy
 (or on `http://localhost`, which browsers treat as a secure context).
 
+## Web Push and reminder scheduler
+
+BrinkeTask runs a durable reminder scheduler in the same process (`BRINKETASK_SCHEDULER=true` by
+default) and delivers encrypted Web Push notifications (RFC 8291 `aes128gcm` + RFC 8292 VAPID).
+
+### Generating VAPID keys
+
+BrinkeTask **never** generates VAPID keys at startup. Generate one persistent P-256 key pair per
+deployment:
+
+```sh
+npx web-push generate-vapid-keys
+```
+
+Or with Node.js built-ins (no package install):
+
+```sh
+node -e 'const c=require("node:crypto"),e=c.createECDH("prime256v1");e.generateKeys();const p=e.getPrivateKey();const priv=p.length<32?Buffer.concat([Buffer.alloc(32-p.length),p]):p;console.log("BRINKETASK_VAPID_PUBLIC_KEY="+e.getPublicKey().toString("base64url"));console.log("BRINKETASK_VAPID_PRIVATE_KEY="+priv.toString("base64url"));'
+```
+
+> **Key rotation warning:** Rotating the VAPID key pair invalidates **all** existing browser push
+> subscriptions. Every device will need to subscribe again after rotating keys. Keep the private
+> key secret (use `BRINKETASK_VAPID_PRIVATE_KEY_FILE` or a root-owned `environmentFile`).
+
+### Settings
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BRINKETASK_VAPID_PUBLIC_KEY` | — | Unpadded base64url P-256 public key (65 bytes decoded) |
+| `BRINKETASK_VAPID_PRIVATE_KEY` or `BRINKETASK_VAPID_PRIVATE_KEY_FILE` | — | Unpadded base64url P-256 private key (32 bytes decoded), or a file holding it. Never logged |
+| `BRINKETASK_VAPID_SUBJECT` | — | Contact URI (`mailto:admin@example.com` or `https://tasks.example.com`) |
+| `BRINKETASK_SCHEDULER` | `true` | Enable the in-process reminder scheduler loop. Set to `false` on HTTP-only replicas |
+
+All three VAPID variables must be set together, or none at all; partial VAPID configuration is a
+startup error. Without VAPID keys the server still starts, `/healthz` reports
+`scheduler.status = "unconfigured"` (`push_not_configured`), the scheduler claims no reminder jobs,
+and push endpoints return `503 push_not_configured`.
+
 ## Health and operations
 
 - `GET /livez` — 200 while the process is alive (use for liveness probes).
-- `GET /healthz` — 200 when the database answers `SELECT 1` within 2 seconds, 503 otherwise
-  (use for readiness probes and monitoring). The 503 body only carries a stable code,
-  `database_unreachable` or `timeout`; the underlying error is logged, never returned. At most one
-  check query runs at a time, so frequent probes against a stalled database do not pile up.
-- Logs are JSON lines on stdout (`BRINKETASK_LOG_LEVEL` controls verbosity).
+- `GET /healthz` — checks both PostgreSQL (`SELECT 1` within 2 seconds) and the reminder scheduler:
+  - 200 when DB is reachable and the scheduler is `ok`, `disabled` (`BRINKETASK_SCHEDULER=false`),
+    or `unconfigured` (VAPID keys not set);
+  - 503 when DB is unreachable/timed out, or when the scheduler is enabled and configured and
+    either has not completed a tick for > 60 seconds (`scheduler_stalled`) or has a pending
+    reminder job overdue by > 120 seconds and unclaimed (`overdue_jobs`).
+  The 503 body only carries stable codes; underlying errors stay in the log. At most one DB ping
+  runs at a time, so frequent probes against a stalled database do not pile up.
+- Logs are JSON lines on stdout (`BRINKETASK_LOG_LEVEL` controls verbosity). Secrets, VAPID private
+  keys, action tokens, and full push subscription endpoint URLs are never logged.
 - Database migrations are applied automatically on startup while holding a PostgreSQL advisory
   lock, so several instances can start at the same time. Set `BRINKETASK_MIGRATE=false` to run
   them yourself.
-- `SIGTERM` triggers a graceful shutdown: in-flight requests finish, then the database pool closes.
+- `SIGTERM` triggers a graceful shutdown: in-flight HTTP requests and any active scheduler tick
+  finish before the database pool closes.
 
 ## Docker / Podman
 
@@ -185,8 +229,17 @@ sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, no capabilities, system call
               # nginx below runs on the same host.
               BRINKETASK_TRUST_PROXY = "127.0.0.1";
             };
+            # Optional Web Push (VAPID): public key & subject may be plain options; keep the
+            # private key in vapidPrivateKeyFile (loaded via systemd LoadCredential, so a
+            # root:root 0400 file from sops-nix or agenix works directly with DynamicUser)
+            # or inside environmentFile (never in the Nix store).
+            push = {
+              vapidPublicKey = "<your-base64url-public-key>";
+              vapidSubject = "mailto:admin@example.com";
+              vapidPrivateKeyFile = "/run/secrets/brinketask-vapid-private-key";
+            };
             # Secrets go in a file outside the Nix store, e.g. managed by sops-nix or agenix,
-            # with a line BRINKETASK_OIDC_CLIENT_SECRET=... (later also the VAPID keys):
+            # with BRINKETASK_OIDC_CLIENT_SECRET=... (and optionally BRINKETASK_VAPID_PRIVATE_KEY=...):
             environmentFile = "/run/secrets/brinketask.env";
           };
 
@@ -221,7 +274,11 @@ new pnpm dependency hash if your nixpkgs ships a different pnpm version.
 | `port` | `8080` | Listen port. |
 | `publicUrl` | `null` | Public URL (sets `BRINKETASK_PUBLIC_URL`). |
 | `environmentFile` | `null` | systemd `EnvironmentFile` for secrets, e.g. `DATABASE_URL=...`. An absolute path string outside the Nix store (`"/run/secrets/brinketask.env"`); path literals such as `./secrets.env` are rejected because Nix would copy them into the store. |
-| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). `HOST`, `PORT` and `BRINKETASK_PUBLIC_URL` are rejected (use the options above), and so is every secret variable the server knows (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`; the list is `apps/server/src/secret-variables.json`): put them in `environmentFile`, or set the `<NAME>_FILE` variant to a runtime path such as `/run/secrets/oidc-client-secret`. |
+| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). Variables owned by dedicated options (`HOST`, `PORT`, `BRINKETASK_PUBLIC_URL`, `BRINKETASK_SCHEDULER`, `BRINKETASK_VAPID_*`) and secret variables (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`; list in `apps/server/src/secret-variables.json`) are rejected: put secrets in `environmentFile`, `push.vapidPrivateKeyFile`, or a `<NAME>_FILE` runtime path. |
+| `scheduler.enable` | `true` | Run the in-process reminder scheduler (`BRINKETASK_SCHEDULER`). |
+| `push.vapidPublicKey` | `null` | Base64url-encoded VAPID public key (`BRINKETASK_VAPID_PUBLIC_KEY`). |
+| `push.vapidSubject` | `null` | VAPID contact URI (`mailto:` or `https://`; sets `BRINKETASK_VAPID_SUBJECT`). |
+| `push.vapidPrivateKeyFile` | `null` | Runtime path outside the Nix store to the VAPID private key. Passed to the hardened service via systemd `LoadCredential` (and exported via `BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/credentials/brinketask.service/vapid-private-key`), so root-owned `0400` files from sops-nix or agenix work directly with `DynamicUser` and `PrivateUsers`; path literals and store paths are rejected. |
 | `database.createLocally` | `false` | Provision a local PostgreSQL database and role (peer auth over the Unix socket). |
 | `database.name` / `database.user` | `"brinketask"` | Database name; `user` is always the service's (dynamic) system user and, with `createLocally`, also the database role (both names must then be equal). |
 | `openFirewall` | `false` | Open `port` in the firewall (not needed behind a local reverse proxy). |
@@ -239,10 +296,12 @@ DATABASE_URL=postgres://brinketask:secret@db.example.com:5432/brinketask
 
 `nix flake check` boots a NixOS VM (`checks.<system>.nixos`) with the module
 (`database.createLocally = true`) behind nginx with a self-signed certificate and checks `/livez`,
-`/healthz`, the API and the SPA over HTTPS, that `/auth/login` redirects to the configured issuer
-(a static discovery document served by nginx) with the expected login cookie, that `/api/v1/me`
-answers 401 and the `Origin` check, that a variable from a root-owned `environmentFile` reaches the
-service, and the sanitized 503 health response when PostgreSQL refuses connections.
+`/healthz` (including `scheduler.status == "ok"` with a runtime-generated root-owned `0400` VAPID
+private key loaded via `LoadCredential`), the API and the SPA over HTTPS, that `/auth/login`
+redirects to the configured issuer (a static discovery document served by nginx) with the expected
+login cookie, that `/api/v1/me` answers 401 and the `Origin` check, that a variable from a
+root-owned `environmentFile` reaches the service, that secrets never reach the journal, and the
+sanitized 503 health response when PostgreSQL refuses connections.
 
 The identity provider integration itself is tested in a separate VM check
 (`checks.<system>.nixos-login`) against nixpkgs's `services.pocket-id` (v2.19.3 on nixos-26.11) and

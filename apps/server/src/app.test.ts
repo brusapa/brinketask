@@ -151,4 +151,117 @@ describe('CSRF (Origin check)', () => {
     });
     expect(response.status).toBe(403);
   });
+
+  it('allows POST /api/v1/notification-actions without Origin but rejects a foreign Origin', async () => {
+    const foreign = await app.request('/api/v1/notification-actions', {
+      method: 'POST',
+      headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'x', action: 'complete' }),
+    });
+    expect(foreign.status).toBe(403);
+    expect(await foreign.json()).toEqual({ error: 'invalid_origin' });
+
+    // Without auth/db mounted in this unit test app, reaching 404 proves the Origin middleware passed.
+    const noOrigin = await app.request('/api/v1/notification-actions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'x', action: 'complete' }),
+    });
+    expect(noOrigin.status).toBe(404);
+  });
+});
+
+describe('/healthz scheduler states', () => {
+  it('returns 200 when scheduler is ok, disabled, or unconfigured', async () => {
+    const okApp = createApp({
+      logger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: () => Promise.resolve({ status: 'ok', lastTickAt: '2026-06-01T10:00:00Z' }),
+    });
+    const okRes = await okApp.request('/healthz');
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({
+      status: 'ok',
+      checks: {
+        database: { status: 'ok' },
+        scheduler: { status: 'ok', lastTickAt: '2026-06-01T10:00:00Z' },
+      },
+    });
+
+    const disabledApp = createApp({
+      logger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: () => Promise.resolve({ status: 'disabled' }),
+    });
+    const disabledRes = await disabledApp.request('/healthz');
+    expect(disabledRes.status).toBe(200);
+    expect(await disabledRes.json()).toEqual({
+      status: 'ok',
+      checks: { database: { status: 'ok' }, scheduler: { status: 'disabled' } },
+    });
+
+    const unconfiguredApp = createApp({
+      logger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: () =>
+        Promise.resolve({ status: 'unconfigured', reason: 'push_not_configured' }),
+    });
+    const unconfiguredRes = await unconfiguredApp.request('/healthz');
+    expect(unconfiguredRes.status).toBe(200);
+    expect(await unconfiguredRes.json()).toEqual({
+      status: 'ok',
+      checks: {
+        database: { status: 'ok' },
+        scheduler: { status: 'unconfigured', reason: 'push_not_configured' },
+      },
+    });
+  });
+
+  it('returns 503 when scheduler reports stalled or overdue_jobs, while /livez stays 200', async () => {
+    const stalledApp = createApp({
+      logger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: () =>
+        Promise.resolve({
+          status: 'error',
+          error: 'scheduler_stalled',
+          secondsSinceLastTick: 75,
+        }),
+    });
+    expect((await stalledApp.request('/livez')).status).toBe(200);
+    const stalledRes = await stalledApp.request('/healthz');
+    expect(stalledRes.status).toBe(503);
+    expect(await stalledRes.json()).toEqual({
+      status: 'error',
+      checks: {
+        database: { status: 'ok' },
+        scheduler: { status: 'error', error: 'scheduler_stalled', secondsSinceLastTick: 75 },
+      },
+    });
+
+    const overdueApp = createApp({
+      logger,
+      staticDir,
+      checkDatabase: () => Promise.resolve(),
+      checkScheduler: () =>
+        Promise.resolve({
+          status: 'error',
+          error: 'overdue_jobs',
+          oldestOverdueSeconds: 180,
+        }),
+    });
+    const overdueRes = await overdueApp.request('/healthz');
+    expect(overdueRes.status).toBe(503);
+    expect(await overdueRes.json()).toEqual({
+      status: 'error',
+      checks: {
+        database: { status: 'ok' },
+        scheduler: { status: 'error', error: 'overdue_jobs', oldestOverdueSeconds: 180 },
+      },
+    });
+  });
 });

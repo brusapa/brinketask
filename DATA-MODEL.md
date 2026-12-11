@@ -120,29 +120,39 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - `occurrence_date date not null`, `occurrence_time time null` (the occurrence it belongs to)
 - `fire_at timestamptz not null` (computed with the effective zone)
 - `status text` (pending|dispatching|done|cancelled|expired) — `done` when all its sends have finished
-- `claimed_at timestamptz null`, `claim_expires_at null` (if the process dies, the job is claimed again)
+- `claimed_at timestamptz null`, `claim_expires_at null` (if the process dies, the job is claimed again),
+  `handled_at timestamptz null` (set durably under the job lock when the notification is snoozed or completed,
+  preventing delayed sibling retries from minting usable tokens or sending)
 - `generation integer not null` (= `tasks.version` at the last schedule-affecting change; part of the
   `idempotency_key`. Job liveness is decided by `status` — every schedule-affecting change cancels/regenerates
   pending jobs in the same transaction — NOT by `generation = tasks.version`. Non-schedule edits such as title,
   description, priority, sort key, or checklist mutations bump `tasks.version` without touching pending jobs.)
-- `snoozed_from_job_id null` → reminder_jobs (snooze chain)
+- `snoozed_from_job_id null` → reminder_jobs (snooze chain); partial unique index
+  `(snoozed_from_job_id) WHERE snoozed_from_job_id IS NOT NULL` (enforces a 1-to-1 snooze chain: at most one
+  snoozed child per source job)
 - `idempotency_key text UNIQUE` = hash(reminder_id, occurrence, generation, snoozed_from_job_id)
-- Index (task_id) WHERE status='pending' (cancellation).
+- Index (task_id) WHERE status='pending' (cancellation); partial indexes `(task_id)` and `(claim_expires_at)`
+  WHERE status='dispatching' (cancellation and lease recovery).
 - Partial index (fire_at) WHERE status='pending'; index (user_id) WHERE status='pending' (recalculate on
   zone change).
-- They are created/cancelled in the same transaction as the task change. When `users.time_zone` changes, the pending
-  `fire_at` of floating tasks are recalculated.
+- They are created/cancelled in the same transaction as the task change (cancelling non-terminal deliveries of
+  cancelled jobs in the same transaction). When `users.time_zone` changes, the pending `fire_at` of floating
+  tasks are recalculated.
 - The scheduler: `SELECT … WHERE status='pending' AND fire_at <= now() ORDER BY fire_at
   FOR UPDATE SKIP LOCKED LIMIT n`; overdue by > 1 h → `expired`.
 
 **push_subscriptions**
-- id, user_id → users, `endpoint text UNIQUE`, `p256dh text`, `auth text`, `user_agent text`,
+- id, user_id → users, `endpoint text not null`, `p256dh text`, `auth text`, `user_agent text`,
   `device_label text null`, `created_at`, `last_success_at null`, `failure_count smallint`, `revoked_at null`
 - `platform text default 'webpush'` (webpush|fcm|unifiedpush — provider abstraction)
+- Partial unique index `(endpoint) WHERE revoked_at IS NULL` (enforces uniqueness among active subscriptions
+  while retaining revoked rows so `notification_deliveries` keeps its FK history intact across revocation and
+  cross-user device reassignment).
 - Index (user_id) WHERE revoked_at IS NULL.
 
 **notification_deliveries** (one row per notification × device; it is also the unit of sending and retry)
-- id, job_id → reminder_jobs, subscription_id → push_subscriptions; UNIQUE(job_id, subscription_id)
+- id, job_id → reminder_jobs, subscription_id → push_subscriptions; UNIQUE(job_id, subscription_id);
+  index `(subscription_id)`
 - `status text` (pending|sending|accepted|gone|failed), `attempts smallint`, `next_retry_at null`,
   `claim_expires_at null` (claimable after 2 min),
   `sent_at null`, `status_code int null`, `error text null`
@@ -151,8 +161,11 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - On 404/410 → `push_subscriptions.revoked_at` (not deleted: the history references it).
 
 **notification_action_tokens** (actions from the Service Worker without a cookie)
-- `token_hash text` PK, user_id, job_id, `generation integer` (= `tasks.version` at send time), `allowed_actions text[]`, `expires_at` (24 h),
-  `used_at null`
+- `token_hash text` PK, user_id, job_id → reminder_jobs (`ON DELETE CASCADE`),
+  `delivery_id` → notification_deliveries (`ON DELETE CASCADE`, identifies which device delivery to record
+  `clicked_at`/`action` on), `generation integer` (= `tasks.version` at send time), `allowed_actions text[]`,
+  `expires_at` (24 h), `used_at null`
+- Indexes `(job_id)`, `(delivery_id)`, `(expires_at)`, and `(used_at) WHERE used_at IS NOT NULL`.
 - Atomic consumption: `UPDATE … SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now()`
   + check that `generation` = current `tasks.version` (otherwise no-op: the task advanced or was edited), in the
   same transaction as the action; then all tokens of the same job (siblings) are marked used. Replay → 200

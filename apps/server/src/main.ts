@@ -1,4 +1,5 @@
 import './ensure-temporal.js';
+import type { PushPlatform } from '@brinketask/core';
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { createApp } from './app.js';
@@ -9,6 +10,10 @@ import { createDatabasePing, createDb, createSql } from './db/client.js';
 import { createClientIpResolver } from './http/client-ip.js';
 import { runMigrations } from './db/migrate.js';
 import { createLogger } from './logger.js';
+import type { PushProvider } from './push/provider.js';
+import { WebPushProvider } from './push/web-push-provider.js';
+import { createSchedulerHealthProbe } from './scheduler/health.js';
+import { ReminderScheduler } from './scheduler/scheduler.js';
 
 function readConfig(): Config {
   try {
@@ -53,11 +58,34 @@ if (oidc) {
   logger.warn('BRINKETASK_OIDC_ISSUER is not set: login is disabled');
 }
 
+const webPushProvider = config.vapid ? new WebPushProvider({ vapid: config.vapid }) : undefined;
+const pushProviders = new Map<PushPlatform, PushProvider>();
+if (webPushProvider) {
+  pushProviders.set('webpush', webPushProvider);
+} else {
+  logger.warn(
+    'VAPID keys are not configured: Web Push delivery is disabled and the reminder scheduler will not claim jobs',
+  );
+}
+if (!config.scheduler) {
+  logger.info('reminder scheduler disabled (BRINKETASK_SCHEDULER=false)');
+}
+
+const clockNow = () => Temporal.Now.instant();
+const scheduler = new ReminderScheduler({
+  db,
+  logger,
+  providers: pushProviders,
+  enabled: config.scheduler,
+  now: clockNow,
+});
+
 const resolveClientIp = createClientIpResolver(config.trustProxy);
 const app = createApp({
   logger,
   staticDir: config.staticDir,
   checkDatabase: createDatabasePing(sql),
+  checkScheduler: createSchedulerHealthProbe({ db, scheduler, now: clockNow }),
   publicUrl: config.publicUrl,
   auth: {
     db,
@@ -67,9 +95,18 @@ const app = createApp({
       resolveClientIp(getConnInfo(c).remote.address, c.req.header('x-forwarded-for')),
     now: () => new Date(),
   },
+  push:
+    config.vapid && webPushProvider
+      ? {
+          vapidPublicKey: config.vapid.publicKey,
+          provider: webPushProvider,
+          outboundPolicy: webPushProvider.policy,
+        }
+      : undefined,
 });
 
 const stopPurge = startPurge(db, logger);
+scheduler.start();
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
   logger.info(
@@ -89,18 +126,21 @@ function shutdown(signal: NodeJS.Signals): void {
     process.exit(1);
   }, 10_000);
   forceExit.unref();
-  server.close((error) => {
-    if (error) logger.error({ err: error }, 'error while closing the HTTP server');
-    sql
-      .end({ timeout: 5 })
-      .catch((err: unknown) => logger.error({ err }, 'error while closing the database pool'))
-      .finally(() => {
-        logger.info('shutdown complete');
-        process.exit(0);
-      });
+  const closeHttp = new Promise<void>((resolve) => {
+    server.close((error) => {
+      if (error) logger.error({ err: error }, 'error while closing the HTTP server');
+      resolve();
+    });
   });
   // Let idle keep-alive connections go so that close() can finish.
   if ('closeIdleConnections' in server) server.closeIdleConnections();
+  Promise.all([closeHttp, scheduler.stop()])
+    .then(() => sql.end({ timeout: 5 }))
+    .catch((err: unknown) => logger.error({ err }, 'error while shutting down'))
+    .finally(() => {
+      logger.info('shutdown complete');
+      process.exit(0);
+    });
 }
 
 process.on('SIGTERM', shutdown);

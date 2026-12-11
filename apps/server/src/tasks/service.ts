@@ -4,6 +4,7 @@ import {
   assertReminderCompatibleWithDateKind,
   computePinnedDueAt,
   computeReminderFireAt,
+  computeSnoozeFireAt,
   generateKeyBetween,
   generateNKeysBetween,
   MAX_REMINDERS_PER_TASK,
@@ -30,6 +31,9 @@ import {
   type RepeatFrom,
   type RestoreTaskInput,
   type SkipTaskInput,
+  type SnoozePreset,
+  type SnoozeReminderInput,
+  type SnoozeReminderResponse,
   type SubtaskDto,
   type TaskDateKind,
   type TaskDto,
@@ -48,6 +52,8 @@ import {
   checklistItems,
   listMembers,
   lists,
+  notificationActionTokens,
+  notificationDeliveries,
   reminderJobs,
   reminders,
   taskCompletions,
@@ -1378,322 +1384,197 @@ async function hasCurrentOccurrenceCompletion(
   return rows.length > 0;
 }
 
-async function advanceOrCompleteTask(
-  db: Db,
+/**
+ * Internal rollback signal thrown inside a notification-action transaction when completing a
+ * non-recurring parent task that has open subtasks (SPEC §5.2 / P1-T3 Deliverable 6).
+ */
+export class NeedsAppForOpenSubtasksError extends Error {
+  override name = 'NeedsAppForOpenSubtasksError';
+  constructor(readonly taskId: string) {
+    super('needs_app');
+  }
+}
+
+export async function advanceOrCompleteTaskInTx(
+  tx: Tx,
   userId: string,
   taskId: string,
   params: {
     readonly mode: 'complete' | 'skip';
-    readonly version: number;
+    /** Optimistic concurrency check; `null` for cookie-free notification actions (checked via token generation). */
+    readonly expectedVersion: number | null;
     readonly completeSubtasks: boolean | undefined;
+    readonly rejectIfNonRecurringWithOpenSubtasks?: boolean | undefined;
   },
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
-  return db.transaction(async (tx) => {
-    // Scope the parentId metadata lookup by active list membership so foreign task metadata is
-    // never read, then lock parent FOR SHARE before locking the subtask FOR UPDATE to match
-    // parent->child lock order (preventing deadlocks).
-    const membershipCondition = sql`EXISTS (
+  // Scope the parentId metadata lookup by active list membership so foreign task metadata is
+  // never read, then lock parent FOR SHARE before locking the subtask FOR UPDATE to match
+  // parent->child lock order (preventing deadlocks).
+  const membershipCondition = sql`EXISTS (
       SELECT 1 FROM list_members lm
       JOIN lists l ON l.id = lm.list_id
       WHERE lm.list_id = ${tasks.listId}
         AND lm.user_id = ${userId}
         AND l.deleted_at IS NULL
     )`;
-    const [taskMeta] = await tx
-      .select({ parentId: tasks.parentId })
-      .from(tasks)
-      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
-      .limit(1);
-    if (!taskMeta) throw notFound();
-    const parentTask =
-      taskMeta.parentId !== null
-        ? await lockMemberTask(tx, userId, taskMeta.parentId, { lockMode: 'share' })
-        : null;
+  const [taskMeta] = await tx
+    .select({ parentId: tasks.parentId })
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
+    .limit(1);
+  if (!taskMeta) throw notFound();
+  const parentTask =
+    taskMeta.parentId !== null
+      ? await lockMemberTask(tx, userId, taskMeta.parentId, { lockMode: 'share' })
+      : null;
 
-    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
-    if (task.version !== params.version) {
-      throw conflict('version_conflict', { currentVersion: task.version });
-    }
-    if (params.mode === 'skip' && task.rrule === null) {
-      throw badRequest('not_recurring');
-    }
-    if (
-      params.mode === 'complete' &&
-      task.rrule !== null &&
-      params.completeSubtasks !== undefined
-    ) {
-      throw badRequest('complete_subtasks_not_allowed');
-    }
-    if (task.status !== 'open') {
-      throw conflict('already_completed');
-    }
+  const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+  if (params.expectedVersion !== null && task.version !== params.expectedVersion) {
+    throw conflict('version_conflict', { currentVersion: task.version });
+  }
+  if (params.mode === 'skip' && task.rrule === null) {
+    throw badRequest('not_recurring');
+  }
+  if (params.mode === 'complete' && task.rrule !== null && params.completeSubtasks !== undefined) {
+    throw badRequest('complete_subtasks_not_allowed');
+  }
+  if (task.status !== 'open') {
+    throw conflict('already_completed');
+  }
 
-    // For an undated subtask of a recurring parent, key its completion history to the parent's
-    // current occurrence so reopening on parent advance allows completing it on each occurrence.
-    const occurrenceDate =
-      task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
-        ? parentTask.dueDate
-        : task.dueDate;
-    const occurrenceTime =
-      task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
-        ? parentTask.dueTime
-        : task.dueTime;
+  // For an undated subtask of a recurring parent, key its completion history to the parent's
+  // current occurrence so reopening on parent advance allows completing it on each occurrence.
+  const occurrenceDate =
+    task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
+      ? parentTask.dueDate
+      : task.dueDate;
+  const occurrenceTime =
+    task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
+      ? parentTask.dueTime
+      : task.dueTime;
 
-    if (await hasCurrentOccurrenceCompletion(tx, task.id, occurrenceDate, occurrenceTime)) {
-      throw conflict('already_completed');
-    }
+  if (await hasCurrentOccurrenceCompletion(tx, task.id, occurrenceDate, occurrenceTime)) {
+    throw conflict('already_completed');
+  }
 
-    const userSettings = await readUserSettingsForShare(tx, userId);
-    const nowTs = instantToDbTimestamp(now);
+  const userSettings = await readUserSettingsForShare(tx, userId);
+  const nowTs = instantToDbTimestamp(now);
 
-    // Lock subtasks in deterministic order and load checklist, reminders, and pending jobs for snapshot.
-    const subtasks = await tx
+  // Lock subtasks in deterministic order and load checklist, reminders, and pending jobs for snapshot.
+  const subtasks = await tx
+    .select()
+    .from(tasks)
+    .where(and(eq(tasks.parentId, task.id), isNull(tasks.deletedAt)))
+    .orderBy(asc(tasks.id))
+    .for('update');
+
+  if (
+    params.rejectIfNonRecurringWithOpenSubtasks &&
+    task.rrule === null &&
+    subtasks.some((s) => s.status === 'open')
+  ) {
+    throw new NeedsAppForOpenSubtasksError(task.id);
+  }
+
+  const allTaskIds = [task.id, ...subtasks.map((s) => s.id)];
+  const [allChecklist, allReminders, allPendingJobs] = await Promise.all([
+    tx
       .select()
-      .from(tasks)
-      .where(and(eq(tasks.parentId, task.id), isNull(tasks.deletedAt)))
-      .orderBy(asc(tasks.id))
-      .for('update');
+      .from(checklistItems)
+      .where(and(inArray(checklistItems.taskId, allTaskIds), isNull(checklistItems.deletedAt)))
+      .orderBy(asc(checklistItems.sortKey), asc(checklistItems.id)),
+    tx
+      .select()
+      .from(reminders)
+      .where(and(inArray(reminders.taskId, allTaskIds), isNull(reminders.deletedAt)))
+      .orderBy(asc(reminders.createdAt), asc(reminders.id)),
+    tx
+      .select()
+      .from(reminderJobs)
+      .where(and(inArray(reminderJobs.taskId, allTaskIds), eq(reminderJobs.status, 'pending'))),
+  ]);
 
-    const allTaskIds = [task.id, ...subtasks.map((s) => s.id)];
-    const [allChecklist, allReminders, allPendingJobs] = await Promise.all([
-      tx
-        .select()
-        .from(checklistItems)
-        .where(and(inArray(checklistItems.taskId, allTaskIds), isNull(checklistItems.deletedAt)))
-        .orderBy(asc(checklistItems.sortKey), asc(checklistItems.id)),
-      tx
-        .select()
-        .from(reminders)
-        .where(and(inArray(reminders.taskId, allTaskIds), isNull(reminders.deletedAt)))
-        .orderBy(asc(reminders.createdAt), asc(reminders.id)),
-      tx
-        .select()
-        .from(reminderJobs)
-        .where(and(inArray(reminderJobs.taskId, allTaskIds), eq(reminderJobs.status, 'pending'))),
-    ]);
+  const checklistByTask = new Map<string, ChecklistRow[]>();
+  for (const c of allChecklist) {
+    const list = checklistByTask.get(c.taskId) ?? [];
+    list.push(c);
+    checklistByTask.set(c.taskId, list);
+  }
 
-    const checklistByTask = new Map<string, ChecklistRow[]>();
-    for (const c of allChecklist) {
-      const list = checklistByTask.get(c.taskId) ?? [];
-      list.push(c);
-      checklistByTask.set(c.taskId, list);
-    }
+  const remindersByTask = new Map<string, ReminderRow[]>();
+  for (const r of allReminders) {
+    const list = remindersByTask.get(r.taskId) ?? [];
+    list.push(r);
+    remindersByTask.set(r.taskId, list);
+  }
 
-    const remindersByTask = new Map<string, ReminderRow[]>();
-    for (const r of allReminders) {
-      const list = remindersByTask.get(r.taskId) ?? [];
-      list.push(r);
-      remindersByTask.set(r.taskId, list);
-    }
-
-    const pendingJobsByTask = new Map<string, SnapshotPendingJob[]>();
-    for (const job of allPendingJobs) {
-      const list = pendingJobsByTask.get(job.taskId) ?? [];
-      list.push({
-        reminderId: job.reminderId,
-        userId: job.userId,
-        occurrenceDate: job.occurrenceDate,
-        occurrenceTime: job.occurrenceTime,
-        fireAt: formatDbTimestampIso(job.fireAt),
-        generation: job.generation,
-      });
-      pendingJobsByTask.set(job.taskId, list);
-    }
-
-    const toChecklistSnap = (rows: readonly ChecklistRow[]): SnapshotChecklistState[] =>
-      rows.map((c) => ({
-        id: c.id,
-        checked: c.checked,
-        checkedAt: c.checkedAt ? formatDbTimestampIso(c.checkedAt) : null,
-      }));
-
-    const buildSnapshot = (
-      subtaskVersionAfterMap: Map<string, number>,
-    ): TaskCompletionSnapshot => ({
-      taskVersion: task.version,
-      userTimeZone: userSettings.timeZone,
-      task: {
-        status: task.status as TaskStatus,
-        completedAt: task.completedAt ? formatDbTimestampIso(task.completedAt) : null,
-        completedBy: task.completedBy,
-        dateKind: task.dateKind as TaskDateKind,
-        dueDate: task.dueDate,
-        dueTime: task.dueTime,
-        timeZone: task.timeZone,
-        dueAt: task.dueAt ? formatDbTimestampIso(task.dueAt) : null,
-        rrule: task.rrule,
-        repeatFrom: task.repeatFrom as RepeatFrom | null,
-        seriesStart: task.seriesStart,
-        occurrenceCount: task.occurrenceCount,
-      },
-      subtasks: subtasks.map((sub): SnapshotSubtaskState => ({
-        id: sub.id,
-        versionBefore: sub.version,
-        versionAfter: subtaskVersionAfterMap.get(sub.id) ?? sub.version,
-        status: sub.status as TaskStatus,
-        completedAt: sub.completedAt ? formatDbTimestampIso(sub.completedAt) : null,
-        completedBy: sub.completedBy,
-        dateKind: sub.dateKind as TaskDateKind,
-        dueDate: sub.dueDate,
-        dueTime: sub.dueTime,
-        timeZone: sub.timeZone,
-        dueAt: sub.dueAt ? formatDbTimestampIso(sub.dueAt) : null,
-        pendingJobs: pendingJobsByTask.get(sub.id) ?? [],
-        checklist: toChecklistSnap(checklistByTask.get(sub.id) ?? []),
-      })),
-      checklist: toChecklistSnap(checklistByTask.get(task.id) ?? []),
-      pendingJobs: pendingJobsByTask.get(task.id) ?? [],
+  const pendingJobsByTask = new Map<string, SnapshotPendingJob[]>();
+  for (const job of allPendingJobs) {
+    const list = pendingJobsByTask.get(job.taskId) ?? [];
+    list.push({
+      reminderId: job.reminderId,
+      userId: job.userId,
+      occurrenceDate: job.occurrenceDate,
+      occurrenceTime: job.occurrenceTime,
+      fireAt: formatDbTimestampIso(job.fireAt),
+      generation: job.generation,
     });
+    pendingJobsByTask.set(job.taskId, list);
+  }
 
-    const completionKind = params.mode === 'skip' ? 'skipped' : 'completed';
+  const toChecklistSnap = (rows: readonly ChecklistRow[]): SnapshotChecklistState[] =>
+    rows.map((c) => ({
+      id: c.id,
+      checked: c.checked,
+      checkedAt: c.checkedAt ? formatDbTimestampIso(c.checkedAt) : null,
+    }));
 
-    // --- Non-recurring complete ---
-    if (task.rrule === null) {
-      const subVersionAfter = new Map<string, number>();
-      const subtasksToComplete =
-        params.completeSubtasks === true ? subtasks.filter((s) => s.status === 'open') : [];
-      for (const s of subtasksToComplete) {
-        subVersionAfter.set(s.id, s.version + 1);
-      }
-      const snapshot = buildSnapshot(subVersionAfter);
+  const buildSnapshot = (subtaskVersionAfterMap: Map<string, number>): TaskCompletionSnapshot => ({
+    taskVersion: task.version,
+    userTimeZone: userSettings.timeZone,
+    task: {
+      status: task.status as TaskStatus,
+      completedAt: task.completedAt ? formatDbTimestampIso(task.completedAt) : null,
+      completedBy: task.completedBy,
+      dateKind: task.dateKind as TaskDateKind,
+      dueDate: task.dueDate,
+      dueTime: task.dueTime,
+      timeZone: task.timeZone,
+      dueAt: task.dueAt ? formatDbTimestampIso(task.dueAt) : null,
+      rrule: task.rrule,
+      repeatFrom: task.repeatFrom as RepeatFrom | null,
+      seriesStart: task.seriesStart,
+      occurrenceCount: task.occurrenceCount,
+    },
+    subtasks: subtasks.map((sub): SnapshotSubtaskState => ({
+      id: sub.id,
+      versionBefore: sub.version,
+      versionAfter: subtaskVersionAfterMap.get(sub.id) ?? sub.version,
+      status: sub.status as TaskStatus,
+      completedAt: sub.completedAt ? formatDbTimestampIso(sub.completedAt) : null,
+      completedBy: sub.completedBy,
+      dateKind: sub.dateKind as TaskDateKind,
+      dueDate: sub.dueDate,
+      dueTime: sub.dueTime,
+      timeZone: sub.timeZone,
+      dueAt: sub.dueAt ? formatDbTimestampIso(sub.dueAt) : null,
+      pendingJobs: pendingJobsByTask.get(sub.id) ?? [],
+      checklist: toChecklistSnap(checklistByTask.get(sub.id) ?? []),
+    })),
+    checklist: toChecklistSnap(checklistByTask.get(task.id) ?? []),
+    pendingJobs: pendingJobsByTask.get(task.id) ?? [],
+  });
 
-      const [completion] = await tx
-        .insert(taskCompletions)
-        .values({
-          taskId: task.id,
-          occurrenceDate,
-          occurrenceTime,
-          completedAt: nowTs,
-          completedBy: userId,
-          kind: completionKind,
-          revertsId: null,
-          snapshot,
-        })
-        .returning();
-      if (!completion) throw new Error('task_completions insert returned no row');
+  const completionKind = params.mode === 'skip' ? 'skipped' : 'completed';
 
-      const [updatedTask] = await tx
-        .update(tasks)
-        .set({
-          status: 'completed',
-          completedAt: nowTs,
-          completedBy: userId,
-          updatedAt: nowTs,
-          version: task.version + 1,
-        })
-        .where(eq(tasks.id, task.id))
-        .returning();
-      if (!updatedTask) throw notFound();
-
-      await cancelPendingReminderJobs(tx, [task.id, ...subtasksToComplete.map((s) => s.id)]);
-
-      if (subtasksToComplete.length > 0) {
-        await tx
-          .update(tasks)
-          .set({
-            status: 'completed',
-            completedAt: nowTs,
-            completedBy: userId,
-            updatedAt: nowTs,
-            version: sql`${tasks.version} + 1`,
-          })
-          .where(
-            inArray(
-              tasks.id,
-              subtasksToComplete.map((s) => s.id),
-            ),
-          );
-      }
-
-      const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
-      return {
-        task: hydrated!,
-        completion: toCompletionDto(completion),
-        seriesEnded: false,
-      };
-    }
-
-    // --- Recurring complete / skip ---
-    const recurringTask: RecurringTask =
-      task.dateKind === 'datetime'
-        ? {
-            dateKind: 'datetime',
-            dueDate: parseIsoPlainDate(task.dueDate!),
-            dueTime: parseIsoPlainTime(task.dueTime!),
-            timeZone: task.timeZone,
-            rrule: task.rrule,
-            repeatFrom: task.repeatFrom as RepeatFrom,
-            seriesStart: parseIsoPlainDate(task.seriesStart!),
-            occurrenceCount: task.occurrenceCount,
-          }
-        : {
-            dateKind: 'allday',
-            dueDate: parseIsoPlainDate(task.dueDate!),
-            rrule: task.rrule,
-            repeatFrom: task.repeatFrom as RepeatFrom,
-            seriesStart: parseIsoPlainDate(task.seriesStart!),
-            occurrenceCount: task.occurrenceCount,
-          };
-
-    let next;
-    try {
-      next = nextOccurrence(recurringTask, {
-        completedAt: now,
-        userTimeZone: userSettings.timeZone,
-      });
-    } catch (err) {
-      mapDomainError(err);
-    }
-
-    if (next.status === 'ended') {
-      const snapshot = buildSnapshot(new Map());
-      const [completion] = await tx
-        .insert(taskCompletions)
-        .values({
-          taskId: task.id,
-          occurrenceDate,
-          occurrenceTime,
-          completedAt: nowTs,
-          completedBy: userId,
-          kind: completionKind,
-          revertsId: null,
-          snapshot,
-        })
-        .returning();
-      if (!completion) throw new Error('task_completions insert returned no row');
-
-      const [updatedTask] = await tx
-        .update(tasks)
-        .set({
-          status: 'completed',
-          completedAt: nowTs,
-          completedBy: userId,
-          occurrenceCount: next.occurrenceCount,
-          updatedAt: nowTs,
-          version: task.version + 1,
-        })
-        .where(eq(tasks.id, task.id))
-        .returning();
-      if (!updatedTask) throw notFound();
-
-      await cancelPendingReminderJobs(tx, [task.id]);
-
-      const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
-      return {
-        task: hydrated!,
-        completion: toCompletionDto(completion),
-        seriesEnded: true,
-        endReason: next.reason,
-      };
-    }
-
-    // Advance recurring task to next occurrence (SPEC §5.4 steps 1–4).
+  // --- Non-recurring complete ---
+  if (task.rrule === null) {
     const subVersionAfter = new Map<string, number>();
-    for (const sub of subtasks) {
-      const needsUpdate =
-        sub.status !== 'open' || (sub.dateKind !== 'none' && sub.dueDate !== null);
-      subVersionAfter.set(sub.id, needsUpdate ? sub.version + 1 : sub.version);
+    const subtasksToComplete =
+      params.completeSubtasks === true ? subtasks.filter((s) => s.status === 'open') : [];
+    for (const s of subtasksToComplete) {
+      subVersionAfter.set(s.id, s.version + 1);
     }
     const snapshot = buildSnapshot(subVersionAfter);
 
@@ -1701,8 +1582,8 @@ async function advanceOrCompleteTask(
       .insert(taskCompletions)
       .values({
         taskId: task.id,
-        occurrenceDate: task.dueDate,
-        occurrenceTime: task.dueTime,
+        occurrenceDate,
+        occurrenceTime,
         completedAt: nowTs,
         completedBy: userId,
         kind: completionKind,
@@ -1712,19 +1593,102 @@ async function advanceOrCompleteTask(
       .returning();
     if (!completion) throw new Error('task_completions insert returned no row');
 
-    const nextDueDateStr = next.dueDate.toString();
-    const nextDueTimeStr = next.dueTime ? normalizeWallClockTime(next.dueTime.toString()) : null;
-    const nextDueAt = next.dueAt ? instantToDbTimestamp(next.dueAt) : null;
+    const [updatedTask] = await tx
+      .update(tasks)
+      .set({
+        status: 'completed',
+        completedAt: nowTs,
+        completedBy: userId,
+        updatedAt: nowTs,
+        version: task.version + 1,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning();
+    if (!updatedTask) throw notFound();
+
+    await cancelPendingReminderJobs(tx, [task.id, ...subtasksToComplete.map((s) => s.id)]);
+
+    if (subtasksToComplete.length > 0) {
+      await tx
+        .update(tasks)
+        .set({
+          status: 'completed',
+          completedAt: nowTs,
+          completedBy: userId,
+          updatedAt: nowTs,
+          version: sql`${tasks.version} + 1`,
+        })
+        .where(
+          inArray(
+            tasks.id,
+            subtasksToComplete.map((s) => s.id),
+          ),
+        );
+    }
+
+    const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
+    return {
+      task: hydrated!,
+      completion: toCompletionDto(completion),
+      seriesEnded: false,
+    };
+  }
+
+  // --- Recurring complete / skip ---
+  const recurringTask: RecurringTask =
+    task.dateKind === 'datetime'
+      ? {
+          dateKind: 'datetime',
+          dueDate: parseIsoPlainDate(task.dueDate!),
+          dueTime: parseIsoPlainTime(task.dueTime!),
+          timeZone: task.timeZone,
+          rrule: task.rrule,
+          repeatFrom: task.repeatFrom as RepeatFrom,
+          seriesStart: parseIsoPlainDate(task.seriesStart!),
+          occurrenceCount: task.occurrenceCount,
+        }
+      : {
+          dateKind: 'allday',
+          dueDate: parseIsoPlainDate(task.dueDate!),
+          rrule: task.rrule,
+          repeatFrom: task.repeatFrom as RepeatFrom,
+          seriesStart: parseIsoPlainDate(task.seriesStart!),
+          occurrenceCount: task.occurrenceCount,
+        };
+
+  let next;
+  try {
+    next = nextOccurrence(recurringTask, {
+      completedAt: now,
+      userTimeZone: userSettings.timeZone,
+    });
+  } catch (err) {
+    mapDomainError(err);
+  }
+
+  if (next.status === 'ended') {
+    const snapshot = buildSnapshot(new Map());
+    const [completion] = await tx
+      .insert(taskCompletions)
+      .values({
+        taskId: task.id,
+        occurrenceDate,
+        occurrenceTime,
+        completedAt: nowTs,
+        completedBy: userId,
+        kind: completionKind,
+        revertsId: null,
+        snapshot,
+      })
+      .returning();
+    if (!completion) throw new Error('task_completions insert returned no row');
 
     const [updatedTask] = await tx
       .update(tasks)
       .set({
-        status: 'open',
-        completedAt: null,
-        completedBy: null,
-        dueDate: nextDueDateStr,
-        dueTime: nextDueTimeStr,
-        dueAt: nextDueAt,
+        status: 'completed',
+        completedAt: nowTs,
+        completedBy: userId,
         occurrenceCount: next.occurrenceCount,
         updatedAt: nowTs,
         version: task.version + 1,
@@ -1733,79 +1697,133 @@ async function advanceOrCompleteTask(
       .returning();
     if (!updatedTask) throw notFound();
 
-    // Step 3: uncheck checklist items (parent + subtasks) and reopen/shift subtasks.
-    await tx
-      .update(checklistItems)
-      .set({
-        checked: false,
-        checkedAt: null,
-        updatedAt: nowTs,
-        version: sql`${checklistItems.version} + 1`,
-      })
-      .where(
-        and(
-          inArray(checklistItems.taskId, allTaskIds),
-          eq(checklistItems.checked, true),
-          isNull(checklistItems.deletedAt),
-        ),
-      );
-
-    for (const sub of subtasks) {
-      const hasDate = sub.dateKind !== 'none' && sub.dueDate !== null;
-      const needsUpdate = sub.status !== 'open' || hasDate;
-      if (!needsUpdate) continue;
-
-      const shiftedDate = hasDate
-        ? parseIsoPlainDate(sub.dueDate!).add({ days: next.civilDayDelta }).toString()
-        : null;
-      const shiftedDueAt = computeDueAtDb(
-        sub.dateKind as TaskDateKind,
-        shiftedDate,
-        sub.dueTime,
-        sub.timeZone,
-      );
-
-      const [updatedSub] = await tx
-        .update(tasks)
-        .set({
-          status: 'open',
-          completedAt: null,
-          completedBy: null,
-          dueDate: shiftedDate,
-          dueAt: shiftedDueAt,
-          updatedAt: nowTs,
-          version: sub.version + 1,
-        })
-        .where(eq(tasks.id, sub.id))
-        .returning();
-
-      if (updatedSub) {
-        await materializeReminderJobsForTask(tx, {
-          task: updatedSub,
-          activeReminders: remindersByTask.get(sub.id) ?? [],
-          userId,
-          userTimeZone: userSettings.timeZone,
-          defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
-        });
-      }
-    }
-
-    // Step 4: cancel previous pending jobs and reschedule reminders for the next occurrence.
-    await materializeReminderJobsForTask(tx, {
-      task: updatedTask,
-      activeReminders: remindersByTask.get(task.id) ?? [],
-      userId,
-      userTimeZone: userSettings.timeZone,
-      defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
-    });
+    await cancelPendingReminderJobs(tx, [task.id]);
 
     const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
     return {
       task: hydrated!,
       completion: toCompletionDto(completion),
-      seriesEnded: false,
+      seriesEnded: true,
+      endReason: next.reason,
     };
+  }
+
+  // Advance recurring task to next occurrence (SPEC §5.4 steps 1–4).
+  const subVersionAfter = new Map<string, number>();
+  for (const sub of subtasks) {
+    const needsUpdate = sub.status !== 'open' || (sub.dateKind !== 'none' && sub.dueDate !== null);
+    subVersionAfter.set(sub.id, needsUpdate ? sub.version + 1 : sub.version);
+  }
+  const snapshot = buildSnapshot(subVersionAfter);
+
+  const [completion] = await tx
+    .insert(taskCompletions)
+    .values({
+      taskId: task.id,
+      occurrenceDate: task.dueDate,
+      occurrenceTime: task.dueTime,
+      completedAt: nowTs,
+      completedBy: userId,
+      kind: completionKind,
+      revertsId: null,
+      snapshot,
+    })
+    .returning();
+  if (!completion) throw new Error('task_completions insert returned no row');
+
+  const nextDueDateStr = next.dueDate.toString();
+  const nextDueTimeStr = next.dueTime ? normalizeWallClockTime(next.dueTime.toString()) : null;
+  const nextDueAt = next.dueAt ? instantToDbTimestamp(next.dueAt) : null;
+
+  const [updatedTask] = await tx
+    .update(tasks)
+    .set({
+      status: 'open',
+      completedAt: null,
+      completedBy: null,
+      dueDate: nextDueDateStr,
+      dueTime: nextDueTimeStr,
+      dueAt: nextDueAt,
+      occurrenceCount: next.occurrenceCount,
+      updatedAt: nowTs,
+      version: task.version + 1,
+    })
+    .where(eq(tasks.id, task.id))
+    .returning();
+  if (!updatedTask) throw notFound();
+
+  // Step 3: uncheck checklist items (parent + subtasks) and reopen/shift subtasks.
+  await tx
+    .update(checklistItems)
+    .set({
+      checked: false,
+      checkedAt: null,
+      updatedAt: nowTs,
+      version: sql`${checklistItems.version} + 1`,
+    })
+    .where(
+      and(
+        inArray(checklistItems.taskId, allTaskIds),
+        eq(checklistItems.checked, true),
+        isNull(checklistItems.deletedAt),
+      ),
+    );
+
+  for (const sub of subtasks) {
+    const hasDate = sub.dateKind !== 'none' && sub.dueDate !== null;
+    const needsUpdate = sub.status !== 'open' || hasDate;
+    if (!needsUpdate) continue;
+
+    const shiftedDate = hasDate
+      ? parseIsoPlainDate(sub.dueDate!).add({ days: next.civilDayDelta }).toString()
+      : null;
+    const shiftedDueAt = computeDueAtDb(
+      sub.dateKind as TaskDateKind,
+      shiftedDate,
+      sub.dueTime,
+      sub.timeZone,
+    );
+
+    const [updatedSub] = await tx
+      .update(tasks)
+      .set({
+        status: 'open',
+        completedAt: null,
+        completedBy: null,
+        dueDate: shiftedDate,
+        dueAt: shiftedDueAt,
+        updatedAt: nowTs,
+        version: sub.version + 1,
+      })
+      .where(eq(tasks.id, sub.id))
+      .returning();
+
+    if (updatedSub) {
+      await materializeReminderJobsForTask(tx, {
+        task: updatedSub,
+        activeReminders: remindersByTask.get(sub.id) ?? [],
+        userId,
+        userTimeZone: userSettings.timeZone,
+        defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+      });
+    }
+  }
+
+  // Step 4: cancel previous pending jobs and reschedule reminders for the next occurrence.
+  await materializeReminderJobsForTask(tx, {
+    task: updatedTask,
+    activeReminders: remindersByTask.get(task.id) ?? [],
+    userId,
+    userTimeZone: userSettings.timeZone,
+    defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
   });
+
+  const [hydrated] = await hydrateTasks(tx, userId, [updatedTask]);
+  return {
+    task: hydrated!,
+    completion: toCompletionDto(completion),
+    seriesEnded: false,
+  };
 }
 
 export async function completeTask(
@@ -1815,12 +1833,18 @@ export async function completeTask(
   input: CompleteTaskInput,
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
-  return advanceOrCompleteTask(
-    db,
-    userId,
-    taskId,
-    { mode: 'complete', version: input.version, completeSubtasks: input.completeSubtasks },
-    now,
+  return db.transaction((tx) =>
+    advanceOrCompleteTaskInTx(
+      tx,
+      userId,
+      taskId,
+      {
+        mode: 'complete',
+        expectedVersion: input.version,
+        completeSubtasks: input.completeSubtasks,
+      },
+      now,
+    ),
   );
 }
 
@@ -1831,13 +1855,401 @@ export async function skipTask(
   input: SkipTaskInput,
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
-  return advanceOrCompleteTask(
-    db,
-    userId,
-    taskId,
-    { mode: 'skip', version: input.version, completeSubtasks: undefined },
-    now,
+  return db.transaction((tx) =>
+    advanceOrCompleteTaskInTx(
+      tx,
+      userId,
+      taskId,
+      { mode: 'skip', expectedVersion: input.version, completeSubtasks: undefined },
+      now,
+    ),
   );
+}
+
+type ReminderJobRow = typeof reminderJobs.$inferSelect;
+
+function normalizeOptionalTime(value: string | null): string | null {
+  return value !== null ? normalizeWallClockTime(value) : null;
+}
+
+function isJobForCurrentOccurrence(task: TaskRow, job: ReminderJobRow): boolean {
+  if (
+    task.status !== 'open' ||
+    task.deletedAt !== null ||
+    task.dateKind === 'none' ||
+    task.dueDate === null
+  ) {
+    return false;
+  }
+  return (
+    job.occurrenceDate === task.dueDate &&
+    normalizeOptionalTime(job.occurrenceTime) === normalizeOptionalTime(task.dueTime)
+  );
+}
+
+/**
+ * Creates a single snoozed pending `reminder_jobs` row from `sourceJob` inside an existing
+ * transaction where `task` and `sourceJob` are already locked `FOR UPDATE`.
+ *
+ * - Uses `@brinketask/core`'s `computeSnoozeFireAt` (no ad-hoc date math).
+ * - Guarantees at most one snoozed child per `sourceJob` (`already_handled` on repeat/race).
+ * - Marks any unused action tokens of `sourceJob` as used so notification buttons cannot re-fire.
+ * - Never changes `tasks.version`.
+ */
+export async function snoozeFromJobInTx(
+  tx: Tx,
+  params: {
+    readonly userId: string;
+    readonly task: TaskRow;
+    readonly sourceJob: ReminderJobRow;
+    readonly preset: SnoozePreset;
+    readonly now: Temporal.Instant;
+  },
+): Promise<SnoozeReminderResponse> {
+  const { userId, task, sourceJob, preset, now } = params;
+
+  const [existingChild] = await tx
+    .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt })
+    .from(reminderJobs)
+    .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
+    .limit(1);
+  if (existingChild) {
+    return {
+      status: 'already_handled',
+      jobId: existingChild.id,
+      fireAt: formatDbTimestampIso(existingChild.fireAt),
+    };
+  }
+
+  const userSettings = await readUserSettingsForShare(tx, userId);
+  const target =
+    preset === '10m'
+      ? { kind: 'minutes' as const, minutes: 10 }
+      : preset === '1h'
+        ? { kind: 'minutes' as const, minutes: 60 }
+        : { kind: 'tomorrow' as const, reminderFireAt: dbTimestampToInstant(sourceJob.fireAt) };
+
+  let fireAtInstant: Temporal.Instant;
+  try {
+    fireAtInstant = computeSnoozeFireAt(toCoreOccurrenceForReminder(task), target, now, {
+      userTimeZone: userSettings.timeZone,
+      defaultAllDayReminderTime: parseIsoPlainTime(userSettings.defaultAlldayReminderTime),
+    });
+  } catch (err) {
+    mapDomainError(err);
+  }
+
+  const normalizedOccTime = normalizeOptionalTime(sourceJob.occurrenceTime);
+  const idempotencyKey = computeReminderJobIdempotencyKey({
+    reminderId: sourceJob.reminderId,
+    occurrenceDate: sourceJob.occurrenceDate,
+    occurrenceTime: normalizedOccTime,
+    generation: sourceJob.generation,
+    snoozedFromJobId: sourceJob.id,
+  });
+
+  const [inserted] = await tx
+    .insert(reminderJobs)
+    .values({
+      reminderId: sourceJob.reminderId,
+      taskId: task.id,
+      userId,
+      occurrenceDate: sourceJob.occurrenceDate,
+      occurrenceTime: normalizedOccTime,
+      fireAt: instantToDbTimestamp(fireAtInstant),
+      status: 'pending',
+      generation: sourceJob.generation,
+      snoozedFromJobId: sourceJob.id,
+      idempotencyKey,
+    })
+    .onConflictDoNothing()
+    .returning({ id: reminderJobs.id, fireAt: reminderJobs.fireAt });
+
+  if (!inserted) {
+    const [raceWinner] = await tx
+      .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt })
+      .from(reminderJobs)
+      .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
+      .limit(1);
+    if (!raceWinner) {
+      throw conflict('already_handled');
+    }
+    return {
+      status: 'already_handled',
+      jobId: raceWinner.id,
+      fireAt: formatDbTimestampIso(raceWinner.fireAt),
+    };
+  }
+
+  const nowTs = instantToDbTimestamp(now);
+  await tx
+    .update(reminderJobs)
+    .set({
+      handledAt: nowTs,
+      ...(sourceJob.status === 'pending'
+        ? { status: 'cancelled' as const, claimExpiresAt: null }
+        : sourceJob.status === 'dispatching'
+          ? { status: 'done' as const, claimExpiresAt: null }
+          : {}),
+    })
+    .where(eq(reminderJobs.id, sourceJob.id));
+
+  await tx
+    .update(notificationActionTokens)
+    .set({ usedAt: nowTs })
+    .where(
+      and(
+        eq(notificationActionTokens.jobId, sourceJob.id),
+        isNull(notificationActionTokens.usedAt),
+      ),
+    );
+
+  // Close any remaining non-terminal deliveries of the handled source job so no sibling retries
+  // mint fresh action tokens or send notifications after the user already snoozed it.
+  await tx
+    .update(notificationDeliveries)
+    .set({
+      status: 'failed',
+      error: 'job_handled',
+      claimExpiresAt: null,
+      nextRetryAt: null,
+    })
+    .where(
+      and(
+        eq(notificationDeliveries.jobId, sourceJob.id),
+        inArray(notificationDeliveries.status, ['pending', 'sending']),
+      ),
+    );
+
+  return {
+    status: 'snoozed',
+    jobId: inserted.id,
+    snoozedFromJobId: sourceJob.id,
+    fireAt: fireAtInstant.toString(),
+  };
+}
+
+function hasReminderJobFired(job: ReminderJobRow, now: Temporal.Instant): boolean {
+  if (job.status === 'dispatching' || job.status === 'done') {
+    return true;
+  }
+  return (
+    job.status === 'pending' && Temporal.Instant.compare(dbTimestampToInstant(job.fireAt), now) <= 0
+  );
+}
+
+function isUnfiredPendingJob(job: ReminderJobRow, now: Temporal.Instant): boolean {
+  return (
+    job.status === 'pending' && Temporal.Instant.compare(dbTimestampToInstant(job.fireAt), now) > 0
+  );
+}
+
+/**
+ * App-initiated snooze (`POST /api/v1/tasks/:id/reminders/:reminderId/snooze`).
+ * Requires the target reminder job to belong to the task's current occurrence (`409 stale_occurrence`
+ * otherwise). Does not modify `tasks.version`.
+ */
+export async function snoozeReminder(
+  db: Db,
+  userId: string,
+  taskId: string,
+  reminderId: string,
+  input: SnoozeReminderInput,
+  now: Temporal.Instant,
+): Promise<SnoozeReminderResponse> {
+  return db.transaction(async (tx) => {
+    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+
+    const [reminder] = await tx
+      .select()
+      .from(reminders)
+      .where(
+        and(
+          eq(reminders.id, reminderId),
+          eq(reminders.taskId, task.id),
+          isNull(reminders.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (!reminder) throw notFound();
+
+    if (input.jobId !== undefined) {
+      const [sourceJob] = await tx
+        .select()
+        .from(reminderJobs)
+        .where(
+          and(
+            eq(reminderJobs.id, input.jobId),
+            eq(reminderJobs.taskId, task.id),
+            eq(reminderJobs.reminderId, reminder.id),
+            eq(reminderJobs.userId, userId),
+          ),
+        )
+        .for('update')
+        .limit(1);
+      if (!sourceJob) throw notFound();
+
+      if (!isJobForCurrentOccurrence(task, sourceJob)) {
+        throw conflict('stale_occurrence');
+      }
+
+      // Recognize an existing non-cancelled snooze child BEFORE rejecting a source cancelled by
+      // its own first snooze (so repeat calls with `jobId` are idempotent).
+      const [existingChild] = await tx
+        .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt, status: reminderJobs.status })
+        .from(reminderJobs)
+        .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
+        .limit(1);
+      if (existingChild && existingChild.status !== 'cancelled') {
+        return {
+          status: 'already_handled',
+          jobId: existingChild.id,
+          fireAt: formatDbTimestampIso(existingChild.fireAt),
+        };
+      }
+
+      if (sourceJob.status === 'cancelled' || sourceJob.status === 'expired') {
+        throw conflict('stale_occurrence');
+      }
+
+      // Never move a not-yet-fired reminder earlier: accept only dispatching/done jobs or pending
+      // jobs whose fire_at has already been reached (<= now).
+      if (isUnfiredPendingJob(sourceJob, now)) {
+        throw conflict('not_fired');
+      }
+
+      return snoozeFromJobInTx(tx, {
+        userId,
+        task,
+        sourceJob,
+        preset: input.preset,
+        now,
+      });
+    }
+
+    if (
+      task.status !== 'open' ||
+      task.deletedAt !== null ||
+      task.dateKind === 'none' ||
+      task.dueDate === null
+    ) {
+      throw conflict('stale_occurrence');
+    }
+    const normalizedTaskDueTime = normalizeOptionalTime(task.dueTime);
+
+    // Without `jobId`, resolve each root firing (`snoozed_from_job_id IS NULL`) for the current
+    // occurrence and walk its snooze chain in chain order, locking each link `FOR UPDATE`.
+    const rootCandidates = await tx
+      .select()
+      .from(reminderJobs)
+      .where(
+        and(
+          eq(reminderJobs.taskId, task.id),
+          eq(reminderJobs.reminderId, reminder.id),
+          eq(reminderJobs.userId, userId),
+          eq(reminderJobs.occurrenceDate, task.dueDate),
+          isNull(reminderJobs.snoozedFromJobId),
+        ),
+      )
+      .orderBy(asc(reminderJobs.id))
+      .for('update');
+    const matchingRoots = rootCandidates.filter(
+      (j) => normalizeOptionalTime(j.occurrenceTime) === normalizedTaskDueTime,
+    );
+
+    if (matchingRoots.length === 0) {
+      const [anyJob] = await tx
+        .select({ id: reminderJobs.id })
+        .from(reminderJobs)
+        .where(
+          and(
+            eq(reminderJobs.taskId, task.id),
+            eq(reminderJobs.reminderId, reminder.id),
+            eq(reminderJobs.userId, userId),
+          ),
+        )
+        .limit(1);
+      if (anyJob) throw conflict('stale_occurrence');
+      throw notFound();
+    }
+
+    type ResolvedChainCandidate = {
+      readonly kind: 'snooze' | 'already_handled';
+      readonly job: ReminderJobRow;
+      readonly rankFireAt: Temporal.Instant;
+    };
+
+    const candidates: ResolvedChainCandidate[] = [];
+    let hasFuturePendingSource = false;
+
+    for (const root of matchingRoots) {
+      const chain: ReminderJobRow[] = [root];
+      let cursor = root;
+      while (true) {
+        const [child] = await tx
+          .select()
+          .from(reminderJobs)
+          .where(eq(reminderJobs.snoozedFromJobId, cursor.id))
+          .for('update')
+          .limit(1);
+        if (!child) break;
+        chain.push(child);
+        cursor = child;
+      }
+
+      const tail = chain[chain.length - 1]!;
+      if (hasReminderJobFired(tail, now)) {
+        candidates.push({
+          kind: 'snooze',
+          job: tail,
+          rankFireAt: dbTimestampToInstant(tail.fireAt),
+        });
+      } else if (tail.snoozedFromJobId !== null && isUnfiredPendingJob(tail, now)) {
+        // Chain ends in an unfired pending snooze child -> idempotent `already_handled`.
+        const parentJob = chain[chain.length - 2]!;
+        candidates.push({
+          kind: 'already_handled',
+          job: tail,
+          rankFireAt: dbTimestampToInstant(parentJob.fireAt),
+        });
+      } else if (tail.snoozedFromJobId === null && isUnfiredPendingJob(tail, now)) {
+        hasFuturePendingSource = true;
+      }
+    }
+
+    if (candidates.length === 0) {
+      if (hasFuturePendingSource) {
+        throw conflict('not_fired');
+      }
+      throw conflict('stale_occurrence');
+    }
+
+    // Select the most recent fired source (a completed firing counts even if a newer future
+    // pending generation exists for the same reminder and occurrence).
+    candidates.sort((a, b) => {
+      const fireDiff = Temporal.Instant.compare(b.rankFireAt, a.rankFireAt);
+      if (fireDiff !== 0) return fireDiff;
+      if (b.job.generation !== a.job.generation) return b.job.generation - a.job.generation;
+      return b.job.id.localeCompare(a.job.id);
+    });
+
+    const selected = candidates[0]!;
+    if (selected.kind === 'already_handled') {
+      return {
+        status: 'already_handled',
+        jobId: selected.job.id,
+        fireAt: formatDbTimestampIso(selected.job.fireAt),
+      };
+    }
+
+    return snoozeFromJobInTx(tx, {
+      userId,
+      task,
+      sourceJob: selected.job,
+      preset: input.preset,
+      now,
+    });
+  });
 }
 
 export async function undoTaskCompletion(

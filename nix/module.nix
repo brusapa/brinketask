@@ -34,6 +34,10 @@ let
     "HOST"
     "PORT"
     "BRINKETASK_PUBLIC_URL"
+    "BRINKETASK_SCHEDULER"
+    "BRINKETASK_VAPID_PUBLIC_KEY"
+    "BRINKETASK_VAPID_SUBJECT"
+    "BRINKETASK_VAPID_PRIVATE_KEY_FILE"
   ];
 
   localDatabaseUrl = "postgresql://${cfg.database.user}@/${cfg.database.name}?host=/run/postgresql";
@@ -42,8 +46,18 @@ let
     HOST = cfg.host;
     PORT = toString cfg.port;
     NODE_ENV = "production";
+    BRINKETASK_SCHEDULER = lib.boolToString cfg.scheduler.enable;
   }
   // lib.optionalAttrs (cfg.publicUrl != null) { BRINKETASK_PUBLIC_URL = cfg.publicUrl; }
+  // lib.optionalAttrs (cfg.push.vapidPublicKey != null) {
+    BRINKETASK_VAPID_PUBLIC_KEY = cfg.push.vapidPublicKey;
+  }
+  // lib.optionalAttrs (cfg.push.vapidSubject != null) {
+    BRINKETASK_VAPID_SUBJECT = cfg.push.vapidSubject;
+  }
+  // lib.optionalAttrs (cfg.push.vapidPrivateKeyFile != null) {
+    BRINKETASK_VAPID_PRIVATE_KEY_FILE = "/run/credentials/brinketask.service/vapid-private-key";
+  }
   // lib.optionalAttrs cfg.database.createLocally { DATABASE_URL = localDatabaseUrl; }
   // lib.mapAttrs (_: toEnvValue) cfg.settings;
 in
@@ -110,12 +124,59 @@ in
         Extra environment variables for the service (see the configuration reference in the
         README). Do not put secrets here: they would end up in the world-readable Nix store; use
         {option}`services.brinketask.environmentFile` instead. The secret variables (`DATABASE_URL`,
-        `BRINKETASK_OIDC_CLIENT_SECRET`) are rejected; a `<NAME>_FILE` variable pointing to a
-        runtime path is accepted. Booleans become `true`/`false`.
-        `HOST`, `PORT` and `BRINKETASK_PUBLIC_URL` are rejected: use the
-        {option}`services.brinketask.host`, {option}`services.brinketask.port` and
-        {option}`services.brinketask.publicUrl` options.
+        `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`) are rejected; a `<NAME>_FILE`
+        variable pointing to a runtime path is accepted. Booleans become `true`/`false`.
+        Variables owned by dedicated options (`HOST`, `PORT`, `BRINKETASK_PUBLIC_URL`,
+        `BRINKETASK_SCHEDULER`, `BRINKETASK_VAPID_PUBLIC_KEY`, `BRINKETASK_VAPID_SUBJECT`,
+        `BRINKETASK_VAPID_PRIVATE_KEY_FILE`) are rejected: use the corresponding options instead.
       '';
+    };
+
+    scheduler = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Run the in-process reminder scheduler loop. Sets `BRINKETASK_SCHEDULER`. Set to `false`
+          on replicas that should only serve HTTP traffic.
+        '';
+      };
+    };
+
+    push = {
+      vapidPublicKey = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U";
+        description = ''
+          Base64url-encoded P-256 public VAPID key for Web Push. Sets
+          `BRINKETASK_VAPID_PUBLIC_KEY`. Rotating the VAPID key pair invalidates all existing push
+          subscriptions.
+        '';
+      };
+
+      vapidSubject = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "mailto:admin@example.com";
+        description = ''
+          Contact URI for VAPID (`mailto:` or `https://`). Sets `BRINKETASK_VAPID_SUBJECT`.
+        '';
+      };
+
+      vapidPrivateKeyFile = mkOption {
+        type = types.nullOr types.externalPath;
+        default = null;
+        example = "/run/secrets/brinketask-vapid-private-key";
+        description = ''
+          Absolute path, as a string outside the Nix store, to a file containing the VAPID private
+          key. systemd loads it via `LoadCredential` before dropping privileges and exposes it to
+          the service through `BRINKETASK_VAPID_PRIVATE_KEY_FILE`, so root-owned `0400` files
+          (sops-nix, agenix) work directly with `DynamicUser` and `PrivateUsers`. Alternatively set
+          `BRINKETASK_VAPID_PRIVATE_KEY` inside {option}`services.brinketask.environmentFile`.
+          Path literals and Nix store paths are rejected so the private key never enters the store.
+        '';
+      };
     };
 
     database = {
@@ -157,7 +218,7 @@ in
     assertions = [
       {
         assertion = reservedSettings == [ ];
-        message = "services.brinketask.settings must not set ${lib.concatStringsSep ", " reservedSettings}; use the dedicated options (host, port, publicUrl).";
+        message = "services.brinketask.settings must not set ${lib.concatStringsSep ", " reservedSettings}; use the dedicated options (host, port, publicUrl, scheduler.enable, push.vapid*).";
       }
       {
         assertion = cfg.database.createLocally -> cfg.database.name == cfg.database.user;
@@ -197,6 +258,9 @@ in
       serviceConfig = {
         ExecStart = lib.getExe cfg.package;
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
+        LoadCredential = lib.mkIf (cfg.push.vapidPrivateKeyFile != null) [
+          "vapid-private-key:${cfg.push.vapidPrivateKeyFile}"
+        ];
         Restart = "on-failure";
         RestartSec = 5;
         TimeoutStopSec = 20;

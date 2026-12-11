@@ -10,6 +10,8 @@ import { summarizeError } from './db/errors.js';
 import type { AppEnv } from './http/env.js';
 import { requireSameOrigin } from './http/origin.js';
 import type { Logger } from './logger.js';
+import { createPushApiRoutes, type PushRoutesDeps } from './push/routes.js';
+import type { SchedulerHealthProbe } from './scheduler/health.js';
 import { dbTimestampToInstant, type InstantClock } from './tasks/clock.js';
 import { ApiError } from './tasks/errors.js';
 import { createTaskApiRoutes } from './tasks/routes.js';
@@ -23,10 +25,14 @@ export interface AppOptions {
    * in time.
    */
   checkDatabase: () => Promise<void>;
+  /** Optional scheduler health probe reported on `/healthz`. */
+  checkScheduler?: SchedulerHealthProbe | undefined;
   /** `BRINKETASK_PUBLIC_URL`; every non-GET/HEAD request must come from its origin. */
   publicUrl?: string | undefined;
   /** Login and sessions. Without it every request is anonymous and login is unavailable. */
   auth?: Omit<AuthDeps, 'logger'> | undefined;
+  /** Web Push delivery wiring; `undefined` reports unconfigured on `/push/config` and 503 on push endpoints. */
+  push?: PushRoutesDeps['push'];
   /** Injected Temporal instant clock for task/reminder operations. Defaults to `auth.now` or `Temporal.Now.instant()`. */
   nowInstant?: InstantClock | undefined;
 }
@@ -35,8 +41,10 @@ export function createApp({
   logger,
   staticDir,
   checkDatabase,
+  checkScheduler,
   publicUrl,
   auth,
+  push,
   nowInstant,
 }: AppOptions) {
   const app = new Hono<AppEnv>();
@@ -76,7 +84,6 @@ export function createApp({
   app.get('/healthz', async (c) => {
     try {
       await checkDatabase();
-      return c.json({ status: 'ok', checks: { database: { status: 'ok' } } });
     } catch (error) {
       // The driver error can reveal hosts, roles or network details: it goes to the log only, and
       // clients get a stable code.
@@ -84,6 +91,31 @@ export function createApp({
       const code = error instanceof DatabaseTimeoutError ? 'timeout' : 'database_unreachable';
       return c.json(
         { status: 'error', checks: { database: { status: 'error', error: code } } },
+        503,
+      );
+    }
+
+    if (!checkScheduler) {
+      return c.json({ status: 'ok', checks: { database: { status: 'ok' } } });
+    }
+
+    try {
+      const scheduler = await checkScheduler();
+      if (scheduler.status === 'error') {
+        logger.warn({ scheduler }, 'scheduler health check failed');
+        return c.json({ status: 'error', checks: { database: { status: 'ok' }, scheduler } }, 503);
+      }
+      return c.json({ status: 'ok', checks: { database: { status: 'ok' }, scheduler } });
+    } catch (error) {
+      logger.warn({ err: error }, 'scheduler health check failed');
+      return c.json(
+        {
+          status: 'error',
+          checks: {
+            database: { status: 'ok' },
+            scheduler: { status: 'error', error: 'scheduler_check_failed' },
+          },
+        },
         503,
       );
     }
@@ -122,6 +154,7 @@ export function createApp({
   if (auth) {
     const taskClock: InstantClock = nowInstant ?? (() => dbTimestampToInstant(auth.now()));
     api.route('/', createTaskApiRoutes({ db: auth.db, now: taskClock }));
+    api.route('/', createPushApiRoutes({ db: auth.db, now: taskClock, logger, push }));
   }
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
   app.route('/api/v1', api);
