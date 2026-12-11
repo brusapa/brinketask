@@ -46,8 +46,11 @@ describe('isDisallowedIp', () => {
     ['100::1', 'IPv6 discard-only'],
     ['2001::1', 'IPv6 Teredo'],
     ['2001:2::1', 'IPv6 benchmarking'],
-    ['2001:db8::1', 'IPv6 documentation'],
+    ['2001:db8::1', 'IPv6 documentation (RFC 3849)'],
     ['2002:c0a8:0101::1', 'IPv6 6to4'],
+    ['3fff::', 'IPv6 documentation first address (RFC 9637 3fff::/20)'],
+    ['3fff::1', 'IPv6 documentation inside (RFC 9637 3fff::/20)'],
+    ['3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff', 'IPv6 documentation last address (RFC 9637)'],
     ['fc00::1', 'IPv6 unique-local fc00::/7'],
     ['fd12:3456:789a::1', 'IPv6 unique-local fd00::/8'],
     ['fe80::1', 'IPv6 link-local'],
@@ -75,6 +78,8 @@ describe('isDisallowedIp', () => {
     ['192.169.0.1', 'IPv4 just above 192.168/16'],
     ['2606:4700:4700::1111', 'public IPv6'],
     ['2001:4860:4860::8888', 'public IPv6 Google'],
+    ['3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'IPv6 just below RFC 9637 3fff::/20'],
+    ['3fff:1000::', 'IPv6 just above RFC 9637 3fff::/20'],
     ['::ffff:93.184.216.34', 'IPv4-mapped public IPv4'],
   ];
 

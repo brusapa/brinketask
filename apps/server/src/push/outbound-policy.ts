@@ -116,8 +116,9 @@ const DISALLOWED_GLOBAL_IPV6_PREFIXES: readonly (readonly [string, number])[] = 
   ['2001:2::', 48], // Benchmarking
   ['2001:10::', 28], // ORCHID
   ['2001:20::', 28], // ORCHIDv2
-  ['2001:db8::', 32], // Documentation
+  ['2001:db8::', 32], // Documentation (RFC 3849)
   ['2002::', 16], // 6to4 (can embed private IPv4)
+  ['3fff::', 20], // Documentation (RFC 9637)
 ];
 
 /**
