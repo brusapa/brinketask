@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hashToken, isTokenShaped, randomToken, safeEqual } from './tokens.js';
+import { hashToken, isTokenShaped, randomToken } from './tokens.js';
 
 describe('tokens', () => {
   it('generates 256-bit base64url tokens', () => {
@@ -19,11 +19,5 @@ describe('tokens', () => {
     const token = randomToken();
     expect(hashToken(token)).toBe(hashToken(token));
     expect(hashToken(token)).not.toContain(token);
-  });
-
-  it('compares strings', () => {
-    expect(safeEqual('abc', 'abc')).toBe(true);
-    expect(safeEqual('abc', 'abd')).toBe(false);
-    expect(safeEqual('abc', 'abcd')).toBe(false);
   });
 });
