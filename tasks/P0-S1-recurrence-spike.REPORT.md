@@ -138,3 +138,69 @@ runtime  fire_at = 2026-03-28T08:00:00Z
 polyfill fire_at = 2026-03-28T08:00:00Z
 identical        = true
 ```
+
+---
+
+## Fix round 2 (2026-12-11)
+
+Addressed all seven items from the round-2 review arbitration (`reviews/PR2-r2-claude-opus-5.5.md` and `reviews/PR2-r2-gpt-6.2-astra.md`).
+
+### Changes & Test Traceability
+
+| Item | What changed (files) | Test / verification |
+| --- | --- | --- |
+| **1. (GPT-1 + Claude-M2) Completion exhaustion ends series, parse-time `INTERVAL × FREQ` cap, `assertHasOccurrence`, VERDICT 400 wording** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/src/index.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — `nextOccurrence` now catches `RecurrenceExhaustedError` (and handles completion-mode horizon cap) by returning `{ status: 'ended', reason: 'count' \| 'exhausted', ... }` (`'count'` when `COUNT` is set, `'exhausted'` otherwise) instead of throwing; `RecurrenceExhaustedError` is kept strictly for non-completion searches (`iterateCivilDates`, `assertHasOccurrence`, preview). Added `MAX_RRULE_INTERVAL_BY_FREQ` capping `YEARLY <= 200` (within the 200-year horizon) while keeping `DAILY`/`WEEKLY`/`MONTHLY <= 999` in `parseRRule` and `buildEditorRRule`. Added `assertHasOccurrence(rule, anchor)` for create/update validation. Updated `VERDICT.md` so only `RecurrenceValidationError` and create/update-time `RecurrenceExhaustedError` map to HTTP 400. | `test/rrule.test.ts`: `yearly interval bound at 200-year horizon (200)`, `monthly interval bound at max (999)`, `YEARLY INTERVAL above 200-year horizon (201)`, `YEARLY INTERVAL=300/400 rejected at parse time`, `assertHasOccurrence rejects rules yielding no occurrence within the horizon (e.g. BYMONTH=2;BYDAY=5SU from 2027)` & `accepts satisfiable rules`; `test/recurrence.test.ts`: `on complete/skip, exhaustion ENDS the series (reason=count when COUNT is set, else exhausted) instead of throwing (GPT-1 + Claude-M2)` covering in-bounds `INTERVAL=200;BYMONTH=2;BYDAY=5MO;COUNT=2` → `ended/count` (`occurrenceCount: 1`), `INTERVAL=4;BYMONTH=2;BYDAY=5SU` with/without `COUNT`, multi-step `INTERVAL=150;COUNT=5` & unbounded in both `due` and `completion` modes, plus parse-time `RRuleParseError` rejection of `INTERVAL=400` and `INTERVAL=300` (both modes) due to the `YEARLY <= 200` cap. |
+| **2. (GPT-2) Unconditional `RSCALE=GREGORIAN;SKIP=BACKWARD` on monthly & yearly editor presets** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — `buildEditorRRule` now emits `RSCALE=GREGORIAN;SKIP=BACKWARD` unconditionally for all monthly and yearly presets (`monthly`, `monthly_on_day`, `monthly_on_weekday`, `yearly`, `yearly_on_date`, `yearly_on_weekday`), removing the fragile optional `anchorDay`/`anchorMonth` gating. | `test/rrule.test.ts`: `buildEditorRRule (canonical stored presets)` verifying all monthly/yearly presets emit `RSCALE=GREGORIAN;SKIP=BACKWARD`; `test/recurrence.test.ts`: `non-leap year 2026 implicit monthly preset ... anchored on Jan 31 -> Feb 28` and `implicit yearly preset ... anchored on Feb 29 2028 -> Feb 28 2029 -> Feb 29 2032` through `nextOccurrence`. |
+| **3. (Claude-M1) Timed "N days before" reminders built from civil parts** | `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — `computeReminderFireAt` computes `targetDate = occurrence.dueDate.subtract({ days })` and resolves `resolveWallClock(targetDate, occurrence.dueTime, effectiveZone)` before subtracting `rest` minutes as exact time, so a DST-gap shift on `dueDate` does not leak into the shifted day. Updated `DECISIONS.md` and `VERDICT.md` wording. | `test/recurrence.test.ts`: `datetime: Europe/Madrid spring-forward: 1 day before (1440 min) due 2026-03-29 02:30 (in DST gap) uses civil parts -> 2026-03-28 02:30+01:00 (01:30Z)` and `1 day + 30 min before (1470 min) due 2026-03-29 02:30 -> 2026-03-28 02:00+01:00 (01:00Z)`. |
+| **4. (Claude-M3) Canonical `timeZoneId` and reject `Etc/GMT±N` fixed-offset aliases** | `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — `validateIanaTimeZone` returns `resolved.timeZoneId` (canonical casing) and rejects `Etc/GMT±N` / `GMT±N` fixed-offset aliases (`resolveEffectiveZone`, `resolveWallClock`, `nextOccurrence`, and `computeReminderFireAt` propagate canonical IDs). | `test/recurrence.test.ts`: `IANA time zone validation (canonicalization & rejects fixed offsets / Etc/GMT±N)` — case-folding (`utc` → `UTC`, `europe/madrid` → `Europe/Madrid`, `AMERICA/NEW_YORK` → `America/New_York`, pinned task `timeZone` canonicalized in `nextOccurrence`) and rejection of `Etc/GMT+5`, `Etc/GMT-5`, `Etc/GMT+0`, `Etc/GMT-0`, `Etc/GMT+12`, `etc/gmt+5`, `GMT+0`, `GMT-0`. |
+| **5. (Claude-M4 + GPT-3) Explicit part allowlist for completion mode & `constrain` arithmetic docs** | `spikes/recurrence/src/rrule.ts`, `spikes/recurrence/src/recurrence.ts`, `spikes/recurrence/VERDICT.md`, `DECISIONS.md` — `parseRRule` records `presentParts` on `ParsedRRule`; `validateRepeatFromRule` enforces the explicit allowlist `{FREQ, INTERVAL, COUNT, UNTIL}` for `repeat_from=completion` (rejecting `WKST`, `RSCALE`, `SKIP`, `BY*`, even when default-valued like `WKST=MO` or `RSCALE=GREGORIAN;SKIP=OMIT`). Documented in `DECISIONS.md` and `VERDICT.md` that completion mode uses Temporal `constrain` month arithmetic (Jan 31 + 1 month → Feb 28), independent of `SKIP`. | `test/rrule.test.ts`: `records explicit presentParts including default-valued WKST and RSCALE/SKIP`; `test/recurrence.test.ts`: `rejects non-plain interval rule under repeat_from=completion` including `WEEKLY with explicit WKST=SU`, `WEEKLY with explicit default WKST=MO`, `MONTHLY with RSCALE=GREGORIAN;SKIP=OMIT`, `MONTHLY with RSCALE=GREGORIAN;SKIP=BACKWARD`, `MONTHLY with RSCALE=GREGORIAN only`, plus `BY*` cases. |
+| **6. (GPT-4) Accurate Temporal source labeling (`native` / `polyfill` / `pre-existing`)** | `spikes/recurrence/src/ensure-temporal.ts`, `spikes/recurrence/src/eval-candidates.ts`, `spikes/recurrence/VERDICT.md` — added `classifyExistingTemporal` reporting `native` only when core constructors/methods report `[native code]`, `polyfill` for known JS polyfills (including preloaded `--import=temporal-polyfill/global`), and `pre-existing` for unknown non-native implementations. | `test/recurrence.test.ts`: `classifies native Temporal vs known polyfills vs custom pre-existing implementations (GPT-4)`; CLI verification with `node --import=temporal-polyfill/global src/eval-candidates.ts` on Node `v24.22.3` (`Temporal=polyfill`). |
+| **7. (GPT-5) Narrow VERDICT interoperability claim & document timed `.ics` `UNTIL` translation** | `spikes/recurrence/VERDICT.md` — narrowed the interoperability claim in §4 specifically to RFC 7529 missing month-day handling and documented that a future timed `.ics` export must translate the stored inclusive civil `UNTIL` (`YYYYMMDD`, no `Z`) to match its `DTSTART` per RFC 5545 §3.3.10. | Manual review of `spikes/recurrence/VERDICT.md` §4 and §5; updated bundle size (`18.4 kB` min / `5.5 kB` gzip). |
+
+### Fix Round 2 Verification Commands & Results
+
+```text
+# Node v26.12.1 (native Temporal)
+$ cd spikes/recurrence && pnpm typecheck
+$ tsc --noEmit
+(exit 0, 0 errors)
+
+$ cd spikes/recurrence && pnpm test
+ Test Files  2 passed (2)
+      Tests  202 passed (202)
+   (test/rrule.test.ts: 85 passed; test/recurrence.test.ts: 117 passed)
+
+$ cd spikes/recurrence && TZ=UTC pnpm eval
+=== Environment: Node v26.12.1, TZ=UTC, Temporal=native ===
+=== Native Temporal vs temporal-polyfill parity check ===
+native   fire_at = 2026-03-28T08:00:00Z
+polyfill fire_at = 2026-03-28T08:00:00Z
+identical        = true
+(all 5 scored cases PASS for hand-written engine; rrule-temporal FAIL on Day 31 & both DST spring-forward cases; rrule NOT COMPARABLE on DST and FAIL on Day 31 & UNTIL)
+
+$ cd spikes/recurrence && TZ=Europe/Madrid pnpm eval
+=== Environment: Node v26.12.1, TZ=Europe/Madrid, Temporal=native ===
+(identical PASS/FAIL/NOT COMPARABLE verdicts; identical=true)
+
+# Node v24.22.3 (stock Node 24 via nix shell nixpkgs#nodejs_24, guarded polyfill)
+$ cd spikes/recurrence && nix shell nixpkgs#nodejs_24 -c bash -c 'pnpm typecheck && pnpm test && TZ=UTC pnpm eval && TZ=Europe/Madrid pnpm eval'
+$ tsc --noEmit (exit 0)
+ Test Files  2 passed (2)
+      Tests  202 passed (202)
+=== Environment: Node v24.22.3, TZ=UTC, Temporal=polyfill ===
+=== Runtime Temporal (polyfill) vs temporal-polyfill/implementation check ===
+runtime  fire_at = 2026-03-28T08:00:00Z
+polyfill fire_at = 2026-03-28T08:00:00Z
+identical        = true
+=== Environment: Node v24.22.3, TZ=Europe/Madrid, Temporal=polyfill ===
+(identical PASS/FAIL/NOT COMPARABLE verdicts; identical=true)
+
+# Node v24.22.3 with preloaded temporal-polyfill/global (GPT-4 label verification)
+$ cd spikes/recurrence && nix shell nixpkgs#nodejs_24 -c bash -c 'TZ=UTC node --import=temporal-polyfill/global src/eval-candidates.ts && TZ=Europe/Madrid node --import=temporal-polyfill/global src/eval-candidates.ts'
+=== Environment: Node v24.22.3, TZ=UTC, Temporal=polyfill ===
+=== Runtime Temporal (polyfill) vs temporal-polyfill/implementation check ===
+identical        = true
+=== Environment: Node v24.22.3, TZ=Europe/Madrid, Temporal=polyfill ===
+=== Runtime Temporal (polyfill) vs temporal-polyfill/implementation check ===
+identical        = true
+```
