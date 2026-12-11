@@ -1,0 +1,234 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import { App } from './App';
+import { initI18n } from './i18n';
+import { followSystemColorScheme } from './theme';
+import type { TaskDto } from '@brinketask/core';
+
+const listId = '0193b5a0-0000-7000-8000-000000000001';
+const taskId = '0193b5a0-0000-7000-8000-000000000002';
+const eventId = '0193b5a0-0000-7000-8000-000000000003';
+const stamp = '2026-01-01T00:00:00Z';
+const task: TaskDto = {
+  id: taskId,
+  listId,
+  parentId: null,
+  createdBy: listId,
+  title: 'Review draft',
+  description: '',
+  priority: 0,
+  status: 'open',
+  completedAt: null,
+  completedBy: null,
+  sortKey: 'a0',
+  dateKind: 'none',
+  dueDate: null,
+  dueTime: null,
+  timeZone: null,
+  dueAt: null,
+  rrule: null,
+  repeatFrom: null,
+  seriesStart: null,
+  occurrenceCount: 0,
+  version: 1,
+  createdAt: stamp,
+  updatedAt: stamp,
+  checklist: [],
+  reminders: [],
+  subtasks: [],
+};
+const event = {
+  id: eventId,
+  taskId,
+  kind: 'completed',
+  occurrenceDate: null,
+  occurrenceTime: null,
+  completedAt: stamp,
+  completedBy: listId,
+  revertsId: null,
+};
+const taskPath = '/api/v1/tasks/' + taskId;
+const mutations =
+  vi.fn<
+    (path: string, method: string, body: Record<string, unknown>) => Response | Promise<Response>
+  >();
+async function workspace(rows: TaskDto[] = [task]) {
+  const reads: string[] = [];
+  vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
+    if (options.method && options.method !== 'GET')
+      return mutations(
+        path,
+        options.method,
+        JSON.parse(options.body as string) as Record<string, unknown>,
+      );
+    reads.push(path);
+    if (path === '/api/v1/me')
+      return Response.json({
+        id: listId,
+        email: null,
+        displayName: null,
+        timeZone: 'UTC',
+        locale: 'en',
+      });
+    if (path === '/api/v1/lists')
+      return Response.json({
+        lists: [
+          {
+            id: listId,
+            name: 'Inbox',
+            kind: 'inbox',
+            folderId: null,
+            color: null,
+            sortKey: 'a0',
+            version: 1,
+            createdAt: stamp,
+            updatedAt: stamp,
+          },
+        ],
+      });
+    if (path === '/api/v1/lists/' + listId + '/tasks') return Response.json({ tasks: rows });
+    if (path === taskPath) return Response.json({ ...task, title: 'Updated draft', version: 2 });
+    throw new Error('Unexpected request');
+  });
+  render(
+    <I18nextProvider i18n={await initI18n()}>
+      <App />
+    </I18nextProvider>,
+  );
+  await screen.findByText(rows.length ? '1 open task' : '0 open tasks');
+  expect(reads).toEqual(['/api/v1/me', '/api/v1/lists', '/api/v1/lists/' + listId + '/tasks']);
+  return reads;
+}
+beforeEach(() => {
+  vi.spyOn(Date, 'now').mockReturnValue(1767225600000);
+  mutations.mockReset();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+it('submits one UUIDv7 create and reuses the body after an uncertain result', async () => {
+  await workspace([]);
+  mutations
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.change(input, { target: { value: 'New draft' } });
+  const form = input.closest('form')!;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await screen.findByText('The request failed. Please try again.');
+  expect(mutations).toHaveBeenCalledTimes(1);
+  fireEvent.submit(form);
+  await screen.findByRole('button', { name: 'New draft' });
+  const id = mutations.mock.calls[0]![2].id;
+  expect(id).toMatch(/^019b76da-a800-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const body = { title: 'New draft', listId, id };
+  expect(mutations.mock.calls).toEqual(Array(2).fill(['/api/v1/tasks', 'POST', body]));
+});
+it('completes and undoes once using the returned completion id', async () => {
+  await workspace();
+  mutations
+    .mockReturnValueOnce(
+      Response.json({
+        task: { ...task, status: 'completed', version: 2 },
+        completion: event,
+        seriesEnded: false,
+      }),
+    )
+    .mockReturnValueOnce(
+      Response.json({ task: { ...task, version: 3 }, reversion: { ...event, kind: 'reverted' } }),
+    );
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await waitFor(() => expect(screen.getByRole('checkbox')).toBeEnabled());
+  expect(mutations.mock.calls).toEqual([
+    [taskPath + '/complete', 'POST', { version: 1 }],
+    [taskPath + '/undo', 'POST', { completionId: eventId }],
+  ]);
+});
+it('restores an optimistically hidden row on failure', async () => {
+  await workspace();
+  const pending = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(screen.queryByText(task.title)).toBeNull();
+  pending.resolve(Response.json({ error: 'failed' }, { status: 500 }));
+  await screen.findByRole('button', { name: task.title });
+  expect(mutations.mock.calls).toEqual([[taskPath + '/complete', 'POST', { version: 1 }]]);
+});
+it('refreshes a conflicted edit and displays the authoritative version', async () => {
+  const reads = await workspace();
+  mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
+  fireEvent.click(screen.getByRole('button', { name: task.title }));
+  fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'My draft' } });
+  fireEvent.click(screen.getByText('Save changes'));
+  await screen.findByDisplayValue('Updated draft');
+  expect(screen.getByRole('status')).toHaveTextContent('This task changed');
+  expect(reads.slice(3)).toEqual([taskPath]);
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { version: 1, title: 'My draft', description: '', priority: 0 }],
+  ]);
+});
+it('uses the deletion version for restore and reports expiry', async () => {
+  await workspace();
+  mutations
+    .mockReturnValueOnce(Response.json({ id: taskId, version: 2, deletedAt: stamp }))
+    .mockReturnValueOnce(Response.json({ error: 'cannot_restore' }, { status: 409 }));
+  fireEvent.click(screen.getByText(task.title));
+  fireEvent.click(screen.getByText('Delete task'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await screen.findByText('This task can no longer be restored.');
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'DELETE', { version: 1 }],
+    [taskPath + '/restore', 'POST', { version: 2 }],
+  ]);
+});
+it('returns to sign-in after session expiry', async () => {
+  await workspace();
+  mutations.mockReturnValueOnce(new Response(null, { status: 401 }));
+  fireEvent.click(screen.getByRole('checkbox'));
+  await screen.findByRole('link', { name: 'Sign in' });
+});
+it('persists a manual theme across initialization', async () => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  await workspace();
+  fireEvent.change(screen.getByLabelText('Appearance'), { target: { value: 'dark' } });
+  document.documentElement.classList.remove('dark');
+  const stop = followSystemColorScheme();
+  expect(document.documentElement).toHaveClass('dark');
+  stop();
+  document.documentElement.classList.remove('dark');
+});
+it('resolves all static and parameterized translation keys used by the shell', async () => {
+  const sources = import.meta.glob('./{App,Workspace,TaskList,Detail}.tsx', {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  });
+  const keys = Object.values(sources).flatMap((source) =>
+    Array.from(String(source).matchAll(/\bt\('([^']+)'/g), (match) => match[1]!),
+  );
+  keys.push(
+    ...['system', 'dark', 'light'].map((k) => 'shell.' + k),
+    ...['0', '1', '3', '5'].map((k) => 'priority.p' + k),
+    ...[
+      'failed',
+      'validation',
+      'not_found',
+      'version_conflict',
+      'unauthenticated',
+      'cannot_restore',
+      'cannot_undo',
+    ].map((k) => 'errors.' + k),
+  );
+  expect(Object.keys(sources)).toHaveLength(4);
+  const i18n = await initI18n();
+  expect(keys.filter((key) => !i18n.exists(key))).toEqual([]);
+});

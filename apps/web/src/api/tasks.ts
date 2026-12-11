@@ -39,10 +39,11 @@ async function request<T>(
     if (response.status === 401) throw new ApiError('unauthenticated');
     if (response.status === 404) throw new ApiError('not_found');
     if (response.status === 400) throw new ApiError('validation');
-    const code = (await response.json().catch(() => null))?.error;
-    throw new ApiError(
-      ['version_conflict', 'cannot_undo', 'cannot_restore'].includes(code) ? code : 'failed',
-    );
+    const payload: unknown = await response.json().catch(() => null);
+    const code = payload && typeof payload === 'object' && 'error' in payload && payload.error;
+    if (code === 'version_conflict' || code === 'cannot_restore' || code === 'cannot_undo')
+      throw new ApiError(code);
+    throw new ApiError('failed');
   }
   return schema.parse(await response.json());
 }

@@ -46,13 +46,17 @@ export function Detail({
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          const title = String(data.get('title')).trim();
+          const field = (name: string) => {
+            const value = data.get(name);
+            return typeof value === 'string' ? value : '';
+          };
+          const title = field('title').trim();
           if (!title) return;
-          const dueDate = String(data.get('dueDate')) || null;
+          const dueDate = field('dueDate') || null;
           const patch: UpdateTaskInput = {
             version: task.version,
             title,
-            description: String(data.get('description')),
+            description: field('description'),
             priority: Number(data.get('priority')) as TaskPriority,
           };
           if (dueDate !== task.dueDate) {
