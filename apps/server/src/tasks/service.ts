@@ -45,7 +45,7 @@ import {
   type UpdateReminderInput,
   type UpdateTaskInput,
 } from '@brinketask/core';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { databaseErrorCode, databaseErrorConstraint } from '../db/errors.js';
 import {
@@ -2029,6 +2029,21 @@ export async function snoozeFromJobInTx(
   };
 }
 
+function hasReminderJobFired(job: ReminderJobRow, now: Temporal.Instant): boolean {
+  if (job.status === 'dispatching' || job.status === 'done') {
+    return true;
+  }
+  return (
+    job.status === 'pending' && Temporal.Instant.compare(dbTimestampToInstant(job.fireAt), now) <= 0
+  );
+}
+
+function isUnfiredPendingJob(job: ReminderJobRow, now: Temporal.Instant): boolean {
+  return (
+    job.status === 'pending' && Temporal.Instant.compare(dbTimestampToInstant(job.fireAt), now) > 0
+  );
+}
+
 /**
  * App-initiated snooze (`POST /api/v1/tasks/:id/reminders/:reminderId/snooze`).
  * Requires the target reminder job to belong to the task's current occurrence (`409 stale_occurrence`
@@ -2058,9 +2073,8 @@ export async function snoozeReminder(
       .limit(1);
     if (!reminder) throw notFound();
 
-    let sourceJob: ReminderJobRow | undefined;
     if (input.jobId !== undefined) {
-      const [byId] = await tx
+      const [sourceJob] = await tx
         .select()
         .from(reminderJobs)
         .where(
@@ -2073,90 +2087,165 @@ export async function snoozeReminder(
         )
         .for('update')
         .limit(1);
-      if (!byId) throw notFound();
-      sourceJob = byId;
-    } else {
-      if (
-        task.status !== 'open' ||
-        task.deletedAt !== null ||
-        task.dateKind === 'none' ||
-        task.dueDate === null
-      ) {
+      if (!sourceJob) throw notFound();
+
+      if (!isJobForCurrentOccurrence(task, sourceJob)) {
         throw conflict('stale_occurrence');
       }
-      const normalizedTaskDueTime = normalizeOptionalTime(task.dueTime);
-      // Resolve the canonical non-snooze source firing for the current occurrence so concurrent
-      // or repeated app snoozes without `jobId` target the same source job rather than its child.
-      const currentOccurrenceJobs = await tx
-        .select()
+
+      // Recognize an existing non-cancelled snooze child BEFORE rejecting a source cancelled by
+      // its own first snooze (so repeat calls with `jobId` are idempotent).
+      const [existingChild] = await tx
+        .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt, status: reminderJobs.status })
+        .from(reminderJobs)
+        .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
+        .limit(1);
+      if (existingChild && existingChild.status !== 'cancelled') {
+        return {
+          status: 'already_handled',
+          jobId: existingChild.id,
+          fireAt: formatDbTimestampIso(existingChild.fireAt),
+        };
+      }
+
+      if (sourceJob.status === 'cancelled' || sourceJob.status === 'expired') {
+        throw conflict('stale_occurrence');
+      }
+
+      // Never move a not-yet-fired reminder earlier: accept only dispatching/done jobs or pending
+      // jobs whose fire_at has already been reached (<= now).
+      if (isUnfiredPendingJob(sourceJob, now)) {
+        throw conflict('not_fired');
+      }
+
+      return snoozeFromJobInTx(tx, {
+        userId,
+        task,
+        sourceJob,
+        preset: input.preset,
+        now,
+      });
+    }
+
+    if (
+      task.status !== 'open' ||
+      task.deletedAt !== null ||
+      task.dateKind === 'none' ||
+      task.dueDate === null
+    ) {
+      throw conflict('stale_occurrence');
+    }
+    const normalizedTaskDueTime = normalizeOptionalTime(task.dueTime);
+
+    // Without `jobId`, resolve each root firing (`snoozed_from_job_id IS NULL`) for the current
+    // occurrence and walk its snooze chain in chain order, locking each link `FOR UPDATE`.
+    const rootCandidates = await tx
+      .select()
+      .from(reminderJobs)
+      .where(
+        and(
+          eq(reminderJobs.taskId, task.id),
+          eq(reminderJobs.reminderId, reminder.id),
+          eq(reminderJobs.userId, userId),
+          eq(reminderJobs.occurrenceDate, task.dueDate),
+          isNull(reminderJobs.snoozedFromJobId),
+        ),
+      )
+      .orderBy(asc(reminderJobs.id))
+      .for('update');
+    const matchingRoots = rootCandidates.filter(
+      (j) => normalizeOptionalTime(j.occurrenceTime) === normalizedTaskDueTime,
+    );
+
+    if (matchingRoots.length === 0) {
+      const [anyJob] = await tx
+        .select({ id: reminderJobs.id })
         .from(reminderJobs)
         .where(
           and(
             eq(reminderJobs.taskId, task.id),
             eq(reminderJobs.reminderId, reminder.id),
             eq(reminderJobs.userId, userId),
-            eq(reminderJobs.occurrenceDate, task.dueDate),
-            isNull(reminderJobs.snoozedFromJobId),
           ),
         )
-        .orderBy(desc(reminderJobs.generation), desc(reminderJobs.fireAt), desc(reminderJobs.id))
-        .for('update');
-      sourceJob = currentOccurrenceJobs.find(
-        (j) => normalizeOptionalTime(j.occurrenceTime) === normalizedTaskDueTime,
-      );
-      if (!sourceJob) {
-        const [anyJob] = await tx
-          .select({ id: reminderJobs.id })
+        .limit(1);
+      if (anyJob) throw conflict('stale_occurrence');
+      throw notFound();
+    }
+
+    type ResolvedChainCandidate = {
+      readonly kind: 'snooze' | 'already_handled';
+      readonly job: ReminderJobRow;
+      readonly rankFireAt: Temporal.Instant;
+    };
+
+    const candidates: ResolvedChainCandidate[] = [];
+    let hasFuturePendingSource = false;
+
+    for (const root of matchingRoots) {
+      const chain: ReminderJobRow[] = [root];
+      let cursor = root;
+      while (true) {
+        const [child] = await tx
+          .select()
           .from(reminderJobs)
-          .where(
-            and(
-              eq(reminderJobs.taskId, task.id),
-              eq(reminderJobs.reminderId, reminder.id),
-              eq(reminderJobs.userId, userId),
-            ),
-          )
+          .where(eq(reminderJobs.snoozedFromJobId, cursor.id))
+          .for('update')
           .limit(1);
-        if (anyJob) throw conflict('stale_occurrence');
-        throw notFound();
+        if (!child) break;
+        chain.push(child);
+        cursor = child;
+      }
+
+      const tail = chain[chain.length - 1]!;
+      if (hasReminderJobFired(tail, now)) {
+        candidates.push({
+          kind: 'snooze',
+          job: tail,
+          rankFireAt: dbTimestampToInstant(tail.fireAt),
+        });
+      } else if (tail.snoozedFromJobId !== null && isUnfiredPendingJob(tail, now)) {
+        // Chain ends in an unfired pending snooze child -> idempotent `already_handled`.
+        const parentJob = chain[chain.length - 2]!;
+        candidates.push({
+          kind: 'already_handled',
+          job: tail,
+          rankFireAt: dbTimestampToInstant(parentJob.fireAt),
+        });
+      } else if (tail.snoozedFromJobId === null && isUnfiredPendingJob(tail, now)) {
+        hasFuturePendingSource = true;
       }
     }
 
-    if (!isJobForCurrentOccurrence(task, sourceJob)) {
+    if (candidates.length === 0) {
+      if (hasFuturePendingSource) {
+        throw conflict('not_fired');
+      }
       throw conflict('stale_occurrence');
     }
 
-    // Recognize an existing non-cancelled snooze child BEFORE rejecting a source cancelled by its
-    // own first snooze (so repeat calls with or without `jobId` are idempotent).
-    const [existingChild] = await tx
-      .select({ id: reminderJobs.id, fireAt: reminderJobs.fireAt, status: reminderJobs.status })
-      .from(reminderJobs)
-      .where(eq(reminderJobs.snoozedFromJobId, sourceJob.id))
-      .limit(1);
-    if (existingChild && existingChild.status !== 'cancelled') {
+    // Select the most recent fired source (a completed firing counts even if a newer future
+    // pending generation exists for the same reminder and occurrence).
+    candidates.sort((a, b) => {
+      const fireDiff = Temporal.Instant.compare(b.rankFireAt, a.rankFireAt);
+      if (fireDiff !== 0) return fireDiff;
+      if (b.job.generation !== a.job.generation) return b.job.generation - a.job.generation;
+      return b.job.id.localeCompare(a.job.id);
+    });
+
+    const selected = candidates[0]!;
+    if (selected.kind === 'already_handled') {
       return {
         status: 'already_handled',
-        jobId: existingChild.id,
-        fireAt: formatDbTimestampIso(existingChild.fireAt),
+        jobId: selected.job.id,
+        fireAt: formatDbTimestampIso(selected.job.fireAt),
       };
-    }
-
-    if (sourceJob.status === 'cancelled' || sourceJob.status === 'expired') {
-      throw conflict('stale_occurrence');
-    }
-
-    // Never move a not-yet-fired reminder earlier: accept only dispatching/done jobs or pending
-    // jobs whose fire_at has already been reached (<= now).
-    if (
-      sourceJob.status === 'pending' &&
-      Temporal.Instant.compare(dbTimestampToInstant(sourceJob.fireAt), now) > 0
-    ) {
-      throw conflict('not_fired');
     }
 
     return snoozeFromJobInTx(tx, {
       userId,
       task,
-      sourceJob,
+      sourceJob: selected.job,
       preset: input.preset,
       now,
     });

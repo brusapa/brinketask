@@ -1819,7 +1819,8 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     const b2 = (await r2.json()) as SnoozeReminderResponse;
     expect([b1.status, b2.status].sort()).toEqual(['already_handled', 'snoozed']);
 
-    // A third sequential call without jobId also returns already_handled (never snoozes the child!).
+    // A third sequential call without jobId before the snooze child fires also returns
+    // already_handled pointing at the unfired pending child.
     const r3 = await apiRequest(alice, 'POST', `/tasks/${task1.id}/reminders/${rem1Id}/snooze`, {
       preset: '10m',
     });
@@ -1946,6 +1947,194 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     const bodyAtFire = (await resAtFire.json()) as SnoozeReminderResponse;
     expect(bodyAtFire.status).toBe('snoozed');
     expect(bodyAtFire.fireAt).toBe('2026-06-01T16:10:00Z');
+  });
+
+  it('app snooze without jobId snoozes a completed firing even when a newer future pending generation exists for the same occurrence', async () => {
+    await subscribeDevice(alice, 'multi-gen-snooze-dev');
+
+    // Create task due 09:00 Europe/Madrid (07:00Z) with reminder 60m before -> fires at 06:00Z (gen 1).
+    currentInstant = Temporal.Instant.from('2026-06-01T05:30:00Z');
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Rescheduled reminder generation',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 60 }],
+    });
+    expect(taskRes.status).toBe(201);
+    const task = (await taskRes.json()) as TaskDto;
+    const rem = task.reminders[0]!;
+
+    // Fire gen 1 at 06:00Z -> status = done.
+    currentInstant = Temporal.Instant.from('2026-06-01T06:00:00Z');
+    const tick1 = await scheduler.tick();
+    expect(tick1.claimedJobs).toBe(1);
+    const [gen1Job] = await sql<{ id: string; status: string; generation: number }[]>`
+      SELECT id, status, generation FROM reminder_jobs WHERE task_id = ${task.id}
+    `;
+    expect(gen1Job).toMatchObject({ status: 'done', generation: 1 });
+
+    // At 06:10Z, edit the reminder offset from -60m to 0m (same task, same reminder, same occurrence):
+    // creates gen 2 pending job at 07:00Z while gen 1 stays done.
+    currentInstant = Temporal.Instant.from('2026-06-01T06:10:00Z');
+    const patchRemRes = await apiRequest(alice, 'PATCH', `/tasks/${task.id}/reminders/${rem.id}`, {
+      version: rem.version,
+      kind: 'offset',
+      offsetMinutes: 0,
+    });
+    expect(patchRemRes.status).toBe(200);
+
+    const jobsBeforeSnooze = await sql<
+      { id: string; generation: number; status: string; fire_at: Date }[]
+    >`
+      SELECT id, generation, status, fire_at
+      FROM reminder_jobs
+      WHERE task_id = ${task.id}
+      ORDER BY generation ASC
+    `;
+    expect(jobsBeforeSnooze).toHaveLength(2);
+    expect(jobsBeforeSnooze[0]!.status).toBe('done');
+    expect(jobsBeforeSnooze[1]!.status).toBe('pending');
+    expect(jobsBeforeSnooze[1]!.fire_at.toISOString()).toBe('2026-06-01T07:00:00.000Z');
+
+    // At 06:15Z (gen 1 done, gen 2 future pending): app snooze WITHOUT jobId MUST snooze gen 1.
+    currentInstant = Temporal.Instant.from('2026-06-01T06:15:00Z');
+    const snooze1Res = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task.id}/reminders/${rem.id}/snooze`,
+      { preset: '10m' },
+    );
+    expect(snooze1Res.status).toBe(200);
+    const snooze1Body = (await snooze1Res.json()) as SnoozeReminderResponse;
+    expect(snooze1Body).toMatchObject({
+      status: 'snoozed',
+      snoozedFromJobId: gen1Job!.id,
+      fireAt: '2026-06-01T06:25:00Z',
+    });
+
+    // Immediate repeat without jobId returns 200 already_handled pointing at the unfired child.
+    const repeatRes = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task.id}/reminders/${rem.id}/snooze`,
+      { preset: '10m' },
+    );
+    expect(repeatRes.status).toBe(200);
+    expect(await repeatRes.json()).toEqual({
+      status: 'already_handled',
+      jobId: snooze1Body.jobId,
+      fireAt: '2026-06-01T06:25:00Z',
+    });
+
+    // Gen 2 future pending job was NOT cancelled or moved earlier.
+    const [gen2After] = await sql<{ status: string; fire_at: Date }[]>`
+      SELECT status, fire_at FROM reminder_jobs WHERE id = ${jobsBeforeSnooze[1]!.id}
+    `;
+    expect(gen2After?.status).toBe('pending');
+    expect(gen2After?.fire_at.toISOString()).toBe('2026-06-01T07:00:00.000Z');
+  });
+
+  it('app snooze without jobId follows the snooze chain: root fires -> C1 -> C1 fires -> exactly one C2 -> immediate repeat already_handled', async () => {
+    await subscribeDevice(alice, 'chain-snooze-dev');
+
+    currentInstant = Temporal.Instant.from('2026-06-01T06:30:00Z');
+    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Multi-step app snooze chain',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task = (await taskRes.json()) as TaskDto;
+    const remId = task.reminders[0]!.id;
+    const [rootJob] = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${task.id} AND snoozed_from_job_id IS NULL
+    `;
+
+    // 1. Root fires at 07:00Z.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    await scheduler.tick();
+
+    // 2. Snooze without jobId at 07:00:05Z -> creates child C1 at 07:10:05Z.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:05Z');
+    const s1Res = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders/${remId}/snooze`, {
+      preset: '10m',
+    });
+    expect(s1Res.status).toBe(200);
+    const s1 = (await s1Res.json()) as SnoozeReminderResponse;
+    expect(s1).toMatchObject({
+      status: 'snoozed',
+      snoozedFromJobId: rootJob!.id,
+      fireAt: '2026-06-01T07:10:05Z',
+    });
+
+    // Immediate repeat before C1 fires -> already_handled pointing at C1.
+    const s1Repeat = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task.id}/reminders/${remId}/snooze`,
+      { preset: '10m' },
+    );
+    expect(s1Repeat.status).toBe(200);
+    expect(await s1Repeat.json()).toEqual({
+      status: 'already_handled',
+      jobId: s1.jobId,
+      fireAt: '2026-06-01T07:10:05Z',
+    });
+
+    // 3. C1 fires at 07:10:05Z.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:10:05Z');
+    const tickC1 = await scheduler.tick();
+    expect(tickC1.claimedJobs).toBe(1);
+    expect(tickC1.sentDeliveries).toBe(1);
+
+    // 4. Concurrent double-click snooze without jobId at 07:11:00Z -> creates EXACTLY ONE C2
+    //    (snoozed_from_job_id = C1) and the concurrent sibling gets already_handled.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:11:00Z');
+    const [s2aRes, s2bRes] = await Promise.all([
+      apiRequest(alice, 'POST', `/tasks/${task.id}/reminders/${remId}/snooze`, { preset: '10m' }),
+      apiRequest(alice, 'POST', `/tasks/${task.id}/reminders/${remId}/snooze`, { preset: '10m' }),
+    ]);
+    expect(s2aRes.status).toBe(200);
+    expect(s2bRes.status).toBe(200);
+    const s2a = (await s2aRes.json()) as SnoozeReminderResponse;
+    const s2b = (await s2bRes.json()) as SnoozeReminderResponse;
+    expect([s2a.status, s2b.status].sort()).toEqual(['already_handled', 'snoozed']);
+    const c2Winner = s2a.status === 'snoozed' ? s2a : s2b;
+    expect(c2Winner).toMatchObject({
+      status: 'snoozed',
+      snoozedFromJobId: s1.jobId,
+      fireAt: '2026-06-01T07:21:00Z',
+    });
+
+    // 5. Immediate sequential repeat without jobId -> already_handled pointing at C2.
+    const s2Repeat = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${task.id}/reminders/${remId}/snooze`,
+      { preset: '10m' },
+    );
+    expect(s2Repeat.status).toBe(200);
+    expect(await s2Repeat.json()).toEqual({
+      status: 'already_handled',
+      jobId: c2Winner.jobId,
+      fireAt: '2026-06-01T07:21:00Z',
+    });
+
+    const allJobs = await sql<{ id: string; snoozed_from_job_id: string | null; status: string }[]>`
+      SELECT id, snoozed_from_job_id, status
+      FROM reminder_jobs
+      WHERE task_id = ${task.id}
+      ORDER BY fire_at ASC
+    `;
+    expect(allJobs).toEqual([
+      { id: rootJob!.id, snoozed_from_job_id: null, status: 'done' },
+      { id: s1.jobId, snoozed_from_job_id: rootJob!.id, status: 'done' },
+      { id: c2Winner.jobId, snoozed_from_job_id: s1.jobId, status: 'pending' },
+    ]);
   });
 
   it('healthz heartbeat stays ok during a long legitimate tick making per-delivery progress, and reports scheduler_stalled on a real hang', async () => {
