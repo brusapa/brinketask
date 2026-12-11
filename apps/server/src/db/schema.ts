@@ -430,6 +430,7 @@ export const notificationDeliveries = pgTable(
     ),
     check('notification_deliveries_attempts_check', sql`${t.attempts} >= 0`),
     uniqueIndex('notification_deliveries_job_subscription_key').on(t.jobId, t.subscriptionId),
+    index('notification_deliveries_subscription_id_idx').on(t.subscriptionId),
     index('notification_deliveries_pending_retry_idx')
       .on(t.nextRetryAt)
       .where(sql`${t.status} = 'pending'`),
@@ -460,6 +461,7 @@ export const notificationActionTokens = pgTable(
   },
   (t) => [
     index('notification_action_tokens_job_id_idx').on(t.jobId),
+    index('notification_action_tokens_delivery_id_idx').on(t.deliveryId),
     index('notification_action_tokens_expires_at_idx').on(t.expiresAt),
     index('notification_action_tokens_used_at_idx')
       .on(t.usedAt)

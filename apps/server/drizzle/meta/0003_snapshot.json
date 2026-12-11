@@ -1,5 +1,5 @@
 {
-  "id": "e7cbaf06-ab8a-491f-b7bc-8429931b428b",
+  "id": "4ee85f18-2f9b-429c-9c0a-3f9f601033f5",
   "prevId": "d4ec81da-448f-413a-8740-1da424f25624",
   "version": "7",
   "dialect": "postgresql",
@@ -478,6 +478,21 @@
           "method": "btree",
           "with": {}
         },
+        "notification_action_tokens_delivery_id_idx": {
+          "name": "notification_action_tokens_delivery_id_idx",
+          "columns": [
+            {
+              "expression": "delivery_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "notification_action_tokens_expires_at_idx": {
           "name": "notification_action_tokens_expires_at_idx",
           "columns": [
@@ -660,6 +675,21 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "notification_deliveries_subscription_id_idx": {
+          "name": "notification_deliveries_subscription_id_idx",
+          "columns": [
+            {
+              "expression": "subscription_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

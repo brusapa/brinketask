@@ -162,6 +162,20 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           ) AS ok
         `;
         expect(regRow?.ok).toBe(true);
+        const indexes = await upgradeSql<{ indexname: string }[]>`
+          SELECT indexname
+          FROM pg_indexes
+          WHERE schemaname = 'public'
+            AND indexname IN (
+              'notification_action_tokens_delivery_id_idx',
+              'notification_deliveries_subscription_id_idx'
+            )
+          ORDER BY indexname ASC
+        `;
+        expect(indexes.map((r) => r.indexname)).toEqual([
+          'notification_action_tokens_delivery_id_idx',
+          'notification_deliveries_subscription_id_idx',
+        ]);
       } finally {
         await upgradeSql.end({ timeout: 5 });
       }

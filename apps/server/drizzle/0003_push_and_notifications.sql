@@ -52,9 +52,11 @@ ALTER TABLE "notification_deliveries" ADD CONSTRAINT "notification_deliveries_jo
 ALTER TABLE "notification_deliveries" ADD CONSTRAINT "notification_deliveries_subscription_id_push_subscriptions_id_fk" FOREIGN KEY ("subscription_id") REFERENCES "public"."push_subscriptions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "push_subscriptions" ADD CONSTRAINT "push_subscriptions_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "notification_action_tokens_job_id_idx" ON "notification_action_tokens" USING btree ("job_id");--> statement-breakpoint
+CREATE INDEX "notification_action_tokens_delivery_id_idx" ON "notification_action_tokens" USING btree ("delivery_id");--> statement-breakpoint
 CREATE INDEX "notification_action_tokens_expires_at_idx" ON "notification_action_tokens" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "notification_action_tokens_used_at_idx" ON "notification_action_tokens" USING btree ("used_at") WHERE "notification_action_tokens"."used_at" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "notification_deliveries_job_subscription_key" ON "notification_deliveries" USING btree ("job_id","subscription_id");--> statement-breakpoint
+CREATE INDEX "notification_deliveries_subscription_id_idx" ON "notification_deliveries" USING btree ("subscription_id");--> statement-breakpoint
 CREATE INDEX "notification_deliveries_pending_retry_idx" ON "notification_deliveries" USING btree ("next_retry_at") WHERE "notification_deliveries"."status" = 'pending';--> statement-breakpoint
 CREATE INDEX "notification_deliveries_sending_claim_expires_idx" ON "notification_deliveries" USING btree ("claim_expires_at") WHERE "notification_deliveries"."status" = 'sending';--> statement-breakpoint
 CREATE UNIQUE INDEX "push_subscriptions_active_endpoint_key" ON "push_subscriptions" USING btree ("endpoint") WHERE "push_subscriptions"."revoked_at" IS NULL;--> statement-breakpoint
