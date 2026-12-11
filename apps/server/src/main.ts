@@ -1,3 +1,4 @@
+import './ensure-temporal.js';
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { createApp } from './app.js';

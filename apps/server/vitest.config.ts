@@ -6,5 +6,6 @@ export default defineConfig({
   ssr: { resolve: { conditions: ['@brinketask/source', ...defaultServerConditions] } },
   test: {
     include: ['src/**/*.test.ts'],
+    setupFiles: ['src/ensure-temporal.ts'],
   },
 });
