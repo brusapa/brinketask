@@ -18,10 +18,25 @@ describe('renderErrorPage', () => {
 });
 
 describe('readGroups', () => {
-  it('reads arrays and single strings, and reports a missing claim', () => {
-    expect(readGroups(['a', 1, 'b'])).toEqual(['a', 'b']);
-    expect(readGroups('a')).toEqual(['a']);
-    expect(readGroups(undefined)).toBeUndefined();
-    expect(readGroups({})).toBeUndefined();
+  it('reads arrays of strings and single strings', () => {
+    expect(readGroups({ groups: ['a', 'b'] })).toEqual(['a', 'b']);
+    expect(readGroups({ groups: [] })).toEqual([]);
+    expect(readGroups({ groups: 'a' })).toEqual(['a']);
+  });
+
+  it('reports an absent claim', () => {
+    expect(readGroups({})).toBe('absent');
+    expect(readGroups({ groups: undefined })).toBe('absent');
+  });
+
+  it.each([
+    ['null', null],
+    ['an object', { 0: 'brinketask' }],
+    ['a number', 1],
+    ['an array with a non-string item', ['brinketask', 1]],
+    ['an array with null', ['brinketask', null]],
+    ['a nested array', [['brinketask']]],
+  ])('reports %s as malformed', (_case, value) => {
+    expect(readGroups({ groups: value })).toBe('malformed');
   });
 });

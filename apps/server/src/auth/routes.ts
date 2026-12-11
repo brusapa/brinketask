@@ -52,11 +52,20 @@ function errorPage(c: Context, status: 400 | 403 | 503, page: ErrorPage) {
   return c.html(renderErrorPage(page), status);
 }
 
-/** `groups` claim as a list of names; `undefined` when the claim is absent. */
-export function readGroups(value: unknown): string[] | undefined {
-  if (Array.isArray(value)) return value.filter((group) => typeof group === 'string');
+/**
+ * The `groups` claim of a claim set: `'absent'` when the claim is not there at all, `'malformed'`
+ * when it is present but not a string or an array of strings (`null`, an object, an array with
+ * other items...), otherwise the list of group names. Only an absent claim may be looked up
+ * elsewhere (userinfo); a malformed one denies the login.
+ */
+export function readGroups(claims: Record<string, unknown>): string[] | 'absent' | 'malformed' {
+  if (!Object.hasOwn(claims, 'groups') || claims.groups === undefined) return 'absent';
+  const value = claims.groups;
   if (typeof value === 'string') return [value];
-  return undefined;
+  if (Array.isArray(value) && value.every((group) => typeof group === 'string')) {
+    return value;
+  }
+  return 'malformed';
 }
 
 function optionalString(value: unknown): string | null {
@@ -161,7 +170,7 @@ export function createAuthRoutes(deps: AuthDeps) {
     currentUrl.search = new URL(c.req.url).search;
 
     let claims: client.IDToken;
-    let groups: string[] | undefined;
+    let groups: string[] | 'absent' | 'malformed';
     let profile: Record<string, unknown>;
     try {
       const tokens = await client.authorizationCodeGrant(configuration, currentUrl, {
@@ -174,12 +183,13 @@ export function createAuthRoutes(deps: AuthDeps) {
       if (!idTokenClaims) throw new Error('the token response has no ID token');
       claims = idTokenClaims;
       profile = { ...claims };
-      groups = readGroups(claims.groups);
-      if (groups === undefined) {
+      groups = readGroups(claims);
+      if (groups === 'absent') {
         // The ID token has no groups claim: ask the userinfo endpoint (Pocket ID puts the claim
-        // in both). The subject must match the ID token's.
+        // in both). The subject must match the ID token's. A present but malformed claim is not
+        // looked up elsewhere: it denies the login below.
         const userInfo = await client.fetchUserInfo(configuration, tokens.access_token, claims.sub);
-        groups = readGroups(userInfo.groups);
+        groups = readGroups(userInfo);
         profile = { ...userInfo, ...claims };
       }
     } catch (error) {
@@ -188,9 +198,14 @@ export function createAuthRoutes(deps: AuthDeps) {
     }
 
     const allowedGroup = oidc.settings.allowedGroup;
-    if (!groups?.includes(allowedGroup)) {
+    if (typeof groups === 'string' || !groups.includes(allowedGroup)) {
       logger.info(
-        { issuer: claims.iss, subject: claims.sub, allowedGroup },
+        {
+          issuer: claims.iss,
+          subject: claims.sub,
+          allowedGroup,
+          ...(typeof groups === 'string' ? { groupsClaim: groups } : {}),
+        },
         'login denied: the user is not in the allowed group',
       );
       return errorPage(c, 403, errorPages.forbidden);

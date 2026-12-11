@@ -348,9 +348,44 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
     });
 
     it('reads the groups from userinfo when the ID token has none', async () => {
+      const before = idp.userinfoRequests;
       const { response } = await login(alice, { overrides: { groupsOnlyInUserinfo: true } });
       expect(response.status).toBe(302);
       expect((await counts())?.users).toBe(1);
+      expect(idp.userinfoRequests).toBe(before + 1);
+    });
+
+    it('does not call userinfo when the ID token has a groups claim', async () => {
+      const before = idp.userinfoRequests;
+      expect((await login(alice)).response.status).toBe(302);
+      expect(idp.userinfoRequests).toBe(before);
+    });
+
+    it.each<[string, unknown]>([
+      ['null', null],
+      ['an object', { 0: 'brinketask' }],
+      ['an array with a non-string item', ['brinketask', 7]],
+      ['a number', 1],
+    ])(
+      'answers 403 to a present but malformed groups claim (%s) without asking userinfo',
+      async (_case, value) => {
+        const before = idp.userinfoRequests;
+        // userinfo would admit the user: it must not be consulted.
+        const { response } = await login(alice, {
+          overrides: { idTokenGroups: value, userinfoGroups: ['brinketask'] },
+        });
+        expect(response.status).toBe(403);
+        expect(idp.userinfoRequests).toBe(before);
+        expect(await counts()).toEqual({ users: 0, sessions: 0, lists: 0, inboxes: 0, members: 0 });
+      },
+    );
+
+    it('answers 403 when the ID token has no groups claim and userinfo has a malformed one', async () => {
+      const { response } = await login(alice, {
+        overrides: { idTokenGroups: undefined, userinfoGroups: null },
+      });
+      expect(response.status).toBe(403);
+      expect((await counts())?.users).toBe(0);
     });
 
     it('rejects a replayed callback', async () => {

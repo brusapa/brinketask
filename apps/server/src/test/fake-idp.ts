@@ -25,6 +25,10 @@ export interface IdTokenOverrides {
   foreignKey?: boolean;
   /** Leave the groups claim out of the ID token (userinfo still has it). */
   groupsOnlyInUserinfo?: boolean;
+  /** Raw value of the ID token's groups claim, malformed or not (`undefined` leaves it out). */
+  idTokenGroups?: unknown;
+  /** Raw value of the userinfo groups claim (`undefined` leaves it out). */
+  userinfoGroups?: unknown;
 }
 
 interface PendingCode {
@@ -44,6 +48,8 @@ export interface FakeIdp {
   available: boolean;
   /** Number of discovery requests served. */
   discoveryRequests: number;
+  /** Number of userinfo requests served. */
+  userinfoRequests: number;
   /** Fields merged into the discovery document (e.g. a misconfigured endpoint). */
   metadataOverrides: Record<string, unknown>;
   /**
@@ -66,7 +72,7 @@ export async function startFakeIdp(
   const kid = 'test-key';
   const publicJwk: JWK = { ...(await exportJWK(signing.publicKey)), kid, alg: 'RS256', use: 'sig' };
   const codes = new Map<string, PendingCode>();
-  const accessTokens = new Map<string, FakeUser>();
+  const accessTokens = new Map<string, { user: FakeUser; overrides: IdTokenOverrides }>();
 
   const server: Server = createServer((req, res) => {
     handle(req, res).catch((error: unknown) => {
@@ -84,6 +90,7 @@ export async function startFakeIdp(
     clientSecret,
     available: true,
     discoveryRequests: 0,
+    userinfoRequests: 0,
     metadataOverrides: {},
     authorize(authorizationUrl, user, overrides = {}) {
       const url = new URL(authorizationUrl);
@@ -148,6 +155,10 @@ export async function startFakeIdp(
     const now = Math.floor(Date.now() / 1000);
     const claims = claimsOf(pending.user);
     if (overrides.groupsOnlyInUserinfo) delete claims.groups;
+    if ('idTokenGroups' in overrides) {
+      if (overrides.idTokenGroups === undefined) delete claims.groups;
+      else claims.groups = overrides.idTokenGroups;
+    }
     const key: CryptoKey = overrides.foreignKey ? foreign.privateKey : signing.privateKey;
     return new SignJWT({ ...claims, nonce: overrides.nonce ?? pending.nonce })
       .setProtectedHeader({ alg: 'RS256', kid, typ: 'JWT' })
@@ -207,7 +218,7 @@ export async function startFakeIdp(
           return json(res, 400, { error: 'invalid_grant', error_description: 'PKCE' });
         }
         const accessToken = base64url(randomBytes(24));
-        accessTokens.set(accessToken, pending.user);
+        accessTokens.set(accessToken, { user: pending.user, overrides: pending.overrides });
         return json(res, 200, {
           access_token: accessToken,
           token_type: 'Bearer',
@@ -216,9 +227,15 @@ export async function startFakeIdp(
         });
       }
       case 'GET /userinfo': {
-        const user = accessTokens.get((req.headers.authorization ?? '').replace(/^Bearer /, ''));
-        if (!user) return json(res, 401, { error: 'invalid_token' });
-        return json(res, 200, claimsOf(user));
+        idp.userinfoRequests++;
+        const grant = accessTokens.get((req.headers.authorization ?? '').replace(/^Bearer /, ''));
+        if (!grant) return json(res, 401, { error: 'invalid_token' });
+        const claims = claimsOf(grant.user);
+        if ('userinfoGroups' in grant.overrides) {
+          if (grant.overrides.userinfoGroups === undefined) delete claims.groups;
+          else claims.groups = grant.overrides.userinfoGroups;
+        }
+        return json(res, 200, claims);
       }
       default:
         return json(res, 404, { error: 'not_found' });
