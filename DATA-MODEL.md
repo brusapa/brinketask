@@ -121,7 +121,10 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - `fire_at timestamptz not null` (computed with the effective zone)
 - `status text` (pending|dispatching|done|cancelled|expired) — `done` when all its sends have finished
 - `claimed_at timestamptz null`, `claim_expires_at null` (if the process dies, the job is claimed again)
-- `generation integer not null` (= `tasks.version` when created; action tokens are validated against it)
+- `generation integer not null` (= `tasks.version` at the last schedule-affecting change; part of the
+  `idempotency_key`. Job liveness is decided by `status` — every schedule-affecting change cancels/regenerates
+  pending jobs in the same transaction — NOT by `generation = tasks.version`. Non-schedule edits such as title,
+  description, priority, sort key, or checklist mutations bump `tasks.version` without touching pending jobs.)
 - `snoozed_from_job_id null` → reminder_jobs (snooze chain)
 - `idempotency_key text UNIQUE` = hash(reminder_id, occurrence, generation, snoozed_from_job_id)
 - Index (task_id) WHERE status='pending' (cancellation).
@@ -148,11 +151,12 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - On 404/410 → `push_subscriptions.revoked_at` (not deleted: the history references it).
 
 **notification_action_tokens** (actions from the Service Worker without a cookie)
-- `token_hash text` PK, user_id, job_id, `generation integer`, `allowed_actions text[]`, `expires_at` (24 h),
+- `token_hash text` PK, user_id, job_id, `generation integer` (= `tasks.version` at send time), `allowed_actions text[]`, `expires_at` (24 h),
   `used_at null`
 - Atomic consumption: `UPDATE … SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now()`
-  + check that `generation` = current, in the same transaction as the action; then all tokens of the same job
-  (siblings) are marked used. Replay → 200 "already handled" response with no effects.
+  + check that `generation` = current `tasks.version` (otherwise no-op: the task advanced or was edited), in the
+  same transaction as the action; then all tokens of the same job (siblings) are marked used. Replay → 200
+  "already handled" response with no effects.
 
 ## Future (do not create in the MVP, reserved only)
 - `list_placements` (per-user placement of shared lists).

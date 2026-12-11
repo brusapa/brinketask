@@ -65,6 +65,8 @@ Every checklist mutation locks the owning task (`FOR UPDATE`) and bumps `task.ve
 
 Every reminder mutation locks the owning task (`SELECT ... FOR UPDATE`), validates `date_kind` compatibility (`400 incompatible_reminder_kind`) and the 5-reminder limit (`400 too_many_reminders`), bumps `task.version`, and cancels/regenerates pending `reminder_jobs` in the same transaction.
 
+**Reminder job `generation` invariant:** `reminder_jobs.generation` records `tasks.version` at the last schedule-affecting change (forming part of `idempotency_key`). Non-schedule edits (such as title, description, priority, sort key, or checklist mutations) bump `tasks.version` without touching pending jobs. Job liveness is determined solely by `reminder_jobs.status` (every schedule-affecting change cancels/regenerates pending jobs in the same transaction), **not** by `generation = tasks.version`. Notification action tokens (P1-T3) carry `tasks.version` at send time and become a no-op if it differs from the current `tasks.version` (the task advanced or was edited).
+
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/tasks/:id/reminders` | Yes | Body: `{ id?, kind: 'offset', offsetMinutes }` or `{ id?, kind: 'allday', daysBefore, atTime? }` (`id` must be UUIDv7). Returns `201 { reminder, taskVersion }`. Repeating the same `id` on the same visible task with the same payload returns `200 { reminder, taskVersion }` (idempotent); colliding with a visible reminder on another task or with a different payload returns `409 { "error": "id_conflict" }`; colliding with a reminder on a foreign task returns `404 { "error": "not_found" }`. |

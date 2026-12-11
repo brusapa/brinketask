@@ -1867,4 +1867,39 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(pendingJobs).toHaveLength(1);
     expect(pendingJobs[0]?.occurrence_date).toBe('2026-06-08');
   });
+
+  it('non-schedule PATCH (title edit) bumps tasks.version without touching pending reminder_jobs', async () => {
+    const created = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Original title',
+        dateKind: 'datetime',
+        dueDate: '2026-06-15',
+        dueTime: '10:00',
+        reminders: [{ kind: 'offset', offsetMinutes: 15 }],
+      })
+    ).json()) as TaskDto;
+    expect(created.version).toBe(1);
+
+    const jobsBefore = await queryReminderJobs(created.id);
+    expect(jobsBefore).toHaveLength(1);
+    expect(jobsBefore[0]?.status).toBe('pending');
+    expect(jobsBefore[0]?.generation).toBe(1);
+
+    const patchRes = await apiRequest(alice, 'PATCH', `/tasks/${created.id}`, {
+      version: 1,
+      title: 'Renamed title',
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as TaskDto;
+    expect(patched.version).toBe(2);
+    expect(patched.title).toBe('Renamed title');
+
+    const jobsAfter = await queryReminderJobs(created.id);
+    expect(jobsAfter).toHaveLength(1);
+    expect(jobsAfter[0]?.id).toBe(jobsBefore[0]?.id);
+    expect(jobsAfter[0]?.status).toBe('pending');
+    expect(jobsAfter[0]?.generation).toBe(1);
+    expect(jobsAfter[0]?.fire_at.toISOString()).toBe(jobsBefore[0]?.fire_at.toISOString());
+  });
 });
