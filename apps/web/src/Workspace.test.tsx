@@ -932,3 +932,17 @@ it('announces date removal and reminder replacement in the same status region', 
   expect(region).toBeEmptyDOMElement();
   expect(region).toBeInTheDocument();
 });
+it.each([false, true])(
+  'restores reminder values and edit state after switching date type (edited %s)',
+  async (edited) => {
+    await openEditor({ ...dated, reminders: [reminder] });
+    if (edited) changeField('Days before (0 = on the day)', '3');
+    changeField('Date type', 'datetime');
+    expect(screen.queryByText('Reminder 1')).toBeNull();
+    changeField('Date type', 'allday');
+    expect(screen.getByLabelText('Days before (0 = on the day)')).toHaveValue(edited ? 3 : 1);
+    await expectPatch(
+      edited ? { reminders: [{ kind: 'allday', daysBefore: 3, atTime: '06:00' }] } : {},
+    );
+  },
+);

@@ -12,6 +12,7 @@ import {
   type WeekdayCode,
   type RRuleFreq,
   type TaskDto,
+  type TaskDateKind,
   type UpdateTaskInput,
   type EditorRRulePreset,
 } from '@brinketask/core';
@@ -57,6 +58,9 @@ function initial(task: TaskDto) {
     from: task.repeatFrom ?? 'due',
     reminders,
     remindersEdited: false,
+    reminderDrafts: {} as Partial<
+      Record<TaskDateKind, { reminders: typeof reminders; remindersEdited: boolean }>
+    >,
   };
 }
 export type Draft = ReturnType<typeof initial>;
@@ -196,6 +200,18 @@ export function useSchedule(task: TaskDto, locale: string) {
   }
   return {
     draft,
+    changeKind(kind: TaskDateKind) {
+      setDraft((prev) => ({
+        ...prev,
+        kind,
+        reminders: prev.reminderDrafts[kind]?.reminders ?? [],
+        remindersEdited: prev.reminderDrafts[kind]?.remindersEdited ?? false,
+        reminderDrafts: {
+          ...prev.reminderDrafts,
+          [prev.kind]: { reminders: prev.reminders, remindersEdited: prev.remindersEdited },
+        },
+      }));
+    },
     update: (value: Partial<Draft>) => setDraft((prev) => ({ ...prev, ...value })),
     result,
     patch,

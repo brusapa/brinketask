@@ -115,9 +115,7 @@ export function Schedule({
         {t('schedule.kind')}
         <NativeSelect
           value={d.kind}
-          onChange={(e) =>
-            update({ kind: e.target.value as TaskDateKind, reminders: [], remindersEdited: true })
-          }
+          onChange={(e) => editor.changeKind(e.target.value as TaskDateKind)}
         >
           {(['none', 'allday', 'datetime'] as const).map((k) => (
             <option key={k} value={k}>
