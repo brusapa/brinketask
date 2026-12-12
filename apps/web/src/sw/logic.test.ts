@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
-import { actionOutcome, notification, safePath } from './logic';
+import { expect, it, vi } from 'vitest';
+import { actionOutcome, handleClick, notification, safePath } from './logic';
+import en from '../i18n/locales/en.json';
 import { NOTIFICATION_ACTIONS, COMPACT_NOTIFICATION_ACTIONS } from '@brinketask/core';
 const origin = location.origin;
 const id = '0193b5a0-0000-7000-8000-000000000001';
@@ -41,13 +42,54 @@ it.each([
   '/.//elsewhere',
   null,
 ])('rejects unsafe paths', (path) => expect(safePath(path, origin)).toBe('/'));
-it.each(['handled', 'already_handled', 'stale'])('maps %s', (status) =>
-  expect(actionOutcome({ status, taskId: id, action: 'complete' })).toEqual({ kind: status }),
-);
 it('maps app and error responses', () => {
   expect(actionOutcome({ status: 'needs_app', url: data.url, taskId: id })).toEqual({
     kind: 'open',
     url: data.url,
   });
   expect(actionOutcome({ error: 'unauthenticated' })).toEqual({ kind: 'failed' });
+});
+
+function clickDeps() {
+  return {
+    fetch: vi.fn<typeof fetch>(),
+    show: vi.fn(async (_title: string, _options: NotificationOptions) => undefined),
+    open: vi.fn(async (_path: unknown) => undefined),
+    close: vi.fn(),
+  };
+}
+
+it.each([
+  { name: 'handled', result: { status: 'handled', taskId: id, action: 'complete' } },
+  { name: 'already_handled', result: { status: 'already_handled' } },
+  { name: 'stale', result: { status: 'stale' } },
+  { name: 'needs_app', result: { status: 'needs_app', taskId: id, url: data.url } },
+  { name: '401' },
+  { name: 'network rejection' },
+  { name: 'non-JSON body' },
+])('handles a $name action response with one cookie-free POST', async ({ name, result }) => {
+  const deps = clickDeps();
+  if (result) deps.fetch.mockResolvedValue(Response.json(result));
+  else if (name === '401') deps.fetch.mockResolvedValue(new Response(null, { status: 401 }));
+  else if (name === 'network rejection') deps.fetch.mockRejectedValue(new TypeError());
+  else deps.fetch.mockResolvedValue(new Response('<html>'));
+  await handleClick({ action: 'complete', data }, deps);
+  expect(deps.fetch.mock.calls).toEqual([
+    [
+      '/api/v1/notification-actions',
+      {
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: data.token, action: 'complete' }),
+      },
+    ],
+  ]);
+  expect(deps.open.mock.calls).toEqual(name === 'needs_app' ? [[data.url]] : []);
+  const body = result ? (name === 'stale' ? en.push.stale : null) : en.push.failure;
+  expect(deps.show.mock.calls).toEqual(
+    body ? [[en.app.name, { body, data: { url: data.url } }]] : [],
+  );
+  expect(deps.close).toHaveBeenCalledTimes(result ? 1 : 0);
 });

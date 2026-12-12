@@ -46,3 +46,37 @@ export function actionOutcome(value: unknown) {
   if (result.data.status === 'needs_app') return { kind: 'open', url: result.data.url } as const;
   return { kind: result.data.status } as const;
 }
+
+type Click = { action: string; data: { url?: unknown; token?: unknown } | null };
+type ClickDependencies = {
+  fetch: typeof fetch;
+  show: (title: string, options: NotificationOptions) => Promise<void>;
+  open: (path: unknown) => Promise<void>;
+  close: () => void;
+};
+
+export async function handleClick({ action, data }: Click, deps: ClickDependencies) {
+  try {
+    if (!action) await deps.open(data?.url);
+    else {
+      const response = await deps.fetch('/api/v1/notification-actions', {
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: data?.token, action }),
+      });
+      const outcome = actionOutcome(response.ok ? await response.json() : null);
+      if (outcome.kind === 'failed') throw new Error();
+      if (outcome.kind === 'open') await deps.open(outcome.url);
+      if (outcome.kind === 'stale')
+        await deps.show(en.app.name, { body: en.push.stale, data: { url: data?.url } });
+    }
+    deps.close();
+  } catch {
+    await deps.show(en.app.name, {
+      body: en.push.failure,
+      data: { url: safePath(data?.url, location.origin) },
+    });
+  }
+}

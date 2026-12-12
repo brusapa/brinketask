@@ -1,6 +1,5 @@
 /// <reference lib="webworker" />
-import { actionOutcome, notification, safePath } from './logic';
-import en from '../i18n/locales/en.json';
+import { handleClick, notification, safePath } from './logic';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
 const origin = worker.location.origin;
@@ -28,35 +27,15 @@ async function open(path: unknown) {
 }
 worker.addEventListener('notificationclick', (event) => {
   event.waitUntil(
-    (async () => {
-      const data = event.notification.data as { url?: unknown; token?: unknown } | null;
-      try {
-        if (!event.action) await open(data?.url);
-        else {
-          const response = await fetch('/api/v1/notification-actions', {
-            method: 'POST',
-            credentials: 'omit',
-            redirect: 'error',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: data?.token, action: event.action }),
-          });
-          const outcome = actionOutcome(response.ok ? await response.json() : null);
-          if (outcome.kind === 'failed') throw new Error();
-          if (outcome.kind === 'open') await open(outcome.url);
-          if (outcome.kind === 'stale')
-            await worker.registration.showNotification(en.app.name, {
-              body: en.push.stale,
-              data: { url: data?.url },
-            });
-        }
-        event.notification.close();
-      } catch {
-        await worker.registration.showNotification(en.app.name, {
-          body: en.push.failure,
-          data: { url: safePath(data?.url, origin) },
-        });
-      }
-    })(),
+    handleClick(
+      { action: event.action, data: event.notification.data },
+      {
+        fetch,
+        open,
+        show: (title, options) => worker.registration.showNotification(title, options),
+        close: () => event.notification.close(),
+      },
+    ),
   );
 });
 worker.addEventListener('pushsubscriptionchange', (event) => {
