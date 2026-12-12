@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { handleClick, notification, safePath } from './logic';
+import { handleClick, notification } from './logic';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
 const origin = worker.location.origin;
@@ -12,25 +12,22 @@ worker.addEventListener('push', (event) => {
   event.waitUntil(worker.registration.showNotification(title, options));
 });
 
-async function open(path: unknown) {
-  const url = safePath(path, origin);
+async function open(url: string) {
   const clients = await worker.clients.matchAll({ type: 'window', includeUncontrolled: true });
   for (const client of clients) {
     if (new URL(client.url).origin !== origin) continue;
+    await client.focus().catch(() => undefined);
     const navigated = await client.navigate(url).catch(() => null);
-    if (navigated) {
-      await navigated.focus();
-      return;
-    }
+    if (navigated) return;
   }
-  await worker.clients.openWindow(url);
+  if (!(await worker.clients.openWindow(url))) throw new Error();
 }
 worker.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     handleClick(
       { action: event.action, data: event.notification.data },
       {
-        fetch,
+        fetch: (url, init) => fetch(url, init),
         open,
         show: (title, options) => worker.registration.showNotification(title, options),
         close: () => event.notification.close(),

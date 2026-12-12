@@ -93,3 +93,24 @@ it.each([
   );
   expect(deps.close).toHaveBeenCalledTimes(result ? 1 : 0);
 });
+
+it('keeps the original notification on a failed body click', async () => {
+  const deps = clickDeps();
+  deps.open.mockRejectedValue(new Error('Navigation failed'));
+  await handleClick({ action: '', data }, deps);
+  expect(deps.open.mock.calls).toEqual([[data.url]]);
+  expect(deps.fetch).toHaveBeenCalledTimes(0);
+  expect(deps.show).toHaveBeenCalledTimes(0);
+  expect(deps.close).toHaveBeenCalledTimes(0);
+});
+it('sanitizes the destination of a stale reminder follow-up', async () => {
+  const deps = clickDeps();
+  deps.fetch.mockResolvedValue(Response.json({ status: 'stale' }));
+  await handleClick({ action: 'complete', data: { ...data, url: '//evil.example' } }, deps);
+  expect(deps.fetch).toHaveBeenCalledTimes(1);
+  expect(deps.show.mock.calls).toEqual([
+    [en.app.name, { body: en.push.stale, data: { url: '/' } }],
+  ]);
+  expect(deps.open).toHaveBeenCalledTimes(0);
+  expect(deps.close).toHaveBeenCalledTimes(1);
+});
