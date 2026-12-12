@@ -784,3 +784,28 @@ it('explains an out-of-range interval inline and clears it after correction', as
   changeField('Interval', '200');
   expect(message).toBeEmptyDOMElement();
 });
+it('keeps the row and detail focus throughout a skip and guards busy actions', async () => {
+  await openEditor({ ...repeating, reminders: [reminder] });
+  const result = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(result.promise);
+  const skip = screen.getByRole('button', { name: 'Skip occurrence' });
+  skip.focus();
+  fireEvent.click(skip);
+  expect(screen.getByText('1 open task')).toBeVisible();
+  expect(skip).toHaveFocus();
+  for (const button of [skip, screen.getByRole('button', { name: 'Snooze 1 h' })]) {
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(button);
+  }
+  result.resolve(
+    Response.json({
+      task: { ...repeating, version: 2 },
+      completion: { ...event, kind: 'skipped' },
+      seriesEnded: false,
+    }),
+  );
+  await screen.findByText('Occurrence skipped');
+  expect(skip).toHaveFocus();
+  expect(mutations.mock.calls).toEqual([[taskPath + '/skip', 'POST', { version: 1 }]]);
+});

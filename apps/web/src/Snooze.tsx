@@ -73,7 +73,14 @@ export function Snooze({
         </legend>
         <div className="flex flex-wrap gap-1">
           {(['10m', '1h', 'tomorrow'] as const).map((p) => (
-            <Button key={p} variant="outline" disabled={busy} onClick={() => snooze(job.id, p)}>
+            <Button
+              key={p}
+              variant="outline"
+              aria-disabled={busy}
+              onClick={() => {
+                if (!busy) snooze(job.id, p);
+              }}
+            >
               {t(`actions.${p}`)}
             </Button>
           ))}

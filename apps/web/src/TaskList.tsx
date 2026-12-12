@@ -143,7 +143,34 @@ export function TaskList({
   }
   const [prompt, setPrompt] = useState<TaskDto>();
   const closeFocus = useRef<HTMLElement | null>(null);
-  function complete(task: TaskDto, completeSubtasks?: boolean, skip = false) {
+  function showCompletion(
+    task: TaskDto,
+    result: Awaited<ReturnType<typeof api.complete>>,
+    message: 'actions.skipped' | 'shell.completed',
+  ) {
+    replace(result.task);
+    notify({
+      text: t(message),
+      duration: 10000,
+      undo: () =>
+        void run(async () => {
+          notify(undefined);
+          replace(task);
+          try {
+            replace((await api.undo(task.id, result.completion.id)).task);
+          } catch (e) {
+            replace(result.task);
+            throw e;
+          }
+        }, task.id),
+    });
+  }
+  function skip(task: TaskDto) {
+    void run(async () => {
+      showCompletion(task, await api.skip(task.id, task.version), 'actions.skipped');
+    }, task.id);
+  }
+  function complete(task: TaskDto, completeSubtasks?: boolean) {
     void run(async () => {
       const index = visibleRows.findIndex((row) => row.id === task.id);
       const neighbor = visibleRows[index + 1] ?? visibleRows[index - 1];
@@ -152,25 +179,11 @@ export function TaskList({
       else closeFocus.current = target;
       setCompleting(task.id);
       try {
-        const result = skip
-          ? await api.skip(task.id, task.version)
-          : await api.complete(task.id, task.version, completeSubtasks);
-        replace(result.task);
-        notify({
-          text: t(skip ? 'actions.skipped' : 'shell.completed'),
-          duration: 10000,
-          undo: () =>
-            void run(async () => {
-              notify(undefined);
-              replace(task);
-              try {
-                replace((await api.undo(task.id, result.completion.id)).task);
-              } catch (e) {
-                replace(result.task);
-                throw e;
-              }
-            }, task.id),
-        });
+        showCompletion(
+          task,
+          await api.complete(task.id, task.version, completeSubtasks),
+          'shell.completed',
+        );
       } finally {
         setCompleting(undefined);
       }
@@ -319,7 +332,7 @@ export function TaskList({
       {active && (
         <Detail
           profile={profile}
-          skip={() => complete(active, undefined, true)}
+          skip={() => skip(active)}
           snooze={(id, preset) =>
             void run(async () => {
               const result = await api.snooze(active.id, id, preset);

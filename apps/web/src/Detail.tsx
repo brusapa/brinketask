@@ -155,7 +155,13 @@ export function Detail({
         </section>
       )}
       {task.rrule && (
-        <Button variant="outline" disabled={busy} onClick={skip}>
+        <Button
+          variant="outline"
+          aria-disabled={busy}
+          onClick={() => {
+            if (!busy) skip();
+          }}
+        >
           {t('actions.skip')}
         </Button>
       )}
