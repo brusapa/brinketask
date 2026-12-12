@@ -23,6 +23,7 @@ export type ErrorKind =
   | 'invalid_date'
   | 'cannot_restore'
   | 'cannot_undo'
+  | 'already_handled'
   | 'not_fired'
   | 'stale_occurrence'
   | 'incompatible_reminder_kind'
@@ -69,6 +70,7 @@ async function request<T>(
       status === 409 &&
       (code === 'id_conflict' ||
         code === 'version_conflict' ||
+        code === 'already_handled' ||
         code === 'not_fired' ||
         code === 'stale_occurrence' ||
         code === 'cannot_restore' ||

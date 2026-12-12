@@ -1,6 +1,6 @@
 import { Schedule } from './Schedule';
 import { useSchedule } from './useSchedule';
-import { Snooze } from './Snooze';
+import { Snooze, type SnoozedFirings } from './Snooze';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Input } from '@/components/ui/input';
@@ -17,6 +17,7 @@ export function Detail({
   profile,
   skip,
   snooze,
+  snoozedFirings,
   mobile,
   noticeHostRef,
   busy,
@@ -27,7 +28,8 @@ export function Detail({
   task: TaskDto;
   profile: Me;
   skip: () => void;
-  snooze: (id: string, preset: SnoozePreset) => void;
+  snooze: (id: string, preset: SnoozePreset, original: number) => void;
+  snoozedFirings: SnoozedFirings;
   mobile: boolean;
   noticeHostRef: RefCallback<HTMLDivElement>;
   busy: boolean;
@@ -170,6 +172,7 @@ export function Detail({
         zone={profile.timeZone}
         locale={profile.locale}
         busy={busy}
+        snoozedFirings={snoozedFirings}
         snooze={snooze}
       />
       <Button

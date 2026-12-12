@@ -7,6 +7,7 @@ import { Plus } from 'lucide-react';
 import type { ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
+import type { SnoozedFirings } from './Snooze';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
 
@@ -189,13 +190,29 @@ export function TaskList({
       }
     }, task.id);
   }
-  function snooze(task: TaskDto, reminderId: string, preset: SnoozePreset) {
+  const [snoozedFirings, setSnoozedFirings] = useState<SnoozedFirings>({});
+  function snooze(task: TaskDto, reminderId: string, preset: SnoozePreset, original: number) {
     void run(async () => {
       try {
         const result = await api.snooze(task.id, reminderId, preset);
+        const fireAt = Temporal.Instant.from(result.fireAt);
+        setSnoozedFirings((prev) => ({ ...prev, [reminderId]: { original, fireAt } }));
         notify({ text: t(`actions.${result.status}`), duration: 5000 });
       } catch (e) {
-        if (!(e instanceof api.ApiError && e.kind === 'not_found')) throw e;
+        if (!(e instanceof api.ApiError)) throw e;
+        if (
+          e.kind === 'not_fired' ||
+          e.kind === 'stale_occurrence' ||
+          e.kind === 'already_handled'
+        ) {
+          notify({
+            text:
+              e.kind === 'already_handled' ? t('actions.already_handled') : t(`errors.${e.kind}`),
+            duration: 5000,
+          });
+          return;
+        }
+        if (e.kind !== 'not_found') throw e;
         replace(await api.get(task.id));
         notify({ text: t('actions.reminderChanged'), duration: 5000 });
       }
@@ -345,7 +362,8 @@ export function TaskList({
         <Detail
           profile={profile}
           skip={() => skip(active)}
-          snooze={(id, preset) => snooze(active, id, preset)}
+          snoozedFirings={snoozedFirings}
+          snooze={(id, preset, original) => snooze(active, id, preset, original)}
           mobile={mobile}
           noticeHostRef={setNoticeHost}
           task={active}

@@ -599,9 +599,53 @@ it.each(['complete', 'skip'])(
     );
   },
 );
+it('retains focus while snoozing and offers the next firing at its returned time', async () => {
+  let now = Temporal.Instant.from(stamp);
+  vi.spyOn(Temporal.Now, 'instant').mockImplementation(() => now);
+  await openEditor({ ...dated, reminders: [reminder] });
+  const pending = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(pending.promise);
+  const button = screen.getByRole('button', { name: 'Snooze 10 min' });
+  button.focus();
+  fireEvent.click(button);
+  expect(button).toHaveFocus();
+  expect(button).toBeEnabled();
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(button);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const next = now.add({ minutes: 10 });
+    await act(async () => {
+      pending.resolve(
+        Response.json({
+          status: 'snoozed',
+          jobId: listId,
+          snoozedFromJobId: eventId,
+          fireAt: next.toString(),
+        }),
+      );
+      await pending.promise;
+    });
+    expect(screen.queryByRole('button', { name: 'Snooze 10 min' })).toBeNull();
+    clickButton('Close details');
+    fireEvent.click(screen.getByText(task.title));
+    expect(screen.queryByRole('button', { name: 'Snooze 10 min' })).toBeNull();
+    now = next;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600000);
+    });
+    expect(screen.getByRole('button', { name: 'Snooze 10 min' })).toBeVisible();
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/reminders/' + eventId + '/snooze', 'POST', { preset: '10m' }],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 it.each([
   ['10m', 'Snooze 10 min', 200, 'snoozed', 'Reminder snoozed'],
   ['1h', 'Snooze 1 h', 200, 'already_handled', 'This reminder has already been handled.'],
+  ['1h', 'Snooze 1 h', 409, 'already_handled', 'This reminder has already been handled.'],
   ['tomorrow', 'Snooze until tomorrow', 409, 'not_fired', 'This reminder is still scheduled.'],
   ['10m', 'Snooze 10 min', 409, 'stale_occurrence', 'This task has moved to another occurrence.'],
 ] as const)(
@@ -612,13 +656,19 @@ it.each([
     mutations.mockReturnValueOnce(
       Response.json(
         status === 200
-          ? { status: outcome, jobId: eventId, snoozedFromJobId: taskId, fireAt: stamp }
+          ? {
+              status: outcome,
+              jobId: eventId,
+              snoozedFromJobId: taskId,
+              fireAt: '2026-01-01T00:10:00Z',
+            }
           : { error: outcome },
         { status },
       ),
     );
     clickButton(label);
-    await screen.findByText(message);
+    expect((await screen.findByText(message)).closest('[role=status]')).toBeTruthy();
+    if (status === 200) expect(screen.queryByRole('button', { name: label })).toBeNull();
     expect(mutations.mock.calls).toEqual([
       [taskPath + '/reminders/' + eventId + '/snooze', 'POST', { preset }],
     ]);

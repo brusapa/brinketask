@@ -7,18 +7,21 @@ import {
   type TaskDto,
   type OccurrenceForReminder,
 } from '@brinketask/core';
+export type SnoozedFirings = Record<string, { original: number; fireAt: Temporal.Instant }>;
 export function Snooze({
   task,
   zone,
   busy,
   snooze,
+  snoozedFirings,
   locale,
 }: {
   task: TaskDto;
   zone: string;
   busy: boolean;
   locale: string;
-  snooze: (id: string, preset: SnoozePreset) => void;
+  snooze: (id: string, preset: SnoozePreset, original: number) => void;
+  snoozedFirings: SnoozedFirings;
 }) {
   const { t } = useTranslation();
   const [now, setNow] = useState(() => Temporal.Now.instant().epochMilliseconds);
@@ -37,9 +40,8 @@ export function Snooze({
   const jobs =
     occurrence.dateKind === 'none'
       ? []
-      : task.reminders.map((r) => ({
-          id: r.id,
-          at: computeReminderFireAt(
+      : task.reminders.map((r) => {
+          const original = computeReminderFireAt(
             occurrence,
             r.kind === 'offset'
               ? { kind: 'offset', offsetMinutes: r.offsetMinutes ?? 0 }
@@ -49,8 +51,14 @@ export function Snooze({
                   atTime: r.atTime ? Temporal.PlainTime.from(r.atTime) : null,
                 },
             { userTimeZone: zone },
-          ),
-        }));
+          ).epochMilliseconds;
+          const saved = snoozedFirings[r.id];
+          const at =
+            saved?.original === original
+              ? saved.fireAt
+              : Temporal.Instant.fromEpochMilliseconds(original);
+          return { id: r.id, original, at };
+        });
   const next = Math.min(...jobs.map((j) => j.at.epochMilliseconds).filter((at) => at > now));
   useEffect(() => {
     if (!Number.isFinite(next)) return;
@@ -78,7 +86,7 @@ export function Snooze({
               variant="outline"
               aria-disabled={busy}
               onClick={() => {
-                if (!busy) snooze(job.id, p);
+                if (!busy) snooze(job.id, p, job.original);
               }}
             >
               {t(`actions.${p}`)}
