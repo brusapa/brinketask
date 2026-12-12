@@ -40,6 +40,8 @@ const PINNED_DATE_PADDING_DAYS = 2;
 const MAX_CURSOR_LENGTH = 256;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const CURSOR_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const MIN_CURSOR_TIMESTAMP_ISO = '0001-01-01T00:00:00.000000Z';
+const MAX_CURSOR_TIMESTAMP_ISO = '9999-12-31T23:59:59.999999Z';
 
 const completedCursorSchema = z.strictObject({
   v: z.literal(1),
@@ -83,9 +85,18 @@ function decodeCompletedCursor(raw: string): DecodedCompletedCursor {
   if (!parsed.success) {
     throw badRequest('invalid_cursor');
   }
+  let instant: Temporal.Instant;
   try {
-    Temporal.Instant.from(parsed.data.t);
+    instant = Temporal.Instant.from(parsed.data.t);
   } catch {
+    throw badRequest('invalid_cursor');
+  }
+  const canonical = instant.toString({ fractionalSecondDigits: 6 });
+  if (
+    canonical !== parsed.data.t ||
+    Temporal.Instant.compare(instant, Temporal.Instant.from(MIN_CURSOR_TIMESTAMP_ISO)) < 0 ||
+    Temporal.Instant.compare(instant, Temporal.Instant.from(MAX_CURSOR_TIMESTAMP_ISO)) > 0
+  ) {
     throw badRequest('invalid_cursor');
   }
   return {
@@ -463,7 +474,11 @@ export async function listCompletedView(
               p.title AS parent_title,
               t.title AS title,
               t.priority AS priority,
-              (t.rrule IS NOT NULL) AS is_recurring,
+              CASE
+                WHEN jsonb_typeof(tc.snapshot->'task') = 'object'
+                  THEN (tc.snapshot->'task'->>'rrule' IS NOT NULL)
+                ELSE (t.rrule IS NOT NULL)
+              END AS is_recurring,
               tc.occurrence_date::text AS occurrence_date,
               tc.occurrence_time::text AS occurrence_time,
               tc.completed_at AS completed_at,
@@ -524,7 +539,7 @@ export async function listCompletedView(
                 SELECT 1
                 FROM task_completions tc
                 WHERE tc.task_id = t.id
-                  AND tc.kind = 'completed'
+                  AND tc.kind IN ('completed', 'skipped')
                   AND tc.completed_at = t.completed_at
                   AND NOT EXISTS (
                     SELECT 1
