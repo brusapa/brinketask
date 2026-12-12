@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { cn } from '@/lib/utils';
 
 export const Dialog = DialogPrimitive.Root;
+export const DialogDescription = DialogPrimitive.Description;
 export const DialogTitle = DialogPrimitive.Title;
 
 export function DialogContent({

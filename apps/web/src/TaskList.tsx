@@ -4,7 +4,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
-import type { ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
+import type { FolderDto, TagDto, ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
 import type { SnoozedFirings } from './Snooze';
@@ -21,18 +21,31 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  folders,
+  lists,
+  tags,
   linked,
+  revision,
+  reloadOrganization,
   onExpired,
   profile,
 }: {
   profile: Me;
   list: ListDto;
+  folders: FolderDto[];
+  lists: ListDto[];
+  tags: TagDto[];
+  revision: number;
+  reloadOrganization: () => Promise<void>;
   linked?: TaskDto | undefined;
   onExpired: () => void;
 }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [loadedRevision, setLoadedRevision] = useState<number>();
+  const loaded = loadedRevision === revision;
+  const refreshing = loadedRevision !== undefined && !loaded;
+  const [linkedTask, setLinkedTask] = useState(linked);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, retry] = useState(0);
   const [selected, select] = useState<string | undefined>(linked?.id);
@@ -41,14 +54,17 @@ export function TaskList({
   const [title, setTitle] = useState('');
   const pendingCreate = useRef<{ id: string; title: string; listId: string } | null>(null);
   const lock = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const [writing, setBusy] = useState(false);
+  const busy = writing || refreshing;
   const [notice, notify] = useState<Notice>();
   const active =
-    rows.find((row) => row.id === selected) ?? (selected === linked?.id ? linked : undefined);
+    rows.find((row) => row.id === selected) ??
+    (selected === linkedTask?.id ? linkedTask : undefined);
   const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
   const modal = mobile && !!active;
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const main = useRef<HTMLElement>(null);
+  const moveFocus = useRef<string>(undefined);
   const previousTask = useRef<string>(undefined);
   useLayoutEffect(() => {
     const background = main.current?.closest<HTMLElement>('.workspace');
@@ -59,7 +75,10 @@ export function TaskList({
     };
   }, [modal]);
   useLayoutEffect(() => {
-    if (!active && previousTask.current && document.activeElement === document.body) {
+    if (!active && moveFocus.current) {
+      document.getElementById(moveFocus.current)?.focus();
+      moveFocus.current = undefined;
+    } else if (!active && previousTask.current && document.activeElement === document.body) {
       const row = document.getElementById('task-' + previousTask.current);
       (row ?? document.getElementById('quick-add'))?.focus();
     }
@@ -74,10 +93,20 @@ export function TaskList({
     let live = true;
     api
       .tasks(list.id)
-      .then(({ tasks }) => {
+      .then(async ({ tasks }) => {
+        if (live && revision > 0 && linked && !tasks.some((row) => row.id === linked.id)) {
+          try {
+            const fresh = await api.get(linked.id);
+            if (live) setLinkedTask(fresh.listId === list.id ? fresh : undefined);
+          } catch (e) {
+            if (!(e instanceof api.ApiError && e.kind === 'not_found')) throw e;
+            if (live) setLinkedTask(undefined);
+          }
+        }
         if (live) {
           setRows(tasks);
-          setLoaded(true);
+          setLoadedRevision(revision);
+          setLoadFailed(false);
           notify(undefined);
         }
       })
@@ -92,7 +121,7 @@ export function TaskList({
     return () => {
       live = false;
     };
-  }, [list.id, onExpired, t, attempt]);
+  }, [list.id, onExpired, t, attempt, linked, revision]);
   function replace(task: TaskDto) {
     const visible = task.listId === list.id && task.status === 'open';
     if (!visible) select((current) => (current === task.id ? undefined : current));
@@ -102,17 +131,36 @@ export function TaskList({
       return next.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
     });
   }
-  async function run(action: () => Promise<void>, id?: string) {
-    if (lock.current) return;
+  async function run(
+    action: () => Promise<void>,
+    id?: string,
+    refreshMissing?: 'task' | 'organization',
+  ) {
+    if (lock.current || refreshing) return;
     lock.current = true;
     setBusy(true);
     try {
       await action();
     } catch (e) {
       let error = e;
-      if (e instanceof api.ApiError && e.kind === 'version_conflict' && id) {
+      if (
+        e instanceof api.ApiError &&
+        (e.kind === 'version_conflict' || (refreshMissing && e.kind === 'not_found')) &&
+        id
+      ) {
         try {
           replace(await api.get(id));
+          if (e.kind === 'not_found') {
+            if (refreshMissing === 'organization') {
+              try {
+                await reloadOrganization();
+                notify({ text: t('org.missingTarget'), error: true, duration: 10000 });
+              } catch (orgError) {
+                report(orgError);
+              }
+            } else report(e);
+            return;
+          }
         } catch (refreshError) {
           error = refreshError;
         }
@@ -240,7 +288,9 @@ export function TaskList({
   return (
     <>
       <main ref={main} className="task-list">
-        <h1>{list.name}</h1>
+        <h1 id="list-heading" tabIndex={-1}>
+          {list.name}
+        </h1>
         <form
           className="relative mt-5 mb-8"
           onSubmit={(e) => {
@@ -364,6 +414,25 @@ export function TaskList({
       {active && (
         <Detail
           profile={profile}
+          folders={folders}
+          lists={lists}
+          tags={tags}
+          move={(listId) =>
+            void run(
+              async () => {
+                const moved = await api.patch(active.id, { version: active.version, listId });
+                if (moved.listId !== list.id) {
+                  const index = visibleRows.findIndex((row) => row.id === active.id);
+                  const next = visibleRows[index + 1];
+                  moveFocus.current = next ? 'task-' + next.id : 'list-heading';
+                }
+                replace(moved);
+                notify({ text: t('shell.saved'), duration: 3000 });
+              },
+              active.id,
+              'organization',
+            )
+          }
           skip={() => skip(active)}
           snoozedFirings={snoozedFirings}
           snooze={(id, preset, original) => snooze(active, id, preset, original)}
@@ -374,10 +443,14 @@ export function TaskList({
           close={() => select(undefined)}
           remove={() => remove(active)}
           save={(body) =>
-            void run(async () => {
-              replace(await api.patch(active.id, body));
-              notify({ text: t('shell.saved'), duration: 3000 });
-            }, active.id)
+            void run(
+              async () => {
+                replace(await api.patch(active.id, body));
+                notify({ text: t('shell.saved'), duration: 3000 });
+              },
+              active.id,
+              body.tagIds ? 'organization' : 'task',
+            )
           }
         />
       )}

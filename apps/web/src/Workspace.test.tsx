@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
@@ -58,6 +58,8 @@ const mutations =
 async function workspace(
   rows: TaskDto[] = [task],
   refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 }),
+  withOrganization = false,
+  readOverride?: (path: string) => Response | undefined,
 ) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
@@ -68,6 +70,8 @@ async function workspace(
         JSON.parse(options.body as string) as Record<string, unknown>,
       );
     reads.push(path);
+    const override = readOverride?.(path);
+    if (override) return override;
     if (path === '/api/v1/me')
       return Response.json({
         id: listId,
@@ -76,6 +80,38 @@ async function workspace(
         timeZone: 'UTC',
         locale: 'en',
       });
+    if (path === '/api/v1/folders')
+      return Response.json({
+        folders: withOrganization
+          ? [
+              {
+                id: listId,
+                name: 'Projects',
+                sortKey: 'a0',
+                version: 1,
+                createdAt: stamp,
+                updatedAt: stamp,
+              },
+            ]
+          : [],
+      });
+    if (path === '/api/v1/tags')
+      return Promise.resolve(
+        Response.json({
+          tags: withOrganization
+            ? [
+                {
+                  id: eventId,
+                  name: 'Planning',
+                  color: null,
+                  version: 1,
+                  createdAt: stamp,
+                  updatedAt: stamp,
+                },
+              ]
+            : [],
+        }),
+      );
     if (path === '/api/v1/lists')
       return Response.json({
         lists: [
@@ -90,6 +126,21 @@ async function workspace(
             createdAt: stamp,
             updatedAt: stamp,
           },
+          ...(withOrganization
+            ? [
+                {
+                  id: eventId,
+                  name: 'Roadmap',
+                  kind: 'normal',
+                  folderId: listId,
+                  color: null,
+                  sortKey: 'a1',
+                  version: 1,
+                  createdAt: stamp,
+                  updatedAt: stamp,
+                },
+              ]
+            : []),
         ],
       });
     if (path === '/api/v1/lists/' + listId + '/tasks') return Response.json({ tasks: rows });
@@ -108,16 +159,31 @@ async function workspace(
     expect(reads).toEqual([
       '/api/v1/me',
       '/api/v1/lists',
+      '/api/v1/folders',
+      '/api/v1/tags',
       taskPath,
       ...(found ? ['/api/v1/lists/' + listId + '/tasks'] : []),
     ]);
     return reads;
   }
   await screen.findByText(rows.length === 1 ? '1 open task' : `${rows.length} open tasks`);
-  expect(reads).toEqual(['/api/v1/me', '/api/v1/lists', '/api/v1/lists/' + listId + '/tasks']);
+  expect(reads).toEqual([
+    '/api/v1/me',
+    '/api/v1/lists',
+    '/api/v1/folders',
+    '/api/v1/tags',
+    '/api/v1/lists/' + listId + '/tasks',
+  ]);
   return reads;
 }
 beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+    },
+  );
   vi.stubGlobal('matchMedia', () => ({
     matches: false,
     addEventListener: vi.fn(),
@@ -358,7 +424,7 @@ it('refreshes a conflicted edit and displays the authoritative version', async (
   expect(await screen.findByDisplayValue('Updated draft')).toHaveFocus();
   expect(screen.getByLabelText('Task details')).toBe(panel);
   expect(screen.getByRole('alert')).toHaveTextContent('This task changed');
-  expect(reads.slice(3)).toEqual([taskPath]);
+  expect(reads.slice(5)).toEqual([taskPath]);
   expect(mutations.mock.calls).toEqual([
     [taskPath, 'PATCH', { version: 1, title: 'My draft', description: '', priority: 0 }],
   ]);
@@ -371,7 +437,7 @@ it('removes the selected task when its conflict refresh returns not found', asyn
   fireEvent.click(screen.getByText(task.title));
   fireEvent.click(screen.getByText('Save changes'));
   await screen.findByText('This item is no longer available.');
-  expect(reads.slice(3)).toEqual([taskPath]);
+  expect(reads.slice(5)).toEqual([taskPath]);
   expect(screen.queryByLabelText('Task details')).toBeNull();
   expect(screen.queryByText(task.title)).toBeNull();
 });
@@ -782,7 +848,7 @@ it.each(['schedule', 'prompt', 'skip'])('refreshes once after a conflicted %s', 
     path += '/skip';
   }
   await screen.findByText('This task changed. Review the latest version and try again.');
-  expect(reads.slice(3)).toEqual([taskPath]);
+  expect(reads.slice(5)).toEqual([taskPath]);
   expect(mutations.mock.calls).toEqual([[path, method, body]]);
 });
 it.each([
@@ -963,7 +1029,7 @@ it.each([200, 404, 503])(
       await screen.findByText('The request failed. Please try again.');
       expect(screen.getByLabelText('Title')).toHaveValue(task.title);
     }
-    expect(reads.slice(3)).toEqual([taskPath]);
+    expect(reads.slice(5)).toEqual([taskPath]);
     expect(mutations.mock.calls).toEqual([
       [taskPath + '/reminders/' + eventId + '/snooze', 'POST', { preset: '10m' }],
     ]);
@@ -1100,5 +1166,215 @@ it('shows a neutral result when a linked task is inaccessible', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
   expect(screen.getByRole('button', { name: 'Settings', current: 'page' })).toBeVisible();
   expect(document.querySelectorAll('[aria-current]')).toHaveLength(1);
-  expect(reads).toEqual(['/api/v1/me', '/api/v1/lists', taskPath]);
+  expect(reads).toEqual([
+    '/api/v1/me',
+    '/api/v1/lists',
+    '/api/v1/folders',
+    '/api/v1/tags',
+    taskPath,
+  ]);
+});
+
+it.each(['move', 'conflict', 'add tag', 'remove tag', 'unchanged tags'])(
+  'sends one exact organization task patch for %s',
+  async (operation) => {
+    const tagged = operation === 'remove tag' || operation === 'unchanged tags';
+    const current = { ...task, tagIds: tagged ? [eventId] : [] };
+    const reads = await workspace([current], () => Response.json(current), true);
+    fireEvent.click(screen.getByText(task.title));
+    if (['move', 'conflict'].includes(operation)) {
+      mutations.mockReturnValueOnce(
+        operation === 'move'
+          ? Response.json({ ...current, listId: eventId })
+          : Response.json({ error: 'version_conflict' }, { status: 409 }),
+      );
+      const move = screen.getByRole('button', { name: 'Move' });
+      expect(move).toBeDisabled();
+      expect(screen.getByRole('group', { name: 'Projects' })).toContainElement(
+        screen.getByRole('option', { name: 'Roadmap' }),
+      );
+      changeField('Move to list', eventId);
+      expect(reads.slice(5)).toEqual([]);
+      expect(mutations).toHaveBeenCalledTimes(0);
+      fireEvent.click(move);
+      if (operation === 'move')
+        await waitFor(() => expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus());
+      else {
+        expect(await screen.findByRole('alert')).toHaveTextContent('This task changed');
+        expect(reads.slice(5)).toEqual([taskPath]);
+        expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+      }
+      expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
+    } else {
+      if (operation !== 'unchanged tags') fireEvent.click(screen.getByLabelText('Planning'));
+      mutations.mockReturnValueOnce(Response.json({ ...current, version: 2 }));
+      fireEvent.click(screen.getByText('Save changes'));
+      await screen.findByText('Changes saved');
+      expect(mutations.mock.calls).toEqual([
+        [
+          taskPath,
+          'PATCH',
+          {
+            version: 1,
+            title: task.title,
+            description: '',
+            priority: 0,
+            ...(operation !== 'unchanged tags' && { tagIds: tagged ? [] : [eventId] }),
+          },
+        ],
+      ]);
+    }
+  },
+);
+
+it('keeps ordinary close focus when a move response leaves the task in this list', async () => {
+  await workspace([task], undefined, true);
+  clickButton(task.title);
+  changeField('Move to list', eventId);
+  mutations.mockReturnValueOnce(Response.json(task));
+  fireEvent.click(screen.getByRole('button', { name: 'Move' }));
+  await screen.findByText('Changes saved');
+  screen.getByLabelText('Title').focus();
+  clickButton('Close details');
+  expect(screen.getByRole('button', { name: task.title })).toHaveFocus();
+  expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
+});
+
+it('refreshes the selected task after deleting its tag before the next edit', async () => {
+  const rows = [{ ...task, tagIds: [eventId] }];
+  const tagPath = '/api/v1/tags';
+  let deleted = false;
+  const reads = await workspace(rows, undefined, true, (path) =>
+    deleted && path === tagPath ? Response.json({ tags: [] }) : undefined,
+  );
+  clickButton(task.title);
+  expect(screen.getByLabelText('Planning')).toBeChecked();
+  const options = screen.getByLabelText('Options for Planning');
+  fireEvent.click(options);
+  fireEvent.click(within(options.closest('details')!).getByRole('button', { name: 'Delete' }));
+  mutations.mockImplementationOnce(() => {
+    deleted = true;
+    rows[0] = { ...task, version: 2, tagIds: [] };
+    return Response.json({ id: eventId, version: 2, deletedAt: stamp });
+  });
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.queryByLabelText('Planning')).toBeNull();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Save changes' })).toHaveAttribute(
+      'aria-disabled',
+      'false',
+    ),
+  );
+  changeField('Title', 'Revised');
+  mutations.mockImplementationOnce((_path, _method, body) =>
+    body.version === 2
+      ? Response.json({ ...rows[0], title: 'Revised', version: 3 })
+      : Response.json({ error: 'version_conflict' }, { status: 409 }),
+  );
+  clickButton('Save changes');
+  await screen.findByRole('button', { name: 'Revised' });
+  expect(reads.slice(5).sort()).toEqual([
+    '/api/v1/folders',
+    '/api/v1/lists',
+    '/api/v1/lists/' + listId + '/tasks',
+    tagPath,
+  ]);
+  expect(mutations.mock.calls).toEqual([
+    [tagPath + '/' + eventId, 'DELETE', { version: 1 }],
+    [taskPath, 'PATCH', { ...basePatch, title: 'Revised', version: 2 }],
+  ]);
+});
+
+it.each(['move', 'tag'])(
+  'reloads organization choices when the %s target disappears',
+  async (operation) => {
+    let missing = false;
+    const reads = await workspace(
+      [task],
+      () => Response.json(task),
+      true,
+      (path) => {
+        if (!missing) return;
+        if (path === '/api/v1/tags' && operation === 'tag') return Response.json({ tags: [] });
+        if (path === '/api/v1/lists' && operation === 'move')
+          return Response.json({
+            lists: [
+              {
+                id: listId,
+                kind: 'inbox',
+                name: 'Inbox',
+                folderId: null,
+                color: null,
+                sortKey: 'a0',
+                version: 1,
+                createdAt: stamp,
+                updatedAt: stamp,
+              },
+            ],
+          });
+      },
+    );
+    clickButton(task.title);
+    missing = true;
+    mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+    if (operation === 'move') {
+      changeField('Move to list', eventId);
+      fireEvent.click(screen.getByRole('button', { name: 'Move' }));
+    } else {
+      fireEvent.click(screen.getByLabelText('Planning'));
+      clickButton('Save changes');
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'That list or tag no longer exists.',
+    );
+    expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+    expect(screen.queryByText(operation === 'move' ? 'Roadmap' : 'Planning')).toBeNull();
+    expect(reads.slice(5)).toEqual([taskPath, '/api/v1/lists', '/api/v1/folders', '/api/v1/tags']);
+    expect(mutations.mock.calls).toEqual([
+      [
+        taskPath,
+        'PATCH',
+        operation === 'move'
+          ? { version: 1, listId: eventId }
+          : { ...basePatch, tagIds: [eventId] },
+      ],
+    ]);
+  },
+);
+
+it('preserves uncached tag IDs when adding a visible tag', async () => {
+  const unknown = '0193b5a0-0000-7000-8000-000000000004';
+  const reads = await workspace([{ ...task, tagIds: [unknown] }], undefined, true);
+  clickButton(task.title);
+  fireEvent.click(screen.getByLabelText('Planning'));
+  mutations.mockReturnValueOnce(Response.json({ ...task, tagIds: [eventId, unknown], version: 2 }));
+  clickButton('Save changes');
+  await screen.findByText('Changes saved');
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { ...basePatch, tagIds: [eventId, unknown] }],
+  ]);
+  expect(reads.slice(5)).toEqual([]);
+});
+
+it('keeps the shadcn tag checkbox selection when the detail moves to the mobile sheet', async () => {
+  const media = new EventTarget() as MediaQueryList & { matches: boolean };
+  Object.assign(media, { matches: false });
+  vi.stubGlobal('matchMedia', () => media);
+  const reads = await workspace([task], undefined, true);
+  clickButton(task.title);
+  const checkbox = () => screen.getByRole('checkbox', { name: 'Planning' });
+  expect(checkbox()).toHaveAttribute('data-slot', 'checkbox');
+  fireEvent.click(checkbox());
+  act(() => {
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+  });
+  expect(screen.getByRole('dialog')).toContainElement(checkbox());
+  expect(checkbox()).toBeChecked();
+  mutations.mockReturnValueOnce(Response.json({ ...task, tagIds: [eventId], version: 2 }));
+  clickButton('Save changes');
+  await screen.findByText('Changes saved');
+  expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { ...basePatch, tagIds: [eventId] }]]);
+  expect(reads.slice(5)).toEqual([]);
 });

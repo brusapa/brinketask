@@ -7,13 +7,76 @@ import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
-import { useCallback, useLayoutEffect, useRef, type RefCallback } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type RefCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
-import type { Me, SnoozePreset, TaskDto, TaskPriority, UpdateTaskInput } from '@brinketask/core';
+import type {
+  FolderDto,
+  TagDto,
+  ListDto,
+  Me,
+  SnoozePreset,
+  TaskDto,
+  TaskPriority,
+  UpdateTaskInput,
+} from '@brinketask/core';
+
+function MoveToList({
+  listId,
+  lists,
+  folders,
+  busy,
+  move,
+}: {
+  listId: string;
+  lists: ListDto[];
+  folders: FolderDto[];
+  busy: boolean;
+  move: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [chosen, choose] = useState(listId);
+  const destination = lists.some((list) => list.id === chosen) ? chosen : listId;
+  const option = (list: ListDto) => (
+    <option key={list.id} value={list.id}>
+      {list.name}
+    </option>
+  );
+  return (
+    <div className="mt-4 flex items-end gap-2">
+      <label className="grid min-w-0 flex-1 gap-1.5 text-sm font-medium text-muted-foreground">
+        {t('org.move')}
+        <NativeSelect
+          aria-label={t('org.move')}
+          disabled={busy}
+          value={destination}
+          onChange={(e) => choose(e.target.value)}
+        >
+          {lists.filter((list) => !list.folderId).map(option)}
+          {folders.map((folder) => (
+            <optgroup key={folder.id} label={folder.name}>
+              {lists.filter((list) => list.folderId === folder.id).map(option)}
+            </optgroup>
+          ))}
+        </NativeSelect>
+      </label>
+      <Button
+        variant="outline"
+        disabled={busy || destination === listId}
+        onClick={() => move(destination)}
+      >
+        {t('org.confirmMove')}
+      </Button>
+    </div>
+  );
+}
 
 export function Detail({
   task,
+  folders,
+  lists,
+  tags,
+  move,
   profile,
   skip,
   snooze,
@@ -26,6 +89,10 @@ export function Detail({
   remove,
 }: {
   task: TaskDto;
+  folders: FolderDto[];
+  lists: ListDto[];
+  tags: TagDto[];
+  move: (id: string) => void;
   profile: Me;
   skip: () => void;
   snooze: (id: string, preset: SnoozePreset, original: number) => void;
@@ -43,6 +110,8 @@ export function Detail({
   // Crossing the mobile breakpoint moves the form into or out of a portal.
   const draft = useRef<{ key: string; fields: FormData; focus: string | null }>(null);
   const formKey = task.id + ':' + task.version;
+  const [tagDraft, setTagDraft] = useState({ key: formKey, ids: task.tagIds });
+  if (tagDraft.key !== formKey) setTagDraft({ key: formKey, ids: task.tagIds });
   const attachForm = useCallback(
     (form: HTMLFormElement | null) => {
       if (!form) return;
@@ -109,6 +178,10 @@ export function Detail({
             description: field('description'),
             priority: Number(data.get('priority')) as TaskPriority,
           };
+          const tagIds = tags.filter((tag) => tagDraft.ids.includes(tag.id)).map((tag) => tag.id);
+          const visible = task.tagIds.filter((id) => tags.some((tag) => tag.id === id));
+          if (tagIds.length !== visible.length || tagIds.some((id) => !visible.includes(id)))
+            patch.tagIds = [...tagIds, ...task.tagIds.filter((id) => !visible.includes(id))];
           save(patch);
         }}
       >
@@ -130,11 +203,45 @@ export function Detail({
             ))}
           </NativeSelect>
         </label>
+        {tags.length > 0 && (
+          <fieldset>
+            <legend>{t('org.tags')}</legend>
+            {tags.map((tag) => (
+              <label key={tag.id} htmlFor={'task-tag-' + tag.id} className="min-h-6">
+                <span className="flex items-center gap-2">
+                  <Checkbox
+                    id={'task-tag-' + tag.id}
+                    checked={tagDraft.ids.includes(tag.id)}
+                    onCheckedChange={(checked) =>
+                      setTagDraft({
+                        key: formKey,
+                        ids: checked
+                          ? [...tagDraft.ids, tag.id]
+                          : tagDraft.ids.filter((id) => id !== tag.id),
+                      })
+                    }
+                  />
+                  {tag.name}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
         <Schedule editor={editor} task={task} locale={profile.locale} />
       </form>
       <Button className="mt-4 w-full" type="submit" form="edit-task" aria-disabled={busy}>
         {t('detail.save')}
       </Button>
+      {!task.parentId && (
+        <MoveToList
+          key={task.id + task.listId}
+          listId={task.listId}
+          lists={lists}
+          folders={folders}
+          busy={busy}
+          move={move}
+        />
+      )}
       {task.subtasks.length > 0 && (
         <section>
           <h2>{t('detail.subtasks')}</h2>

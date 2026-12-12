@@ -30,6 +30,8 @@ function mockSignedIn(
 ) {
   const fetchMock = vi.fn((path: string) => {
     if (path === '/api/v1/me') return Promise.resolve(Response.json(profile));
+    if (path === '/api/v1/folders') return Promise.resolve(Response.json({ folders: [] }));
+    if (path === '/api/v1/tags') return Promise.resolve(Response.json({ tags: [] }));
     if (path === '/api/v1/lists') return Promise.resolve(Response.json({ lists: [] }));
     if (path === '/auth/logout') return Promise.resolve(new Response(null, { status: 204 }));
     throw new Error('Unexpected request');

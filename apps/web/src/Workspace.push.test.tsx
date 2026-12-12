@@ -56,7 +56,7 @@ beforeEach(() => {
   const material = JSON.stringify([sub.endpoint, keys.p256dh, keys.auth]);
   const fingerprint = createHash('sha256').update(material).digest('base64');
   localStorage.setItem('push-device-' + id, JSON.stringify({ id, label: 'Laptop', fingerprint }));
-  responses({ lists: [] });
+  responses({ lists: [] }, { folders: [] }, { tags: [] });
 });
 afterEach(() => {
   cleanup();
@@ -85,6 +85,8 @@ async function changed() {
 }
 const loadRequests = [
   ['GET', '/api/v1/lists'],
+  ['GET', '/api/v1/folders'],
+  ['GET', '/api/v1/tags'],
   ['GET', config],
   ['GET', subscriptions],
 ];
@@ -161,6 +163,8 @@ it('clears the sync error after a successful retry', async () => {
   expect(screen.queryByRole('alert')).toBeNull();
   expect(requests()).toEqual([
     ['GET', '/api/v1/lists'],
+    ['GET', '/api/v1/folders'],
+    ['GET', '/api/v1/tags'],
     ['GET', config],
     ['GET', config],
     ['GET', subscriptions],
