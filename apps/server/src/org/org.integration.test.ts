@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createTaskInputSchema,
+  generateKeyBetween,
   type DeleteFolderResponse,
   type DeleteListResponse,
   type DeleteTagResponse,
@@ -30,7 +31,7 @@ import { createLogger } from '../logger.js';
 import { instantToDbTimestamp } from '../tasks/clock.js';
 import { ApiError } from '../tasks/errors.js';
 import { createTask, restoreTask } from '../tasks/service.js';
-import { deleteList } from './service.js';
+import { createFolder, createList, deleteList } from './service.js';
 
 const databaseUrl = process.env.BRINKETASK_TEST_DATABASE_URL;
 const logger = createLogger(process.env.TEST_LOG_LEVEL ?? 'silent');
@@ -776,6 +777,96 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
     `;
     expect(allJobsInB).toHaveLength(2);
     expect(allJobsInB.every((j) => j.status === 'cancelled')).toBe(true);
+  });
+
+  it('serializes concurrent automatic sort-key allocation on empty folder and list collections', async () => {
+    // 1. Two concurrent folder creates on an empty collection with distinct client IDs.
+    const folderLocked = deferred<number>();
+    const releaseFolder = deferred();
+
+    const folder1Promise = createFolder(
+      db,
+      alice.id,
+      { id: uuidv7(), name: 'Concurrent Folder 1' },
+      currentInstant,
+      {
+        afterSortKeyLock: async (holderPid) => {
+          folderLocked.resolve(holderPid);
+          await releaseFolder.promise;
+        },
+      },
+    );
+
+    let folder2Promise: ReturnType<typeof createFolder> | undefined;
+    try {
+      const folderHolderPid = await folderLocked.promise;
+      expect(folderHolderPid).toBeGreaterThan(0);
+      folder2Promise = createFolder(
+        db,
+        alice.id,
+        { id: uuidv7(), name: 'Concurrent Folder 2' },
+        currentInstant,
+      );
+      await waitForBlockedWaiter(folderHolderPid);
+      releaseFolder.resolve();
+
+      const [f1, f2] = await Promise.all([folder1Promise, folder2Promise]);
+      expect(f1.created).toBe(true);
+      expect(f2.created).toBe(true);
+      expect(f1.folder.sortKey).not.toBe(f2.folder.sortKey);
+
+      const folderKeys = [f1.folder.sortKey, f2.folder.sortKey].sort();
+      expect(folderKeys).toEqual(['a0', 'a1']);
+      const betweenFolders = generateKeyBetween(folderKeys[0]!, folderKeys[1]!);
+      expect(betweenFolders > folderKeys[0]! && betweenFolders < folderKeys[1]!).toBe(true);
+    } finally {
+      releaseFolder.resolve();
+      await Promise.allSettled([folder1Promise, ...(folder2Promise ? [folder2Promise] : [])]);
+    }
+
+    // 2. Two concurrent list creates on an empty normal-lists collection with distinct client IDs.
+    const listLocked = deferred<number>();
+    const releaseList = deferred();
+
+    const list1Promise = createList(
+      db,
+      alice.id,
+      { id: uuidv7(), name: 'Concurrent List 1', color: null, folderId: null },
+      currentInstant,
+      {
+        afterSortKeyLock: async (holderPid) => {
+          listLocked.resolve(holderPid);
+          await releaseList.promise;
+        },
+      },
+    );
+
+    let list2Promise: ReturnType<typeof createList> | undefined;
+    try {
+      const listHolderPid = await listLocked.promise;
+      expect(listHolderPid).toBeGreaterThan(0);
+      list2Promise = createList(
+        db,
+        alice.id,
+        { id: uuidv7(), name: 'Concurrent List 2', color: null, folderId: null },
+        currentInstant,
+      );
+      await waitForBlockedWaiter(listHolderPid);
+      releaseList.resolve();
+
+      const [l1, l2] = await Promise.all([list1Promise, list2Promise]);
+      expect(l1.created).toBe(true);
+      expect(l2.created).toBe(true);
+      expect(l1.list.sortKey).not.toBe(l2.list.sortKey);
+
+      const listKeys = [l1.list.sortKey, l2.list.sortKey].sort();
+      expect(listKeys).toEqual(['a0', 'a1']);
+      const betweenLists = generateKeyBetween(listKeys[0]!, listKeys[1]!);
+      expect(betweenLists > listKeys[0]! && betweenLists < listKeys[1]!).toBe(true);
+    } finally {
+      releaseList.resolve();
+      await Promise.allSettled([list1Promise, ...(list2Promise ? [list2Promise] : [])]);
+    }
   });
 
   // --- Tags & task-tag assignment ----------------------------------------------------------------

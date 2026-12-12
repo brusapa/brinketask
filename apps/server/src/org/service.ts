@@ -99,6 +99,32 @@ async function resolveOwnerCreateRetry<Row extends OwnedEntityRow, Dto>(
 
 // --- Shared lock helpers (uphold global lock order: users -> folders -> lists -> tags -> tasks) -
 
+/** Narrowly scoped test-only hooks for deterministic concurrent sort-key allocation tests. */
+export interface CreateSortKeyTestHooks {
+  /** Invoked inside the write transaction immediately after acquiring the sort-key advisory lock. */
+  afterSortKeyLock?: (holderPid: number) => Promise<void> | void;
+}
+
+async function getBackendPid(tx: Tx): Promise<number> {
+  const [row] = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+  return Number(row!.pid);
+}
+
+/**
+ * Serializes automatic fractional sort-key appends per `(owner, collection)` using a transaction-
+ * scoped advisory lock acquired before any organization row locks, preventing duplicate keys on
+ * concurrent inserts into the same collection.
+ */
+async function lockOwnerCollectionSortKey(
+  tx: Tx,
+  collection: 'folders' | 'lists',
+  ownerId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`brinketask:sort_key:${collection}:${ownerId}`}, 0))`,
+  );
+}
+
 export interface LockedListInfo {
   readonly id: string;
   readonly ownerId: string;
@@ -198,6 +224,7 @@ export async function createFolder(
   userId: string,
   input: CreateFolderInput,
   now: Temporal.Instant,
+  testHooks?: CreateSortKeyTestHooks,
 ): Promise<{ folder: FolderDto; created: boolean }> {
   const createFingerprint = computeFingerprint({
     name: input.name,
@@ -225,6 +252,12 @@ export async function createFolder(
 
   try {
     return await db.transaction(async (tx) => {
+      if (input.sortKey === undefined) {
+        await lockOwnerCollectionSortKey(tx, 'folders', userId);
+        if (testHooks?.afterSortKeyLock) {
+          await testHooks.afterSortKeyLock(await getBackendPid(tx));
+        }
+      }
       const nowTs = instantToDbTimestamp(now);
       const sortKey = input.sortKey ?? (await nextFolderSortKey(tx, userId));
       const [inserted] = await tx
@@ -373,6 +406,7 @@ export async function createList(
   userId: string,
   input: CreateListInput,
   now: Temporal.Instant,
+  testHooks?: CreateSortKeyTestHooks,
 ): Promise<{ list: ListDto; created: boolean }> {
   const createFingerprint = computeFingerprint({
     name: input.name,
@@ -402,6 +436,12 @@ export async function createList(
 
   try {
     return await db.transaction(async (tx) => {
+      if (input.sortKey === undefined) {
+        await lockOwnerCollectionSortKey(tx, 'lists', userId);
+        if (testHooks?.afterSortKeyLock) {
+          await testHooks.afterSortKeyLock(await getBackendPid(tx));
+        }
+      }
       if (input.folderId !== null) {
         await lockOwnerFolderForShare(tx, userId, input.folderId);
       }
@@ -504,11 +544,6 @@ export async function updateList(
     if (!updated) throw notFound();
     return toListDto(updated);
   });
-}
-
-async function getBackendPid(tx: Tx): Promise<number> {
-  const [row] = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-  return Number(row!.pid);
 }
 
 /** Narrowly scoped test-only hooks for deterministic concurrency tests on `deleteList`. */
