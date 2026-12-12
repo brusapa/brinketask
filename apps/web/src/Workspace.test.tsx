@@ -1486,10 +1486,9 @@ it('refreshes only unpaged completion history and restarts after invalid_cursor'
   try {
     expect(first).toHaveFocus();
   } finally {
-    await act(async () =>
-      refresh.resolve(
-        Response.json({ items: [{ ...entry, title: 'Updated entry' }], nextCursor: 'page+2' }),
-      ),
+    await respond(
+      refresh,
+      Response.json({ items: [{ ...entry, title: 'Updated entry' }], nextCursor: 'page+2' }),
     );
     refreshing = false;
   }
@@ -1552,6 +1551,13 @@ it('announces the next recurring occurrence in profile time and undoes that comp
   );
 });
 
+async function respond(pending: PromiseWithResolvers<Response>, response: Response) {
+  await act(async () => {
+    pending.resolve(response);
+    await pending.promise;
+  });
+}
+
 const todayPath = '/api/v1/views/today?sort=date';
 
 function showTab() {
@@ -1590,7 +1596,7 @@ it('keeps focus on the neighbour while Today refreshes after completion', async 
     expect(neighbour.closest('ul')).toHaveAttribute('aria-busy', 'true');
     expect(checkbox).not.toBeInTheDocument();
   } finally {
-    await act(async () => refresh.resolve(todayRows(other)));
+    await respond(refresh, todayRows(other));
   }
   expect(neighbour).toHaveFocus();
   expect(neighbour.closest('ul')).toHaveAttribute('aria-busy', 'false');
@@ -1709,7 +1715,7 @@ it('shows loading during a sort retry and clears the previous load error on succ
     expect(screen.getByText('Connecting to the server…')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   } finally {
-    await act(async () => refresh.resolve(todayRows(task)));
+    await respond(refresh, todayRows(task));
   }
   expect(screen.getByLabelText('Complete Review draft')).toBeVisible();
   expect(screen.queryByText('The request failed. Please try again.')).toBeNull();
@@ -1769,7 +1775,7 @@ it('switches away from a deleted tag without reading its tasks again', async () 
       expect(reads.slice(5)).toEqual([path, '/api/v1/lists', '/api/v1/folders', '/api/v1/tags']),
     );
   } finally {
-    await act(async () => tags.resolve(Response.json({ tags: [] })));
+    await respond(tags, Response.json({ tags: [] }));
   }
   expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeVisible();
   await screen.findByText('0 open tasks');
