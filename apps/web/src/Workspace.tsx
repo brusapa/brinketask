@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers, Menu } from 'lucide-react';
 import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
@@ -58,6 +58,7 @@ export function Workspace({
     org?.lists.find((list) => list.kind === 'inbox');
   const [error, setError] = useState(false);
   const [pushError, setPushError] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
   const [settings, setSettings] = useState(location.pathname === '/settings');
   const [missing, setMissing] = useState(false);
@@ -151,11 +152,25 @@ export function Workspace({
     };
   }, [onExpired, attempt]);
   return (
-    <div className="workspace">
+    <div
+      className="workspace"
+      onKeyDown={(event) => {
+        if (
+          menu &&
+          event.key === 'Escape' &&
+          !event.defaultPrevented &&
+          !document.querySelector('[role="dialog"]')
+        ) {
+          setMenu(false);
+          menuButton.current?.focus();
+        }
+      }}
+    >
       <header className="mobile-bar">
         <Button
           variant="ghost"
           aria-label={t('shell.lists')}
+          ref={menuButton}
           aria-controls="workspace-sidebar"
           size="icon"
           aria-expanded={menu}

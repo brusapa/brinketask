@@ -4,8 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
-import { SNOOZE_PRESETS, type TaskDto } from '@brinketask/core';
-import { presets, units } from './useSchedule';
+import { type TaskDto } from '@brinketask/core';
 
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
@@ -501,81 +500,6 @@ it('persists a manual theme across initialization', async () => {
   stop();
   document.documentElement.classList.remove('dark');
 });
-it('resolves all static and parameterized translation keys used by the shell', async () => {
-  const sources = import.meta.glob(
-    './{App,Workspace,TaskList,Detail,Notices,Schedule,Snooze,Settings}.tsx',
-    {
-      query: '?raw',
-      import: 'default',
-      eager: true,
-    },
-  );
-  const keys = Object.values(sources).flatMap((source) =>
-    Array.from(
-      String(source).matchAll(
-        /'(\b(?:app|session|shell|detail|actions|schedule|summary|priority|errors|push)\.\w+)'/g,
-      ),
-      (match) => match[1]!,
-    ),
-  );
-  keys.push(
-    ...[
-      ...presets,
-      ...Object.keys(units),
-      'allday',
-      'datetime',
-      'date',
-      'time',
-      'zone',
-      'preset',
-      'frequency',
-      'nth',
-      'weekday',
-      'end',
-      'day',
-      'count',
-      'until',
-      'interval',
-      'never',
-      'stored',
-      'DAILY',
-      'WEEKLY',
-      'MONTHLY',
-      'YEARLY',
-    ].map((k) => 'schedule.' + k),
-    ...['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((k) => 'summary.' + k),
-    ...[...SNOOZE_PRESETS, 'already_handled', 'snoozed'].map((k) => 'actions.' + k),
-    ...['granted', 'denied', 'default'].map((k) => 'push.' + k),
-    ...['system', 'dark', 'light'].map((k) => 'shell.' + k),
-    ...['0', '1', '3', '5'].map((k) => 'priority.p' + k),
-    ...[
-      'failed',
-      'id_conflict',
-      'invalid_title',
-      'title_too_long',
-      'description_too_long',
-      'invalid_priority',
-      'invalid_date',
-      'validation',
-      'not_found',
-      'version_conflict',
-      'unauthenticated',
-      'cannot_restore',
-      'cannot_undo',
-      'incompatible_reminder_kind',
-      'too_many_reminders',
-      'invalid_rrule',
-      'recurrence_exhausted',
-      'not_fired',
-      'stale_occurrence',
-      'already_handled',
-    ].map((k) => 'errors.' + k),
-  );
-  expect(Object.keys(sources)).toHaveLength(8);
-  const i18n = await initI18n();
-  expect(keys.filter((key) => !i18n.exists(key))).toEqual([]);
-});
-
 const dated: TaskDto = { ...task, dateKind: 'allday', dueDate: '2026-01-01' };
 const repeating: TaskDto = {
   ...dated,

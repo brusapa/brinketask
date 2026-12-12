@@ -129,7 +129,7 @@
     "completion": "Completion",
     "restart": "Changing the rule or repeat basis restarts this series.",
     "preview": "Upcoming dates: {dates}",
-    "reminder": "Reminder {index}",
+    "reminder": "Reminder {index, number}",
     "offset": "Amount before (0 = at time)",
     "daysBefore": "Days before (0 = on the day)",
     "unit": "Unit",
@@ -173,7 +173,7 @@
     "remove": "Remove {device}",
     "removeButton": "Remove",
     "test": "Send test notification",
-    "result": "Attempted {attempted}, accepted {accepted}, failed {failed}, gone {gone}.",
+    "result": "Attempted {attempted, number}, accepted {accepted, number}, failed {failed, number}, gone {gone, number}.",
     "unnamed": "Unnamed device",
     "missing": "Task not found.",
     "saved": "Device settings saved."

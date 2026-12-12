@@ -478,6 +478,17 @@ export function TaskList({
                             className="h-auto min-w-0 flex-1 justify-between px-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
                             id={'task-' + row.id}
                             aria-current={selected === row.id ? true : undefined}
+                            onKeyDown={(event) => {
+                              const delta =
+                                event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+                              if (!delta) return;
+                              event.preventDefault();
+                              const next =
+                                visibleRows[
+                                  visibleRows.findIndex((task) => task.id === row.id) + delta
+                                ];
+                              if (next) document.getElementById('task-' + next.id)?.focus();
+                            }}
                             onClick={() => select(row.id)}
                           >
                             <span>

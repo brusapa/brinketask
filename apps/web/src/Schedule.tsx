@@ -122,7 +122,9 @@ export function Schedule({
       d.end === 'until' &&
       (!isValidIsoPlainDateString(d.until) || Number(d.until.slice(0, 4)) > MAX_RRULE_UNTIL_YEAR)
     )
-      return t('schedule.endRange', { year: String(MAX_RRULE_UNTIL_YEAR) });
+      return t('schedule.endRange', {
+        year: new Intl.NumberFormat(locale, { useGrouping: false }).format(MAX_RRULE_UNTIL_YEAR),
+      });
     return t('errors.invalid_rrule');
   }
   function input(
