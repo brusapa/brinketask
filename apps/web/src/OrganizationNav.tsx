@@ -38,11 +38,13 @@ const palette = {
 export function OrganizationNav({
   org,
   changed,
+  tagDeleted,
   expired,
   active,
   select,
 }: {
   org: Organization;
+  tagDeleted: () => void;
   changed: (value: Organization) => void;
   expired: () => void;
   active: string | undefined;
@@ -100,7 +102,11 @@ export function OrganizationNav({
   function save(form: FormData) {
     if (!editor) return;
     const { kind, row, deleting } = editor;
-    if (deleting && row) return void mutate(() => resources[kind].remove(row.id, row.version));
+    if (deleting && row)
+      return void mutate(async () => {
+        await resources[kind].remove(row.id, row.version);
+        if (kind === 'tags') tagDeleted();
+      });
     const parsed = orgNameSchema.safeParse(form.get('name'));
     if (!parsed.success) return invalid(t('org.invalid'));
     const name = parsed.data;

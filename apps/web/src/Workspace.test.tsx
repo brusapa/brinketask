@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
@@ -59,6 +59,7 @@ async function workspace(
   rows: TaskDto[] = [task],
   refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 }),
   withOrganization = false,
+  readOverride?: (path: string) => Response | undefined,
 ) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
@@ -69,6 +70,8 @@ async function workspace(
         JSON.parse(options.body as string) as Record<string, unknown>,
       );
     reads.push(path);
+    const override = readOverride?.(path);
+    if (override) return override;
     if (path === '/api/v1/me')
       return Response.json({
         id: listId,
@@ -1231,4 +1234,50 @@ it('keeps ordinary close focus when a move response leaves the task in this list
   clickButton('Close details');
   expect(screen.getByRole('button', { name: task.title })).toHaveFocus();
   expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
+});
+
+it('refreshes the selected task after deleting its tag before the next edit', async () => {
+  const rows = [{ ...task, tagIds: [eventId] }];
+  const tagPath = '/api/v1/tags';
+  let deleted = false;
+  const reads = await workspace(rows, undefined, true, (path) =>
+    deleted && path === tagPath ? Response.json({ tags: [] }) : undefined,
+  );
+  clickButton(task.title);
+  expect(screen.getByLabelText('Planning')).toBeChecked();
+  const options = screen.getByLabelText('Options for Planning');
+  fireEvent.click(options);
+  fireEvent.click(within(options.closest('details')!).getByRole('button', { name: 'Delete' }));
+  mutations.mockImplementationOnce(() => {
+    deleted = true;
+    rows[0] = { ...task, version: 2, tagIds: [] };
+    return Response.json({ id: eventId, version: 2, deletedAt: stamp });
+  });
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.queryByLabelText('Planning')).toBeNull();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Save changes' })).toHaveAttribute(
+      'aria-disabled',
+      'false',
+    ),
+  );
+  changeField('Title', 'Revised');
+  mutations.mockImplementationOnce((_path, _method, body) =>
+    body.version === 2
+      ? Response.json({ ...rows[0], title: 'Revised', version: 3 })
+      : Response.json({ error: 'version_conflict' }, { status: 409 }),
+  );
+  clickButton('Save changes');
+  await screen.findByRole('button', { name: 'Revised' });
+  expect(reads.slice(5).sort()).toEqual([
+    '/api/v1/folders',
+    '/api/v1/lists',
+    '/api/v1/lists/' + listId + '/tasks',
+    tagPath,
+  ]);
+  expect(mutations.mock.calls).toEqual([
+    [tagPath + '/' + eventId, 'DELETE', { version: 1 }],
+    [taskPath, 'PATCH', { ...basePatch, title: 'Revised', version: 2 }],
+  ]);
 });

@@ -30,6 +30,7 @@ function Harness() {
   const [data, changed] = useState(org);
   return (
     <OrganizationNav
+      tagDeleted={vi.fn()}
       org={data}
       changed={changed}
       expired={vi.fn()}

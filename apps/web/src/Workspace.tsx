@@ -24,6 +24,7 @@ export function Workspace({
 }) {
   const { t } = useTranslation();
   const [org, setOrg] = useState<Organization>();
+  const [taskRevision, setTaskRevision] = useState(0);
   const [selection, setActive] = useState<ListDto>();
   const active =
     org?.lists.find((list) => list.id === selection?.id) ??
@@ -148,6 +149,7 @@ export function Workspace({
         </p>
         {org && (
           <OrganizationNav
+            tagDeleted={() => setTaskRevision((revision) => revision + 1)}
             org={org}
             changed={setOrg}
             expired={onExpired}
@@ -216,6 +218,7 @@ export function Workspace({
       ) : active ? (
         <TaskList
           key={active.id}
+          revision={taskRevision}
           linked={linked}
           folders={org!.folders}
           lists={org!.lists}

@@ -25,6 +25,7 @@ export function TaskList({
   lists,
   tags,
   linked,
+  revision,
   onExpired,
   profile,
 }: {
@@ -33,12 +34,16 @@ export function TaskList({
   folders: FolderDto[];
   lists: ListDto[];
   tags: TagDto[];
+  revision: number;
   linked?: TaskDto | undefined;
   onExpired: () => void;
 }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [loadedRevision, setLoadedRevision] = useState<number>();
+  const loaded = loadedRevision === revision;
+  const refreshing = loadedRevision !== undefined && !loaded;
+  const [linkedTask, setLinkedTask] = useState(linked);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, retry] = useState(0);
   const [selected, select] = useState<string | undefined>(linked?.id);
@@ -47,10 +52,12 @@ export function TaskList({
   const [title, setTitle] = useState('');
   const pendingCreate = useRef<{ id: string; title: string; listId: string } | null>(null);
   const lock = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const [writing, setBusy] = useState(false);
+  const busy = writing || refreshing;
   const [notice, notify] = useState<Notice>();
   const active =
-    rows.find((row) => row.id === selected) ?? (selected === linked?.id ? linked : undefined);
+    rows.find((row) => row.id === selected) ??
+    (selected === linkedTask?.id ? linkedTask : undefined);
   const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
   const modal = mobile && !!active;
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
@@ -84,10 +91,20 @@ export function TaskList({
     let live = true;
     api
       .tasks(list.id)
-      .then(({ tasks }) => {
+      .then(async ({ tasks }) => {
+        if (live && revision > 0 && linked && !tasks.some((row) => row.id === linked.id)) {
+          try {
+            const fresh = await api.get(linked.id);
+            if (live) setLinkedTask(fresh.listId === list.id ? fresh : undefined);
+          } catch (e) {
+            if (!(e instanceof api.ApiError && e.kind === 'not_found')) throw e;
+            if (live) setLinkedTask(undefined);
+          }
+        }
         if (live) {
           setRows(tasks);
-          setLoaded(true);
+          setLoadedRevision(revision);
+          setLoadFailed(false);
           notify(undefined);
         }
       })
@@ -102,7 +119,7 @@ export function TaskList({
     return () => {
       live = false;
     };
-  }, [list.id, onExpired, t, attempt]);
+  }, [list.id, onExpired, t, attempt, linked, revision]);
   function replace(task: TaskDto) {
     const visible = task.listId === list.id && task.status === 'open';
     if (!visible) select((current) => (current === task.id ? undefined : current));
@@ -113,7 +130,7 @@ export function TaskList({
     });
   }
   async function run(action: () => Promise<void>, id?: string, refreshMissing = false) {
-    if (lock.current) return;
+    if (lock.current || refreshing) return;
     lock.current = true;
     setBusy(true);
     try {
