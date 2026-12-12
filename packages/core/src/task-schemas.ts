@@ -53,6 +53,13 @@ export const MAX_TASK_TITLE_LENGTH = 500;
 export const MAX_TASK_DESCRIPTION_LENGTH = 50_000;
 export const MAX_CHECKLIST_TEXT_LENGTH = 500;
 export const MAX_CHECKLIST_ITEMS_ON_CREATE = 200;
+export const MAX_TAGS_PER_TASK = 50;
+
+/** Deduplicated list of tag UUIDs (lowercased before duplicate detection). */
+export const tagIdsInputSchema = z
+  .array(uuidSchema, { error: 'invalid_tag_ids' })
+  .max(MAX_TAGS_PER_TASK, { error: 'too_many_tags' })
+  .refine((ids) => new Set(ids).size === ids.length, { error: 'duplicate_tag_ids' });
 
 export const taskTitleSchema = z
   .string({ error: 'invalid_title' })
@@ -188,6 +195,7 @@ const createTaskRawSchema = z.strictObject(
       .array(createReminderInputSchema, { error: 'invalid_reminders' })
       .max(MAX_REMINDERS_PER_TASK, { error: 'too_many_reminders' })
       .optional(),
+    tagIds: tagIdsInputSchema.optional(),
   },
   { error: strictObjectError('invalid_task_input') },
 );
@@ -290,6 +298,7 @@ export const createTaskInputSchema = createTaskRawSchema.transform((raw, ctx) =>
     repeatFrom,
     checklist: raw.checklist,
     reminders: raw.reminders,
+    tagIds: raw.tagIds,
   };
 });
 export type CreateTaskInput = z.infer<typeof createTaskInputSchema>;
@@ -309,6 +318,7 @@ export const updateTaskInputSchema = z.strictObject(
     rrule: z.string({ error: 'invalid_rrule' }).nullable().optional(),
     repeatFrom: repeatFromSchema.nullable().optional(),
     reminders: remindersListInputSchema.optional(),
+    tagIds: tagIdsInputSchema.optional(),
   },
   { error: strictObjectError('invalid_task_patch') },
 );
@@ -420,6 +430,7 @@ const taskBaseResponseSchema = z.object({
   updatedAt: z.string(),
   checklist: z.array(checklistItemResponseSchema),
   reminders: z.array(reminderResponseSchema),
+  tagIds: z.array(z.uuid()),
 });
 
 export const subtaskResponseSchema = taskBaseResponseSchema;
