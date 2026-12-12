@@ -7,6 +7,7 @@ import {
   deleteTaskResponseSchema,
   snoozeReminderResponseSchema,
   type SnoozePreset,
+  type TaskSortMode,
   type UpdateTaskInput,
 } from '@brinketask/core';
 
@@ -102,7 +103,11 @@ export async function request<T>(
   return schema.parse(await response.json());
 }
 export const lists = () => request('/lists', listsResponseSchema);
-export const tasks = (id: string) => request('/lists/' + id + '/tasks', tasksResponseSchema);
+export const tasks = (id: string, sort: TaskSortMode = 'manual') =>
+  request(
+    '/lists/' + id + '/tasks' + (sort === 'manual' ? '' : '?sort=' + sort),
+    tasksResponseSchema,
+  );
 const path = (id: string) => '/tasks/' + id;
 export const get = (id: string) => request(path(id), taskResponseSchema);
 export const create = (body: { id: string; listId: string; title: string }) =>
