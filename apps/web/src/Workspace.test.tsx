@@ -624,44 +624,36 @@ it.each([
     ]);
   },
 );
-it.each(['schedule', 'prompt', 'skip', 'snooze'])(
-  'refreshes once after a conflicted %s',
-  async (action) => {
-    const row =
-      action === 'prompt'
-        ? { ...dated, subtasks: [{ ...other, parentId: taskId }] }
-        : { ...repeating, reminders: [reminder] };
-    const reads = await openEditor(row);
-    mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
-    let path = taskPath,
-      method = 'POST',
-      body: Record<string, unknown> = { version: 1 };
-    if (action === 'schedule') {
-      changeField('Repeat', 'weekdays');
-      clickButton('Save changes');
-      method = 'PATCH';
-      body = { ...basePatch, rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', repeatFrom: 'due' };
-    }
-    if (action === 'prompt') {
-      fireEvent.click(screen.getByLabelText('Complete Review draft'));
-      clickButton('Yes');
-      path += '/complete';
-      body.completeSubtasks = true;
-    }
-    if (action === 'skip') {
-      clickButton('Skip occurrence');
-      path += '/skip';
-    }
-    if (action === 'snooze') {
-      clickButton('Snooze 10 min');
-      path += '/reminders/' + eventId + '/snooze';
-      body = { preset: '10m' };
-    }
-    await screen.findByText('This task changed. Review the latest version and try again.');
-    expect(reads.slice(3)).toEqual([taskPath]);
-    expect(mutations.mock.calls).toEqual([[path, method, body]]);
-  },
-);
+it.each(['schedule', 'prompt', 'skip'])('refreshes once after a conflicted %s', async (action) => {
+  const row =
+    action === 'prompt'
+      ? { ...dated, subtasks: [{ ...other, parentId: taskId }] }
+      : { ...repeating, reminders: [reminder] };
+  const reads = await openEditor(row);
+  mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
+  let path = taskPath,
+    method = 'POST',
+    body: Record<string, unknown> = { version: 1 };
+  if (action === 'schedule') {
+    changeField('Repeat', 'weekdays');
+    clickButton('Save changes');
+    method = 'PATCH';
+    body = { ...basePatch, rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', repeatFrom: 'due' };
+  }
+  if (action === 'prompt') {
+    fireEvent.click(screen.getByLabelText('Complete Review draft'));
+    clickButton('Yes');
+    path += '/complete';
+    body.completeSubtasks = true;
+  }
+  if (action === 'skip') {
+    clickButton('Skip occurrence');
+    path += '/skip';
+  }
+  await screen.findByText('This task changed. Review the latest version and try again.');
+  expect(reads.slice(3)).toEqual([taskPath]);
+  expect(mutations.mock.calls).toEqual([[path, method, body]]);
+});
 it.each([
   ['incompatible_reminder_kind', 'Redefine reminders for the selected date type.'],
   ['too_many_reminders', 'Choose at most five reminders.'],
@@ -809,3 +801,37 @@ it('keeps the row and detail focus throughout a skip and guards busy actions', a
   expect(skip).toHaveFocus();
   expect(mutations.mock.calls).toEqual([[taskPath + '/skip', 'POST', { version: 1 }]]);
 });
+it.each([200, 404, 503])(
+  'refreshes the parent after a snooze 404 and handles GET %i',
+  async (status) => {
+    const reads = await workspace([{ ...dated, reminders: [reminder] }], () =>
+      Response.json(
+        status === 200
+          ? { ...dated, title: 'Updated draft', version: 2 }
+          : { error: status === 404 ? 'not_found' : 'failed' },
+        { status },
+      ),
+    );
+    clickButton('Review draft Jan 1, 2026');
+    mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+    clickButton('Snooze 10 min');
+    if (status === 200) {
+      expect(
+        (await screen.findByText('This reminder has changed.')).closest('[role=status]'),
+      ).toBeTruthy();
+      expect(screen.getByLabelText('Title')).toHaveValue('Updated draft');
+      expect(screen.queryByText('Snooze 10 min')).toBeNull();
+    } else if (status === 404) {
+      await screen.findByText('This item is no longer available.');
+      expect(screen.getByText('0 open tasks')).toBeVisible();
+      expect(screen.queryByLabelText('Title')).toBeNull();
+    } else {
+      await screen.findByText('The request failed. Please try again.');
+      expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+    }
+    expect(reads.slice(3)).toEqual([taskPath]);
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/reminders/' + eventId + '/snooze', 'POST', { preset: '10m' }],
+    ]);
+  },
+);

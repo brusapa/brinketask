@@ -4,7 +4,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
-import type { ListDto, Me, TaskDto } from '@brinketask/core';
+import type { ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
 import { Detail } from './Detail';
@@ -189,6 +189,18 @@ export function TaskList({
       }
     }, task.id);
   }
+  function snooze(task: TaskDto, reminderId: string, preset: SnoozePreset) {
+    void run(async () => {
+      try {
+        const result = await api.snooze(task.id, reminderId, preset);
+        notify({ text: t(`actions.${result.status}`), duration: 5000 });
+      } catch (e) {
+        if (!(e instanceof api.ApiError && e.kind === 'not_found')) throw e;
+        replace(await api.get(task.id));
+        notify({ text: t('actions.reminderChanged'), duration: 5000 });
+      }
+    }, task.id);
+  }
   function remove(task: TaskDto) {
     void run(async () => {
       const deleted = await api.remove(task.id, task.version);
@@ -333,12 +345,7 @@ export function TaskList({
         <Detail
           profile={profile}
           skip={() => skip(active)}
-          snooze={(id, preset) =>
-            void run(async () => {
-              const result = await api.snooze(active.id, id, preset);
-              notify({ text: t(`actions.${result.status}`), duration: 5000 });
-            }, active.id)
-          }
+          snooze={(id, preset) => snooze(active, id, preset)}
           mobile={mobile}
           noticeHostRef={setNoticeHost}
           task={active}

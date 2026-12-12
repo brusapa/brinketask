@@ -81,6 +81,7 @@
     "no": "No",
     "cancel": "Cancel",
     "skip": "Skip occurrence",
+    "reminderChanged": "This reminder has changed.",
     "skipped": "Occurrence skipped",
     "snoozed": "Reminder snoozed",
     "already_handled": "This reminder has already been handled.",
