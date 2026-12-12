@@ -155,7 +155,7 @@ export function createApp({
   if (auth) {
     const taskClock: InstantClock = nowInstant ?? (() => dbTimestampToInstant(auth.now()));
     api.route('/', createOrgApiRoutes({ db: auth.db, now: taskClock }));
-    api.route('/', createTaskApiRoutes({ db: auth.db, now: taskClock }));
+    api.route('/', createTaskApiRoutes({ db: auth.db, now: taskClock, logger }));
     api.route('/', createPushApiRoutes({ db: auth.db, now: taskClock, logger, push }));
   }
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));

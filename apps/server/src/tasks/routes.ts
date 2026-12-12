@@ -3,22 +3,27 @@ import {
   createChecklistItemInputSchema,
   createReminderInputSchema,
   createTaskInputSchema,
+  DEFAULT_COMPLETED_LIMIT,
+  MAX_COMPLETED_LIMIT,
   meInputSchema,
   reorderChecklistInputSchema,
   restoreTaskInputSchema,
   skipTaskInputSchema,
   snoozeReminderInputSchema,
+  taskSortModeSchema,
   undoTaskInputSchema,
   updateChecklistItemInputSchema,
   updateReminderInputSchema,
   updateTaskInputSchema,
   uuidSchema,
   versionSchema,
+  type TaskSortMode,
 } from '@brinketask/core';
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
 import type { Db } from '../db/client.js';
 import type { AppEnv } from '../http/env.js';
+import type { Logger } from '../logger.js';
 import type { InstantClock } from './clock.js';
 import { ApiError, badRequest } from './errors.js';
 import {
@@ -42,10 +47,18 @@ import {
   updateTask,
   updateUserProfile,
 } from './service.js';
+import {
+  listCompletedView,
+  listNext7View,
+  listTagTasks,
+  listTodayView,
+  listTomorrowView,
+} from './views.js';
 
 export interface TaskRoutesDeps {
   readonly db: Db;
   readonly now: InstantClock;
+  readonly logger?: Logger | undefined;
 }
 
 export function requireUserId(c: Context<AppEnv>): string {
@@ -118,7 +131,38 @@ export async function parseOptionalDeleteVersion(c: Context<AppEnv>): Promise<nu
   return undefined;
 }
 
-export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
+export function parseSortQuery(c: Context<AppEnv>): TaskSortMode {
+  const raw = c.req.query('sort');
+  if (raw === undefined) return 'manual';
+  const parsed = taskSortModeSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw badRequest(parsed.error.issues[0]?.message ?? 'invalid_sort');
+  }
+  return parsed.data;
+}
+
+function parseCompletedQuery(c: Context<AppEnv>): {
+  readonly cursor: string | undefined;
+  readonly limit: number;
+} {
+  const rawCursor = c.req.query('cursor');
+  const cursor = rawCursor !== undefined && rawCursor !== '' ? rawCursor : undefined;
+
+  const rawLimit = c.req.query('limit');
+  if (rawLimit === undefined || rawLimit === '') {
+    return { cursor, limit: DEFAULT_COMPLETED_LIMIT };
+  }
+  if (!/^\d+$/.test(rawLimit)) {
+    throw badRequest('invalid_limit');
+  }
+  const parsedLimit = Number.parseInt(rawLimit, 10);
+  if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > MAX_COMPLETED_LIMIT) {
+    throw badRequest('invalid_limit');
+  }
+  return { cursor, limit: parsedLimit };
+}
+
+export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
 
   router.use('*', async (c, next) => {
@@ -146,8 +190,47 @@ export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
   router.get('/lists/:id/tasks', async (c) => {
     const userId = requireUserId(c);
     const listId = parseUuidParam(c.req.param('id'));
-    const result = await listOpenTasksInList(db, userId, listId);
+    const sort = parseSortQuery(c);
+    const result = await listOpenTasksInList(db, userId, listId, sort, logger);
     return c.json({ tasks: result }, 200);
+  });
+
+  // --- Smart list & tag views ---
+
+  router.get('/views/today', async (c) => {
+    const userId = requireUserId(c);
+    const sort = parseSortQuery(c);
+    const result = await listTodayView(db, userId, now(), sort, logger);
+    return c.json(result, 200);
+  });
+
+  router.get('/views/tomorrow', async (c) => {
+    const userId = requireUserId(c);
+    const sort = parseSortQuery(c);
+    const result = await listTomorrowView(db, userId, now(), sort, logger);
+    return c.json(result, 200);
+  });
+
+  router.get('/views/next7', async (c) => {
+    const userId = requireUserId(c);
+    const sort = parseSortQuery(c);
+    const result = await listNext7View(db, userId, now(), sort, logger);
+    return c.json(result, 200);
+  });
+
+  router.get('/views/completed', async (c) => {
+    const userId = requireUserId(c);
+    const { cursor, limit } = parseCompletedQuery(c);
+    const result = await listCompletedView(db, userId, { cursor, limit });
+    return c.json(result, 200);
+  });
+
+  router.get('/tags/:id/tasks', async (c) => {
+    const userId = requireUserId(c);
+    const tagId = parseUuidParam(c.req.param('id'));
+    const sort = parseSortQuery(c);
+    const result = await listTagTasks(db, userId, tagId, sort, logger);
+    return c.json(result, 200);
   });
 
   // --- Tasks ---
