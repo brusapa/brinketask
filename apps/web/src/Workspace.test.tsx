@@ -1338,3 +1338,17 @@ it.each(['move', 'tag'])(
     ]);
   },
 );
+
+it('preserves uncached tag IDs when adding a visible tag', async () => {
+  const unknown = '0193b5a0-0000-7000-8000-000000000004';
+  const reads = await workspace([{ ...task, tagIds: [unknown] }], undefined, true);
+  clickButton(task.title);
+  fireEvent.click(screen.getByLabelText('Planning'));
+  mutations.mockReturnValueOnce(Response.json({ ...task, tagIds: [eventId, unknown], version: 2 }));
+  clickButton('Save changes');
+  await screen.findByText('Changes saved');
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { ...basePatch, tagIds: [eventId, unknown] }],
+  ]);
+  expect(reads.slice(5)).toEqual([]);
+});

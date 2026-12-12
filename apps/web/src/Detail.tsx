@@ -182,7 +182,7 @@ export function Detail({
           const tagIds = data.getAll('tag').map(String);
           const visible = task.tagIds.filter((id) => tags.some((tag) => tag.id === id));
           if (tagIds.length !== visible.length || tagIds.some((id) => !visible.includes(id)))
-            patch.tagIds = tagIds;
+            patch.tagIds = [...tagIds, ...task.tagIds.filter((id) => !visible.includes(id))];
           save(patch);
         }}
       >
