@@ -1,0 +1,620 @@
+import {
+  classifyTaskForSmartList,
+  DEFAULT_COMPLETED_LIMIT,
+  getNext7DaysDates,
+  getProfileToday,
+  isCivilDayInNext7Days,
+  MAX_COMPLETED_LIMIT,
+  sortTasksForView,
+  uuidSchema,
+  type CompletedItemDto,
+  type CompletedViewResponse,
+  type Next7ViewResponse,
+  type SmartListTaskDateInput,
+  type TagTasksResponse,
+  type TaskDateKind,
+  type TaskParentRefDto,
+  type TaskPriority,
+  type TaskSortMode,
+  type TodayViewResponse,
+  type TomorrowViewResponse,
+  type ViewTaskDto,
+} from '@brinketask/core';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import type { Db } from '../db/client.js';
+import { listMembers, lists, tags, tasks, taskTags, users } from '../db/schema.js';
+import { dbTimestampToInstant } from './clock.js';
+import { badRequest, notFound } from './errors.js';
+import type { Tx } from './reminder-jobs.js';
+import { hydrateTasks, type TaskRow } from './service.js';
+
+/**
+ * Maximum civil-day offset between any two regional IANA time zones is 25 hours
+ * (e.g. Pacific/Pago_Pago UTC-11 vs Pacific/Kiritimati UTC+14), which can shift a pinned
+ * task's civil date by up to 2 days across zone boundaries. Widening the SQL `due_date`
+ * pre-filter by +/- 2 days guarantees zero missed edge rows before exact core classification.
+ */
+const PINNED_DATE_PADDING_DAYS = 2;
+
+const MAX_CURSOR_LENGTH = 256;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const CURSOR_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+const completedCursorSchema = z.strictObject({
+  v: z.literal(1),
+  t: z.string().regex(CURSOR_TIMESTAMP_RE),
+  s: z.enum(['c', 't']),
+  id: uuidSchema,
+});
+
+interface DecodedCompletedCursor {
+  readonly completedAtIso: string;
+  readonly sourceRank: 0 | 1;
+  readonly id: string;
+}
+
+function encodeCompletedCursor(row: {
+  readonly cursor_completed_at: string;
+  readonly source_rank: number;
+  readonly entry_id: string;
+}): string {
+  const payload = {
+    v: 1 as const,
+    t: row.cursor_completed_at,
+    s: Number(row.source_rank) === 1 ? ('c' as const) : ('t' as const),
+    id: row.entry_id.toLowerCase(),
+  };
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+}
+
+function decodeCompletedCursor(raw: string): DecodedCompletedCursor {
+  if (raw.length === 0 || raw.length > MAX_CURSOR_LENGTH || !BASE64URL_RE.test(raw)) {
+    throw badRequest('invalid_cursor');
+  }
+  let parsedJson: unknown;
+  try {
+    const decoded = Buffer.from(raw, 'base64url').toString('utf8');
+    parsedJson = JSON.parse(decoded);
+  } catch {
+    throw badRequest('invalid_cursor');
+  }
+  const parsed = completedCursorSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    throw badRequest('invalid_cursor');
+  }
+  try {
+    Temporal.Instant.from(parsed.data.t);
+  } catch {
+    throw badRequest('invalid_cursor');
+  }
+  return {
+    completedAtIso: parsed.data.t,
+    sourceRank: parsed.data.s === 'c' ? 1 : 0,
+    id: parsed.data.id,
+  };
+}
+
+function rowToSmartListDateInput(row: TaskRow): SmartListTaskDateInput {
+  return {
+    dateKind: row.dateKind as TaskDateKind,
+    dueDate: row.dueDate,
+    dueTime: row.dueTime,
+    timeZone: row.timeZone,
+    dueAt: row.dueAt ? dbTimestampToInstant(row.dueAt) : null,
+  };
+}
+
+async function readUserTimeZone(tx: Tx, userId: string): Promise<string> {
+  const [user] = await tx
+    .select({ timeZone: users.timeZone })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!user) throw notFound();
+  return user.timeZone;
+}
+
+async function loadAccessibleListIds(tx: Tx, userId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ id: lists.id })
+    .from(listMembers)
+    .innerJoin(lists, eq(lists.id, listMembers.listId))
+    .where(and(eq(listMembers.userId, userId), isNull(lists.deletedAt)));
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Hydrates view rows with subtasks/checklist/reminders/tags and attaches `parent: { id, title }`
+ * for subtask rows (defensively filtering out any subtask whose parent is not active and visible).
+ */
+async function hydrateViewTasks(
+  tx: Tx,
+  userId: string,
+  rows: readonly TaskRow[],
+): Promise<ViewTaskDto[]> {
+  if (rows.length === 0) return [];
+
+  const parentIds = [
+    ...new Set(rows.map((r) => r.parentId).filter((id): id is string => id !== null)),
+  ];
+  const parentMap = new Map<string, TaskParentRefDto>();
+  if (parentIds.length > 0) {
+    const parentRows = await tx
+      .select({ id: tasks.id, title: tasks.title })
+      .from(tasks)
+      .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+      .innerJoin(lists, eq(lists.id, tasks.listId))
+      .where(
+        and(
+          inArray(tasks.id, parentIds),
+          isNull(tasks.deletedAt),
+          eq(listMembers.userId, userId),
+          isNull(lists.deletedAt),
+        ),
+      );
+    for (const parent of parentRows) {
+      parentMap.set(parent.id, { id: parent.id, title: parent.title });
+    }
+  }
+
+  const visibleRows = rows.filter((row) => row.parentId === null || parentMap.has(row.parentId));
+  if (visibleRows.length === 0) return [];
+
+  const hydrated = await hydrateTasks(tx, userId, visibleRows);
+  return hydrated.map((dto) => ({
+    ...dto,
+    parent: dto.parentId !== null ? (parentMap.get(dto.parentId) ?? null) : null,
+  }));
+}
+
+export async function listTodayView(
+  db: Db,
+  userId: string,
+  now: Temporal.Instant,
+  sort: TaskSortMode = 'manual',
+): Promise<TodayViewResponse> {
+  return db.transaction(
+    async (tx) => {
+      const profileZone = await readUserTimeZone(tx, userId);
+      const accessibleListIds = await loadAccessibleListIds(tx, userId);
+      if (accessibleListIds.length === 0) {
+        return { overdue: [], today: [] };
+      }
+
+      const today = getProfileToday(profileZone, now);
+      const upperDate = today.add({ days: PINNED_DATE_PADDING_DAYS }).toString();
+
+      const candidates = await tx
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.listId, accessibleListIds),
+            eq(tasks.status, 'open'),
+            isNull(tasks.deletedAt),
+            isNotNull(tasks.dueDate),
+            lte(tasks.dueDate, upperDate),
+          ),
+        );
+
+      const overdueIds = new Set<string>();
+      const matchedRows: TaskRow[] = [];
+      for (const row of candidates) {
+        const classification = classifyTaskForSmartList(
+          rowToSmartListDateInput(row),
+          profileZone,
+          now,
+        );
+        if (classification.bucket === 'overdue') {
+          overdueIds.add(row.id);
+          matchedRows.push(row);
+        } else if (classification.bucket === 'today') {
+          matchedRows.push(row);
+        }
+      }
+
+      const hydrated = await hydrateViewTasks(tx, userId, matchedRows);
+      const overdue: ViewTaskDto[] = [];
+      const todayTasks: ViewTaskDto[] = [];
+      for (const dto of hydrated) {
+        if (overdueIds.has(dto.id)) {
+          overdue.push(dto);
+        } else {
+          todayTasks.push(dto);
+        }
+      }
+
+      return {
+        overdue: sortTasksForView(overdue, sort, profileZone),
+        today: sortTasksForView(todayTasks, sort, profileZone),
+      };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
+export async function listTomorrowView(
+  db: Db,
+  userId: string,
+  now: Temporal.Instant,
+  sort: TaskSortMode = 'manual',
+): Promise<TomorrowViewResponse> {
+  return db.transaction(
+    async (tx) => {
+      const profileZone = await readUserTimeZone(tx, userId);
+      const accessibleListIds = await loadAccessibleListIds(tx, userId);
+      if (accessibleListIds.length === 0) {
+        return { tasks: [] };
+      }
+
+      const tomorrow = getProfileToday(profileZone, now).add({ days: 1 });
+      const lowerDate = tomorrow.subtract({ days: PINNED_DATE_PADDING_DAYS }).toString();
+      const upperDate = tomorrow.add({ days: PINNED_DATE_PADDING_DAYS }).toString();
+
+      const candidates = await tx
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.listId, accessibleListIds),
+            eq(tasks.status, 'open'),
+            isNull(tasks.deletedAt),
+            isNotNull(tasks.dueDate),
+            gte(tasks.dueDate, lowerDate),
+            lte(tasks.dueDate, upperDate),
+          ),
+        );
+
+      const matchedRows = candidates.filter(
+        (row) =>
+          classifyTaskForSmartList(rowToSmartListDateInput(row), profileZone, now).bucket ===
+          'tomorrow',
+      );
+
+      const hydrated = await hydrateViewTasks(tx, userId, matchedRows);
+      return { tasks: sortTasksForView(hydrated, sort, profileZone) };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
+export async function listNext7View(
+  db: Db,
+  userId: string,
+  now: Temporal.Instant,
+  sort: TaskSortMode = 'manual',
+): Promise<Next7ViewResponse> {
+  return db.transaction(
+    async (tx) => {
+      const profileZone = await readUserTimeZone(tx, userId);
+      const today = getProfileToday(profileZone, now);
+      const dayDates = getNext7DaysDates(today);
+
+      const accessibleListIds = await loadAccessibleListIds(tx, userId);
+      if (accessibleListIds.length === 0) {
+        return { days: dayDates.map((d) => ({ date: d.toString(), tasks: [] })) };
+      }
+
+      const lowerDate = today.subtract({ days: PINNED_DATE_PADDING_DAYS }).toString();
+      const upperDate = dayDates[dayDates.length - 1]!.add({
+        days: PINNED_DATE_PADDING_DAYS,
+      }).toString();
+
+      const candidates = await tx
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.listId, accessibleListIds),
+            eq(tasks.status, 'open'),
+            isNull(tasks.deletedAt),
+            isNotNull(tasks.dueDate),
+            gte(tasks.dueDate, lowerDate),
+            lte(tasks.dueDate, upperDate),
+          ),
+        );
+
+      const civilDayByTaskId = new Map<string, string>();
+      const matchedRows: TaskRow[] = [];
+      for (const row of candidates) {
+        const { civilDay } = classifyTaskForSmartList(
+          rowToSmartListDateInput(row),
+          profileZone,
+          now,
+        );
+        if (isCivilDayInNext7Days(civilDay, today)) {
+          civilDayByTaskId.set(row.id, civilDay!.toString());
+          matchedRows.push(row);
+        }
+      }
+
+      const hydrated = await hydrateViewTasks(tx, userId, matchedRows);
+      const grouped = new Map<string, ViewTaskDto[]>();
+      for (const dto of hydrated) {
+        const dayKey = civilDayByTaskId.get(dto.id);
+        if (!dayKey) continue;
+        const arr = grouped.get(dayKey) ?? [];
+        arr.push(dto);
+        grouped.set(dayKey, arr);
+      }
+
+      return {
+        days: dayDates.map((d) => {
+          const dateStr = d.toString();
+          return {
+            date: dateStr,
+            tasks: sortTasksForView(grouped.get(dateStr) ?? [], sort, profileZone),
+          };
+        }),
+      };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
+export async function listTagTasks(
+  db: Db,
+  userId: string,
+  tagId: string,
+  sort: TaskSortMode = 'manual',
+): Promise<TagTasksResponse> {
+  return db.transaction(
+    async (tx) => {
+      const [tag] = await tx
+        .select({ id: tags.id })
+        .from(tags)
+        .where(and(eq(tags.id, tagId), eq(tags.ownerId, userId), isNull(tags.deletedAt)))
+        .limit(1);
+      if (!tag) throw notFound();
+
+      const profileZone = sort === 'date' ? await readUserTimeZone(tx, userId) : undefined;
+
+      const matchedRows = (
+        await tx
+          .select({ task: tasks })
+          .from(taskTags)
+          .innerJoin(tasks, eq(tasks.id, taskTags.taskId))
+          .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+          .innerJoin(lists, eq(lists.id, tasks.listId))
+          .where(
+            and(
+              eq(taskTags.tagId, tagId),
+              eq(tasks.status, 'open'),
+              isNull(tasks.deletedAt),
+              eq(listMembers.userId, userId),
+              isNull(lists.deletedAt),
+            ),
+          )
+      ).map((r) => r.task);
+
+      const hydrated = await hydrateViewTasks(tx, userId, matchedRows);
+      return { tasks: sortTasksForView(hydrated, sort, profileZone) };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
+interface CompletedQueryRow extends Record<string, unknown> {
+  readonly entry_id: string;
+  readonly source_rank: number;
+  readonly completion_id: string | null;
+  readonly task_id: string;
+  readonly list_id: string;
+  readonly list_name: string;
+  readonly list_color: string | null;
+  readonly parent_id: string | null;
+  readonly parent_title: string | null;
+  readonly title: string;
+  readonly priority: number;
+  readonly is_recurring: boolean;
+  readonly occurrence_date: string | null;
+  readonly occurrence_time: string | null;
+  readonly cursor_completed_at: string;
+  readonly completed_by: string | null;
+}
+
+export interface ListCompletedOptions {
+  readonly cursor?: string | undefined;
+  readonly limit?: number | undefined;
+}
+
+export async function listCompletedView(
+  db: Db,
+  userId: string,
+  options: ListCompletedOptions = {},
+): Promise<CompletedViewResponse> {
+  const limit = options.limit ?? DEFAULT_COMPLETED_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_COMPLETED_LIMIT) {
+    throw badRequest('invalid_limit');
+  }
+  const decodedCursor =
+    options.cursor !== undefined ? decodeCompletedCursor(options.cursor) : undefined;
+  const fetchLimit = limit + 1;
+
+  return db.transaction(
+    async (tx) => {
+      const completionCursorFilter =
+        decodedCursor === undefined
+          ? sql``
+          : decodedCursor.sourceRank === 1
+            ? sql`AND (tc.completed_at, tc.id) < (${decodedCursor.completedAtIso}::timestamptz, ${decodedCursor.id}::uuid)`
+            : sql`AND tc.completed_at < ${decodedCursor.completedAtIso}::timestamptz`;
+
+      const taskCursorFilter =
+        decodedCursor === undefined
+          ? sql``
+          : decodedCursor.sourceRank === 1
+            ? sql`AND t.completed_at <= ${decodedCursor.completedAtIso}::timestamptz`
+            : sql`AND (t.completed_at, t.id) < (${decodedCursor.completedAtIso}::timestamptz, ${decodedCursor.id}::uuid)`;
+
+      const rawRows = await tx.execute<CompletedQueryRow>(sql`
+        WITH completed_entries AS (
+          (
+            SELECT
+              tc.id AS entry_id,
+              1::int AS source_rank,
+              tc.id AS completion_id,
+              t.id AS task_id,
+              t.list_id AS list_id,
+              l.name AS list_name,
+              l.color AS list_color,
+              t.parent_id AS parent_id,
+              p.title AS parent_title,
+              t.title AS title,
+              t.priority AS priority,
+              (t.rrule IS NOT NULL) AS is_recurring,
+              tc.occurrence_date::text AS occurrence_date,
+              tc.occurrence_time::text AS occurrence_time,
+              tc.completed_at AS completed_at,
+              to_char(tc.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_completed_at,
+              tc.completed_by AS completed_by
+            FROM task_completions tc
+            INNER JOIN tasks t ON t.id = tc.task_id
+            INNER JOIN lists l ON l.id = t.list_id
+            INNER JOIN list_members lm ON lm.list_id = l.id
+            LEFT JOIN tasks p ON p.id = t.parent_id AND p.deleted_at IS NULL
+            WHERE tc.kind = 'completed'
+              AND lm.user_id = ${userId}::uuid
+              AND l.deleted_at IS NULL
+              AND t.deleted_at IS NULL
+              AND (t.parent_id IS NULL OR p.id IS NOT NULL)
+              AND NOT EXISTS (
+                SELECT 1
+                FROM task_completions rev
+                WHERE rev.kind = 'reverted'
+                  AND rev.reverts_id = tc.id
+              )
+              ${completionCursorFilter}
+            ORDER BY tc.completed_at DESC, tc.id DESC
+            LIMIT ${fetchLimit}
+          )
+          UNION ALL
+          (
+            SELECT
+              t.id AS entry_id,
+              0::int AS source_rank,
+              NULL::uuid AS completion_id,
+              t.id AS task_id,
+              t.list_id AS list_id,
+              l.name AS list_name,
+              l.color AS list_color,
+              t.parent_id AS parent_id,
+              p.title AS parent_title,
+              t.title AS title,
+              t.priority AS priority,
+              false AS is_recurring,
+              t.due_date::text AS occurrence_date,
+              t.due_time::text AS occurrence_time,
+              t.completed_at AS completed_at,
+              to_char(t.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_completed_at,
+              t.completed_by AS completed_by
+            FROM tasks t
+            INNER JOIN lists l ON l.id = t.list_id
+            INNER JOIN list_members lm ON lm.list_id = l.id
+            LEFT JOIN tasks p ON p.id = t.parent_id AND p.deleted_at IS NULL
+            WHERE t.status = 'completed'
+              AND t.rrule IS NULL
+              AND t.completed_at IS NOT NULL
+              AND t.deleted_at IS NULL
+              AND lm.user_id = ${userId}::uuid
+              AND l.deleted_at IS NULL
+              AND (t.parent_id IS NULL OR p.id IS NOT NULL)
+              AND NOT EXISTS (
+                SELECT 1
+                FROM task_completions tc
+                WHERE tc.task_id = t.id
+                  AND tc.kind = 'completed'
+                  AND tc.completed_at = t.completed_at
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM task_completions rev
+                    WHERE rev.kind = 'reverted'
+                      AND rev.reverts_id = tc.id
+                  )
+              )
+              ${taskCursorFilter}
+            ORDER BY t.completed_at DESC, t.id DESC
+            LIMIT ${fetchLimit}
+          )
+        )
+        SELECT
+          entry_id,
+          source_rank,
+          completion_id,
+          task_id,
+          list_id,
+          list_name,
+          list_color,
+          parent_id,
+          parent_title,
+          title,
+          priority,
+          is_recurring,
+          occurrence_date,
+          occurrence_time,
+          cursor_completed_at,
+          completed_by
+        FROM completed_entries
+        ORDER BY completed_at DESC, source_rank DESC, entry_id DESC
+        LIMIT ${fetchLimit}
+      `);
+
+      const hasMore = rawRows.length > limit;
+      const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+      if (pageRows.length === 0) {
+        return { items: [], nextCursor: null };
+      }
+
+      const distinctTaskIds = [...new Set(pageRows.map((r) => r.task_id))];
+      const tagRows = await tx
+        .select({ taskId: taskTags.taskId, tagId: taskTags.tagId })
+        .from(taskTags)
+        .innerJoin(tasks, eq(tasks.id, taskTags.taskId))
+        .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+        .innerJoin(lists, eq(lists.id, tasks.listId))
+        .where(
+          and(
+            inArray(taskTags.taskId, distinctTaskIds),
+            isNull(tasks.deletedAt),
+            eq(listMembers.userId, userId),
+            isNull(lists.deletedAt),
+          ),
+        )
+        .orderBy(asc(taskTags.tagId));
+
+      const tagIdsByTask = new Map<string, string[]>();
+      for (const row of tagRows) {
+        const arr = tagIdsByTask.get(row.taskId) ?? [];
+        arr.push(row.tagId);
+        tagIdsByTask.set(row.taskId, arr);
+      }
+
+      const items: CompletedItemDto[] = pageRows.map((row) => ({
+        id: row.entry_id,
+        completionId: row.completion_id,
+        taskId: row.task_id,
+        listId: row.list_id,
+        listName: row.list_name,
+        listColor: row.list_color,
+        parentId: row.parent_id,
+        parent:
+          row.parent_id !== null && row.parent_title !== null
+            ? { id: row.parent_id, title: row.parent_title }
+            : null,
+        title: row.title,
+        priority: Number(row.priority) as TaskPriority,
+        isRecurring: Boolean(row.is_recurring),
+        occurrenceDate: row.occurrence_date,
+        occurrenceTime: row.occurrence_time,
+        completedAt: Temporal.Instant.from(row.cursor_completed_at).toString(),
+        completedBy: row.completed_by,
+        tagIds: tagIdsByTask.get(row.task_id) ?? [],
+      }));
+
+      const nextCursor = hasMore ? encodeCompletedCursor(pageRows[pageRows.length - 1]!) : null;
+      return { items, nextCursor };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
