@@ -1163,6 +1163,110 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
     expect(movedBack.tagIds).toEqual([tagA.id, tagB.id].sort());
   });
 
+  it('strips source-owner tags from active and soft-deleted children on cross-owner moves regardless of parent tagIds', async () => {
+    // Share Alice's list with Bob as an editor so Bob can move tasks from Alice's list to Bob's list.
+    const sharedAliceList = (await (
+      await apiRequest(alice, 'POST', '/lists', { name: 'Shared by Alice' })
+    ).json()) as ListDto;
+    await sql`
+      INSERT INTO list_members (list_id, user_id, role)
+      VALUES (${sharedAliceList.id}, ${bob.id}, 'editor')
+    `;
+
+    const bobTargetList = (await (
+      await apiRequest(bob, 'POST', '/lists', { name: 'Bob Destination' })
+    ).json()) as ListDto;
+    const aliceTag = (await (
+      await apiRequest(alice, 'POST', '/tags', { name: 'AliceOnly' })
+    ).json()) as TagDto;
+    const bobTag = (await (
+      await apiRequest(bob, 'POST', '/tags', { name: 'BobOnly' })
+    ).json()) as TagDto;
+
+    async function seedTaggedFamily(label: string) {
+      const parent = (await (
+        await apiRequest(alice, 'POST', '/tasks', {
+          listId: sharedAliceList.id,
+          title: `Parent ${label}`,
+          tagIds: [aliceTag.id],
+        })
+      ).json()) as TaskDto;
+      const activeChild = (await (
+        await apiRequest(alice, 'POST', '/tasks', {
+          parentId: parent.id,
+          title: `Active child ${label}`,
+          tagIds: [aliceTag.id],
+        })
+      ).json()) as TaskDto;
+      const deletedChild = (await (
+        await apiRequest(alice, 'POST', '/tasks', {
+          parentId: parent.id,
+          title: `Deleted child ${label}`,
+          tagIds: [aliceTag.id],
+        })
+      ).json()) as TaskDto;
+      const delRes = await apiRequest(alice, 'DELETE', `/tasks/${deletedChild.id}`);
+      expect(delRes.status).toBe(200);
+      const deletedChildVersion = ((await delRes.json()) as { version: number }).version;
+      return { parent, activeChild, deletedChild, deletedChildVersion };
+    }
+
+    const cases: Array<{
+      label: string;
+      tagIds: string[] | undefined;
+      expectedParentTags: string[];
+    }> = [
+      { label: 'omitted', tagIds: undefined, expectedParentTags: [] },
+      { label: 'empty', tagIds: [], expectedParentTags: [] },
+      { label: 'replaced', tagIds: [bobTag.id], expectedParentTags: [bobTag.id] },
+    ];
+
+    for (const testCase of cases) {
+      const { parent, activeChild, deletedChild, deletedChildVersion } = await seedTaggedFamily(
+        testCase.label,
+      );
+
+      const moveBody: Record<string, unknown> = {
+        version: parent.version,
+        listId: bobTargetList.id,
+      };
+      if (testCase.tagIds !== undefined) {
+        moveBody.tagIds = testCase.tagIds;
+      }
+
+      const moveRes = await apiRequest(bob, 'PATCH', `/tasks/${parent.id}`, moveBody);
+      expect(moveRes.status, testCase.label).toBe(200);
+      const moved = (await moveRes.json()) as TaskDto;
+      expect(moved.listId).toBe(bobTargetList.id);
+      expect(moved.tagIds).toEqual(testCase.expectedParentTags);
+      expect(moved.subtasks).toHaveLength(1);
+      expect(moved.subtasks[0]?.id).toBe(activeChild.id);
+      expect(moved.subtasks[0]?.listId).toBe(bobTargetList.id);
+      expect(moved.subtasks[0]?.tagIds).toEqual([]);
+
+      // Soft-deleted child also moved via composite FK ON UPDATE CASCADE and lost its source-owner tag.
+      const [deletedChildRow] = await sql<{ list_id: string }[]>`
+        SELECT list_id FROM tasks WHERE id = ${deletedChild.id}
+      `;
+      expect(deletedChildRow?.list_id).toBe(bobTargetList.id);
+
+      const childTagLinks = await sql<{ task_id: string; tag_id: string }[]>`
+        SELECT task_id, tag_id FROM task_tags
+        WHERE task_id IN (${activeChild.id}, ${deletedChild.id})
+      `;
+      expect(childTagLinks, testCase.label).toEqual([]);
+
+      // Restoring the soft-deleted child in Bob's list must not resurrect Alice's tag.
+      const restoreRes = await apiRequest(bob, 'POST', `/tasks/${deletedChild.id}/restore`, {
+        version: deletedChildVersion,
+      });
+      expect(restoreRes.status, testCase.label).toBe(200);
+      const restoredChild = (await restoreRes.json()) as TaskDto;
+      expect(restoredChild.listId).toBe(bobTargetList.id);
+      expect(restoredChild.tagIds).toEqual([]);
+    }
+  });
+
   // --- Idempotent creates with client UUIDv7 IDs -------------------------------------------------
 
   it('handles idempotent client UUIDv7 retries on folders, lists, tags, and tagged tasks (200 / 409 / 404)', async () => {

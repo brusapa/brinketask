@@ -1061,7 +1061,7 @@ export async function updateTask(
 
     const nowTs = instantToDbTimestamp(now);
 
-    // List move validation + lock subtasks if moving a parent.
+    // List move validation + lock all subtasks (active and soft-deleted) if moving a parent.
     let nextListId = task.listId;
     const isMovingList = input.listId !== undefined && input.listId !== task.listId;
     let lockedSubtasksForMove: TaskRow[] = [];
@@ -1070,10 +1070,12 @@ export async function updateTask(
         throw badRequest('cannot_move_subtask_independently');
       }
       nextListId = input.listId!;
+      // Lock every child (including soft-deleted ones) in ascending id order because the
+      // composite FK `tasks_parent_id_list_id_fkey ON UPDATE CASCADE` moves all of them.
       lockedSubtasksForMove = await tx
         .select()
         .from(tasks)
-        .where(and(eq(tasks.parentId, task.id), isNull(tasks.deletedAt)))
+        .where(eq(tasks.parentId, task.id))
         .orderBy(asc(tasks.id))
         .for('update');
     }
@@ -1304,32 +1306,44 @@ export async function updateTask(
       .returning();
     if (!updated) throw notFound();
 
-    // Replace task tags when explicitly provided, or strip cross-owner links if moving across owners.
+    // Replace parent task tags when explicitly provided.
     if (input.tagIds !== undefined) {
       await tx.delete(taskTags).where(eq(taskTags.taskId, task.id));
       if (input.tagIds.length > 0) {
         await tx.insert(taskTags).values(input.tagIds.map((tagId) => ({ taskId: task.id, tagId })));
       }
-    } else if (isMovingList && targetListOwnerId !== sourceListOwnerId) {
-      await tx
-        .delete(taskTags)
-        .where(
-          and(
-            inArray(taskTags.taskId, [task.id, ...lockedSubtasksForMove.map((s) => s.id)]),
-            sql`EXISTS (SELECT 1 FROM tags tg WHERE tg.id = ${taskTags.tagId} AND tg.owner_id <> ${targetListOwnerId})`,
-          ),
-        );
     }
 
-    // Bump version/updatedAt on moved subtasks (composite FK ON UPDATE CASCADE already moved list_id).
-    if (lockedSubtasksForMove.length > 0) {
+    // On cross-owner moves, strip tags not owned by the target list owner from the parent (when
+    // tagIds was omitted) and from every moved child (active and soft-deleted), regardless of
+    // whether tagIds was sent for the parent.
+    if (isMovingList && targetListOwnerId !== sourceListOwnerId) {
+      const crossOwnerCleanupTaskIds = [
+        ...(input.tagIds === undefined ? [task.id] : []),
+        ...lockedSubtasksForMove.map((s) => s.id),
+      ];
+      if (crossOwnerCleanupTaskIds.length > 0) {
+        await tx
+          .delete(taskTags)
+          .where(
+            and(
+              inArray(taskTags.taskId, crossOwnerCleanupTaskIds),
+              sql`EXISTS (SELECT 1 FROM tags tg WHERE tg.id = ${taskTags.tagId} AND tg.owner_id <> ${targetListOwnerId})`,
+            ),
+          );
+      }
+    }
+
+    // Bump version/updatedAt on moved active subtasks (composite FK ON UPDATE CASCADE already moved list_id).
+    const activeMovedSubtasks = lockedSubtasksForMove.filter((s) => s.deletedAt === null);
+    if (activeMovedSubtasks.length > 0) {
       await tx
         .update(tasks)
         .set({ updatedAt: nowTs, version: sql`${tasks.version} + 1` })
         .where(
           inArray(
             tasks.id,
-            lockedSubtasksForMove.map((s) => s.id),
+            activeMovedSubtasks.map((s) => s.id),
           ),
         );
     }
