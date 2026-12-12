@@ -27,7 +27,7 @@ On the test host:
 
 - rootless Podman (the scripts refuse to run under rootful Podman, and never use Docker);
 - Nix with flakes (to build the app image; not needed with `up.sh --skip-build`);
-- `bash`, `curl`, `jq`, `openssl`, `ss` (iproute2), `sha256sum`.
+- `bash`, `curl`, `jq`, `openssl`, `ss` (iproute2), `sha256sum`, and `node` (only to generate the Web Push VAPID key pair on first run).
 
 `nix develop` provides `shellcheck` for working on the scripts; `nix flake check` runs it too.
 

@@ -136,8 +136,12 @@ expect ".state/pocket-id-version records $POCKET_ID_VERSION" "$POCKET_ID_VERSION
 expect "BrinkeTask /livez answers 200" 200 "$(http_status "$APP_LOCAL/livez")"
 expect "BrinkeTask /healthz answers 200" 200 "$(http_status "$APP_LOCAL/healthz")"
 # Web Push is configured: the app received the generated VAPID public key and serves the (session-protected) config route.
-expect "the app container has the generated VAPID public key" "$(cat "$STATE_DIR/vapid-public-key")" \
-  "$(podman exec "$APP_CONTAINER" printenv BRINKETASK_VAPID_PUBLIC_KEY)"
+# Only the public entry is extracted from the container config; the environment also holds the private key.
+vapid_public=$(cat "$STATE_DIR/vapid-public-key")
+[[ -n $vapid_public ]] || fail "the generated VAPID public key file is empty"
+expect "the app container has the generated VAPID public key" "$vapid_public" \
+  "$(podman container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$APP_CONTAINER" |
+    sed -n 's/^BRINKETASK_VAPID_PUBLIC_KEY=//p')"
 expect "GET /api/v1/push/config requires a session (401)" 401 "$(http_status "$APP_LOCAL/api/v1/push/config")"
 
 issuer=$(curl -s --max-time 10 "$POCKET_ID_LOCAL/.well-known/openid-configuration" | jq -r .issuer)

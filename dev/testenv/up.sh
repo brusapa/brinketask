@@ -120,17 +120,34 @@ ICON_LIBRARY_URL=disabled
 LOG_LEVEL=info
 EOF
 
-  # Web Push VAPID key pair (P-256), generated once and kept in .state/.
-  if [ ! -s "$STATE_DIR/vapid-private-key" ] || [ ! -s "$STATE_DIR/vapid-public-key" ]; then
-    (umask 077; node -e '
-      const { generateKeyPairSync } = require("node:crypto");
-      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-      const j = privateKey.export({ format: "jwk" });
-      const b = (s) => Buffer.from(s, "base64url");
-      const pub = Buffer.concat([Buffer.from([4]), b(j.x), b(j.y)]).toString("base64url");
-      require("node:fs").writeFileSync(process.argv[1] + "/vapid-public-key", pub);
-      require("node:fs").writeFileSync(process.argv[1] + "/vapid-private-key", j.d);
-    ' "$STATE_DIR")
+  # Web Push VAPID key pair (P-256), generated once and kept in .state/. Existing browser subscriptions are
+  # bound to the public key, so a surviving private key is never replaced: a missing public key is derived from it.
+  local vapid_priv="$STATE_DIR/vapid-private-key" vapid_pub="$STATE_DIR/vapid-public-key"
+  if [ -s "$vapid_priv" ] && [ -s "$vapid_pub" ]; then
+    :
+  elif [ ! -s "$vapid_priv" ] && [ -s "$vapid_pub" ]; then
+    die "$vapid_pub exists without $vapid_priv; restore the private key or delete both files (existing push subscriptions stop working)"
+  else
+    require_commands node
+    (
+      umask 077
+      node -e '
+        const { generateKeyPairSync, createECDH } = require("node:crypto");
+        const fs = require("node:fs");
+        const [priv, pub] = process.argv.slice(1);
+        const b = (s) => Buffer.from(s, "base64url");
+        let d;
+        if (fs.existsSync(priv) && fs.statSync(priv).size > 0) {
+          d = fs.readFileSync(priv, "utf8").trim();
+        } else {
+          d = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ format: "jwk" }).d;
+          fs.writeFileSync(priv, d);
+        }
+        const ecdh = createECDH("prime256v1");
+        ecdh.setPrivateKey(b(d));
+        fs.writeFileSync(pub, ecdh.getPublicKey().toString("base64url"));
+      ' "$vapid_priv" "$vapid_pub"
+    )
   fi
 
   # OIDC login settings; the client itself is created by seed.sh.
