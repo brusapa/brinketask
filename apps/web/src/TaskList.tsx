@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import type { ListDto, Me, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
-import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
+import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
 
@@ -142,12 +142,14 @@ export function TaskList({
     });
   }
   const [prompt, setPrompt] = useState<TaskDto>();
-  const trigger = useRef<HTMLElement | null>(null);
+  const closeFocus = useRef<HTMLElement | null>(null);
   function complete(task: TaskDto, completeSubtasks?: boolean, skip = false) {
     void run(async () => {
       const index = visibleRows.findIndex((row) => row.id === task.id);
       const neighbor = visibleRows[index + 1] ?? visibleRows[index - 1];
-      document.getElementById(neighbor ? 'complete-' + neighbor.id : 'quick-add')?.focus();
+      const target = document.getElementById(neighbor ? 'complete-' + neighbor.id : 'quick-add');
+      if (completeSubtasks === undefined) target?.focus();
+      else closeFocus.current = target;
       setCompleting(task.id);
       try {
         const result = skip
@@ -235,7 +237,7 @@ export function TaskList({
                     onCheckedChange={() => {
                       if (busy) return;
                       if (!row.rrule && row.subtasks.some((child) => child.status === 'open')) {
-                        trigger.current = document.getElementById('complete-' + row.id);
+                        closeFocus.current = document.getElementById('complete-' + row.id);
                         setPrompt(row);
                       } else complete(row);
                     }}
@@ -278,22 +280,21 @@ export function TaskList({
           <p>{t('session.loading')}</p>
         )}
       </main>
-      <Sheet
+      <Dialog
         open={!!prompt}
         onOpenChange={(open) => {
           if (!open) setPrompt(undefined);
         }}
       >
         {prompt && (
-          <SheetContent
+          <DialogContent
             aria-describedby={undefined}
-            className="inset-auto top-1/2 left-1/2 w-max max-w-full -translate-1/2 rounded-lg"
             onCloseAutoFocus={(e) => {
               e.preventDefault();
-              trigger.current?.focus();
+              closeFocus.current?.focus();
             }}
           >
-            <SheetTitle>{t('actions.prompt')}</SheetTitle>
+            <DialogTitle>{t('actions.prompt')}</DialogTitle>
             <div className="mt-4 flex gap-2">
               <Button variant="outline" onClick={() => setPrompt(undefined)}>
                 {t('actions.cancel')}
@@ -301,8 +302,8 @@ export function TaskList({
               {([false, true] as const).map((answer) => (
                 <Button
                   key={String(answer)}
+                  variant={answer ? 'default' : 'outline'}
                   onClick={() => {
-                    trigger.current = null;
                     setPrompt(undefined);
                     complete(prompt, answer);
                   }}
@@ -311,9 +312,9 @@ export function TaskList({
                 </Button>
               ))}
             </div>
-          </SheetContent>
+          </DialogContent>
         )}
-      </Sheet>
+      </Dialog>
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail

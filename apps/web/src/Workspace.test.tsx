@@ -546,10 +546,12 @@ it('saves the default all-day reminder', async () => {
   await expectPatch({ reminders: [{ kind: 'allday', daysBefore: 0, atTime: '06:00' }] });
 });
 it.each(['Yes', 'No', 'Cancel'])('handles the %s subtask choice', async (answer) => {
-  await workspace([{ ...task, subtasks: [{ ...other, parentId: task.id }] }]);
-  const trigger = screen.getByRole('checkbox');
+  await workspace([{ ...task, subtasks: [{ ...other, parentId: task.id }] }, other]);
+  const trigger = screen.getByRole('checkbox', { name: 'Complete Review draft' });
   fireEvent.click(trigger);
-  expect(screen.getByRole('dialog', { name: 'Complete subtasks too?' })).toBeVisible();
+  const dialog = screen.getByRole('dialog', { name: 'Complete subtasks too?' });
+  expect(dialog).toHaveAttribute('data-slot', 'dialog-content');
+  expect(screen.getByRole('button', { name: 'No' })).toHaveAttribute('data-variant', 'outline');
   mutations.mockReturnValueOnce(
     Response.json({
       task: { ...task, status: 'completed', version: 2 },
@@ -566,6 +568,9 @@ it.each(['Yes', 'No', 'Cancel'])('handles the %s subtask choice', async (answer)
     expect(mutations.mock.calls).toEqual([
       [taskPath + '/complete', 'POST', { version: 1, completeSubtasks: answer === 'Yes' }],
     ]);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText('Complete Second draft')),
+    );
   }
 });
 it.each(['complete', 'skip'])(
