@@ -1,0 +1,83 @@
+import shell from '../index.html?raw';
+import axe from 'axe-core';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, expect, it, vi } from 'vitest';
+import { App } from './App';
+import { initI18n } from './i18n';
+import { auditResponse } from './audit-fixture.test-data';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  document.documentElement.classList.remove('dark');
+  history.replaceState(null, '', '/');
+});
+
+async function audit() {
+  const { violations } = await axe.run(document, {
+    rules: { 'color-contrast': { enabled: false } },
+  });
+  expect(
+    violations
+      .filter((v) => v.impact === 'critical' || v.impact === 'serious')
+      .map((v) => [v.id, v.nodes.map((n) => n.target)]),
+  ).toEqual([]);
+}
+
+for (const theme of ['light', 'dark']) {
+  it.each([
+    ['Inbox', 'Review draft'],
+    ['Today', 'Overdue'],
+    ['Next 7 Days', 'Thursday, January 1, 2026'],
+    ['Completed', 'Finished draft'],
+    ['Roadmap', 'Review draft'],
+    ['Planning', 'Planning'],
+    ['Settings', 'Notifications'],
+    ['detail', 'Add reminder'],
+    ['Create list', 'Name'],
+    ['Create tag', 'Name'],
+    ['Create folder', 'Name'],
+    ['empty', 'No open tasks in this list.'],
+    ['error', 'Try again'],
+  ])(
+    `${theme} %s`,
+    async (view, marker) => {
+      vi.stubGlobal('matchMedia', () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      vi.stubGlobal('fetch', (path: string) =>
+        Promise.resolve(auditResponse(path.split('?')[0]!, view)),
+      );
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+      document.title = new DOMParser().parseFromString(shell, 'text/html').title;
+      render(
+        <I18nextProvider i18n={await initI18n()}>
+          <App />
+        </I18nextProvider>,
+      );
+      if (!['empty', 'error', 'Inbox'].includes(view)) {
+        await screen.findByText('Second draft');
+        fireEvent.click(
+          view === 'detail'
+            ? screen.getByText('Review draft')
+            : screen.getByRole('button', { name: view }),
+        );
+      }
+      if (view === 'Planning')
+        await screen.findByRole('checkbox', { name: 'Complete Review draft' });
+      else await screen.findByText(marker, { exact: true });
+      await audit();
+    },
+    15000,
+  );
+}
