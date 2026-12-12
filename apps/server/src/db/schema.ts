@@ -103,15 +103,26 @@ export const oidcLoginStates = pgTable('oidc_login_states', {
 
 // --- Organization -------------------------------------------------------------------------------
 
-export const folders = pgTable('folders', {
-  id: id(),
-  ownerId: uuid('owner_id')
-    .notNull()
-    .references(() => users.id),
-  name: text('name').notNull(),
-  sortKey: sortKey('sort_key').notNull(),
-  ...domainColumns(),
-});
+export const folders = pgTable(
+  'folders',
+  {
+    id: id(),
+    ownerId: uuid('owner_id')
+      .notNull()
+      .references(() => users.id),
+    name: text('name').notNull(),
+    sortKey: sortKey('sort_key').notNull(),
+    /** SHA-256 of canonical create payload for idempotent POST retries. */
+    createFingerprint: text('create_fingerprint'),
+    ...domainColumns(),
+  },
+  (t) => [
+    check('folders_name_check', sql`length(btrim(${t.name})) BETWEEN 1 AND 100`),
+    index('folders_owner_sort_key_idx')
+      .on(t.ownerId, t.sortKey)
+      .where(sql`${t.deletedAt} IS NULL`),
+  ],
+);
 
 export const lists = pgTable(
   'lists',
@@ -125,6 +136,8 @@ export const lists = pgTable(
     color: text('color'),
     sortKey: sortKey('sort_key').notNull(),
     kind: text('kind').notNull().default('normal'),
+    /** SHA-256 of canonical create payload for idempotent POST retries. */
+    createFingerprint: text('create_fingerprint'),
     ...domainColumns(),
   },
   (t) => [
@@ -132,7 +145,16 @@ export const lists = pgTable(
       .on(t.ownerId)
       .where(sql`${t.kind} = 'inbox'`),
     check('lists_kind_check', sql`${t.kind} IN ('normal', 'inbox')`),
+    check('lists_name_check', sql`length(btrim(${t.name})) BETWEEN 1 AND 100`),
+    check('lists_color_check', sql`${t.color} IS NULL OR ${t.color} ~ '^#[0-9a-f]{6}$'`),
     check('lists_inbox_not_in_folder_check', sql`${t.kind} <> 'inbox' OR ${t.folderId} IS NULL`),
+    check('lists_inbox_not_deleted_check', sql`${t.kind} <> 'inbox' OR ${t.deletedAt} IS NULL`),
+    index('lists_owner_sort_key_idx')
+      .on(t.ownerId, t.sortKey)
+      .where(sql`${t.deletedAt} IS NULL`),
+    index('lists_folder_id_idx')
+      .on(t.folderId)
+      .where(sql`${t.deletedAt} IS NULL AND ${t.folderId} IS NOT NULL`),
   ],
 );
 
@@ -151,6 +173,32 @@ export const listMembers = pgTable(
   (t) => [
     primaryKey({ columns: [t.listId, t.userId] }),
     check('list_members_role_check', sql`${t.role} IN ('owner', 'editor', 'viewer')`),
+    index('list_members_user_id_idx').on(t.userId),
+  ],
+);
+
+export const tags = pgTable(
+  'tags',
+  {
+    id: id(),
+    ownerId: uuid('owner_id')
+      .notNull()
+      .references(() => users.id),
+    name: text('name').notNull(),
+    color: text('color'),
+    /** SHA-256 of canonical create payload for idempotent POST retries. */
+    createFingerprint: text('create_fingerprint'),
+    ...domainColumns(),
+  },
+  (t) => [
+    check('tags_name_check', sql`length(btrim(${t.name})) BETWEEN 1 AND 100`),
+    check('tags_color_check', sql`${t.color} IS NULL OR ${t.color} ~ '^#[0-9a-f]{6}$'`),
+    uniqueIndex('tags_owner_lower_name_key')
+      .on(t.ownerId, sql`lower(${t.name})`)
+      .where(sql`${t.deletedAt} IS NULL`),
+    index('tags_owner_id_idx')
+      .on(t.ownerId)
+      .where(sql`${t.deletedAt} IS NULL`),
   ],
 );
 
@@ -241,6 +289,19 @@ export const tasks = pgTable(
     index('tasks_search_vector_idx').using('gin', t.searchVector),
     index('tasks_title_trgm_idx').using('gin', t.title.op('gin_trgm_ops')),
   ],
+);
+
+export const taskTags = pgTable(
+  'task_tags',
+  {
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    tagId: uuid('tag_id')
+      .notNull()
+      .references(() => tags.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.taskId, t.tagId] }), index('task_tags_tag_id_idx').on(t.tagId)],
 );
 
 export const checklistItems = pgTable(
