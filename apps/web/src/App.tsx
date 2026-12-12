@@ -53,7 +53,7 @@ export function App() {
                 name: state.me.displayName ?? state.me.email ?? t('session.unnamed'),
               })}
             </p>
-            <Button type="button" variant="secondary" onClick={signOut} disabled={signingOut}>
+            <Button type="button" variant="outline" onClick={signOut} disabled={signingOut}>
               {t('session.signOut')}
             </Button>
             {signOutFailed && (

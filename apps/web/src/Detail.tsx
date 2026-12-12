@@ -177,7 +177,12 @@ export function Detail({
       {!task.parentId && (
         <label className="mt-4 block">
           {t('org.move')}
-          <NativeSelect disabled={busy} value={task.listId} onChange={(e) => move(e.target.value)}>
+          <NativeSelect
+            aria-label={t('org.move')}
+            disabled={busy}
+            value={task.listId}
+            onChange={(e) => move(e.target.value)}
+          >
             {lists.map((list) => (
               <option key={list.id} value={list.id}>
                 {list.name}

@@ -1,6 +1,15 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight, Ellipsis, Inbox, List, Plus } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Ellipsis,
+  FolderPlus,
+  Inbox,
+  List,
+  ListPlus,
+  Plus,
+} from 'lucide-react';
 import {
   generateKeyBetween,
   orgNameSchema,
@@ -43,6 +52,7 @@ export function OrganizationNav({
   const [editor, edit] = useState<Editor>();
   const [collapsed, collapse] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [needsReload, setNeedsReload] = useState(false);
   const [notice, notify] = useState('');
   const [fieldError, invalid] = useState('');
   const [pending, setPending] = useState<{ fingerprint: string; id: string }>();
@@ -52,6 +62,19 @@ export function OrganizationNav({
     invalid('');
     edit(value);
   }
+  async function reload(message: string) {
+    try {
+      changed(await loadOrganization());
+      setNeedsReload(false);
+      notify(message);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) expired();
+      else {
+        setNeedsReload(true);
+        notify(t('errors.failed'));
+      }
+    }
+  }
   async function mutate(action: () => Promise<unknown>, rollback?: () => void) {
     if (busy) return;
     setBusy(true);
@@ -59,22 +82,15 @@ export function OrganizationNav({
     invalid('');
     try {
       await action();
-      changed(await loadOrganization());
+      await reload(t('shell.saved'));
       edit(undefined);
-      notify(t('shell.saved'));
     } catch (e) {
       rollback?.();
       if (e instanceof ApiError && e.status === 401) expired();
       else if (e instanceof ApiError && e.code === 'tag_name_conflict') invalid(t('org.duplicate'));
       else if (e instanceof ApiError && (e.kind === 'version_conflict' || e.kind === 'not_found')) {
         edit(undefined);
-        try {
-          changed(await loadOrganization());
-          notify(t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'));
-        } catch (refreshError) {
-          if (refreshError instanceof ApiError && refreshError.status === 401) expired();
-          else notify(t('errors.failed'));
-        }
+        await reload(t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'));
       } else if (editor) invalid(t('errors.failed'));
       else notify(t('errors.failed'));
     } finally {
@@ -146,6 +162,7 @@ export function OrganizationNav({
   function add(kind: Kind) {
     return (
       <Button
+        title={t(`org.create_${kind}`)}
         id={'add-' + kind}
         variant="ghost"
         size="icon"
@@ -153,7 +170,7 @@ export function OrganizationNav({
         disabled={busy}
         onClick={(e) => open({ kind, trigger: e.currentTarget })}
       >
-        <Plus />
+        <>{kind === 'folders' ? <FolderPlus /> : kind === 'lists' ? <ListPlus /> : <Plus />}</>
       </Button>
     );
   }
@@ -234,7 +251,7 @@ export function OrganizationNav({
           <span className="flex min-w-0 flex-1 items-center gap-2 px-3">{label}</span>
         )}
         {!inbox && (
-          <details className="relative">
+          <details className="relative" name="organization-options">
             <summary
               className="grid size-8 cursor-pointer place-items-center rounded"
               aria-label={t('org.options', { name: row.name })}
@@ -305,6 +322,18 @@ export function OrganizationNav({
       </div>
       {org.tags.map((tag) => item('tags', tag))}
       <p role="status">{notice}</p>
+      {needsReload && (
+        <Button
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void reload('').finally(() => setBusy(false));
+          }}
+        >
+          {t('shell.retry')}
+        </Button>
+      )}
       <Dialog
         open={!!editor}
         onOpenChange={(v) => {
@@ -354,7 +383,11 @@ export function OrganizationNav({
                   {editor.kind !== 'folders' && (
                     <label>
                       {t('org.color')}
-                      <NativeSelect name="color" defaultValue={color ?? ''}>
+                      <NativeSelect
+                        aria-label={t('org.color')}
+                        name="color"
+                        defaultValue={color ?? ''}
+                      >
                         <option value="">{t('priority.p0')}</option>
                         {color && !Object.values<string>(palette).includes(color) && (
                           <option value={color}>{color}</option>
@@ -371,6 +404,7 @@ export function OrganizationNav({
                     <label>
                       {t('org.folder')}
                       <NativeSelect
+                        aria-label={t('org.folder')}
                         name="folder"
                         defaultValue={row && 'folderId' in row ? (row.folderId ?? '') : ''}
                       >
