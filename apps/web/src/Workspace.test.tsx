@@ -1714,11 +1714,37 @@ it('refetches Today after cannot_undo and keeps the advanced occurrence out of t
   );
   expect(screen.queryByText(task.title)).toBeNull();
   expect(screen.queryByLabelText('Title')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent('This completion can no longer be undone.');
   expect(mutations.mock.calls).toEqual([
     [taskPath + '/complete', 'POST', { version: 1 }],
     [taskPath + '/undo', 'POST', { completionId: eventId }],
   ]);
 });
+
+it.each([
+  [409, 'version_conflict', 'This task changed. Review the latest version and try again.'],
+  [404, 'not_found', 'This item is no longer available.'],
+] as const)(
+  'keeps the %s %s alert after Today finishes refreshing',
+  async (status, error, message) => {
+    const load = vi
+      .fn<() => Response>()
+      .mockReturnValueOnce(todayRows(task))
+      .mockReturnValueOnce(todayRows(other));
+    const reads = await workspace([], undefined, false, (path) =>
+      path === todayPath ? load() : undefined,
+    );
+    clickButton('Today');
+    mutations.mockReturnValueOnce(Response.json({ error }, { status }));
+    fireEvent.click(await screen.findByLabelText('Complete Review draft'));
+    await screen.findByLabelText('Complete Second draft');
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(reads.slice(5)).toEqual(
+      status === 409 ? [todayPath, taskPath, todayPath] : [todayPath, todayPath],
+    );
+    expect(mutations.mock.calls).toEqual([[taskPath + '/complete', 'POST', { version: 1 }]]);
+  },
+);
 
 it('shows loading during a sort retry and clears the previous load error on success', async () => {
   const path = '/api/v1/views/today?sort=priority';

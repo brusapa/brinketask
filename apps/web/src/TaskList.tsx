@@ -88,7 +88,7 @@ export function TaskList({
   const lock = useRef(false);
   const [writing, setBusy] = useState(false);
   const busy = writing || refreshing;
-  const [notice, notify] = useState<Notice>();
+  const [notice, notify] = useState<Notice & { loadError?: true }>();
   const active =
     rows.find((row) => row.id === selected) ??
     (selected === linkedTask?.id ? linkedTask : undefined);
@@ -151,7 +151,7 @@ export function TaskList({
         if (live) {
           setRows(tasks);
           select((id) => (id === linkedId || tasks.some((row) => row.id === id) ? id : undefined));
-          notify((current) => (current?.error ? undefined : current));
+          notify((current) => (current?.loadError ? undefined : current));
           setLoadedRevision(revision);
           setLoadFailed(false);
         }
@@ -172,6 +172,7 @@ export function TaskList({
           notify({
             text: t(e instanceof api.ApiError ? `errors.${e.kind}` : 'errors.failed'),
             error: true,
+            loadError: true,
             duration: 10000,
           });
         }
