@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto';
 import { expect, it, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
@@ -48,6 +49,7 @@ async function mount(permission: NotificationPermission = 'granted') {
   );
 }
 beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
   vi.stubGlobal('fetch', fetcher);
   vi.stubGlobal('PushManager', class {});
   Object.defineProperty(navigator, 'serviceWorker', {

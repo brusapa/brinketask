@@ -35,24 +35,32 @@ export function Workspace({
     let live = true;
     const ready = push.register();
 
-    async function sync() {
+    async function sync(force: boolean) {
       const saved = push.device(profile.id);
-      if (!saved || Notification.permission !== 'granted') return;
+      if (!live || !saved) return;
       const reg = await ready;
       const cfg = await push.config();
       if (!cfg.publicKey || !live) return;
       const { subscriptions } = await push.devices();
-      if (live && subscriptions.some((row) => row.id === saved.id))
-        await push.subscribe(profile.id, cfg.publicKey, saved.label, reg);
-      else if (live) await push.discardDevice(profile.id, reg);
+      if (!live) return;
+      const row = subscriptions.find((row) => row.id === saved.id);
+      if (!row) await push.discardDevice(profile.id, reg);
+      else if (Notification.permission === 'granted') {
+        await push.subscribe(profile.id, cfg.publicKey, saved.label, reg, force ? undefined : row);
+      }
     }
-    function refresh() {
-      void sync().catch((e) => {
-        if (live) {
-          if (e instanceof api.ApiError && e.status === 401) onExpired();
-          else setPushError(true);
-        }
-      });
+    function refresh(force = false) {
+      void push
+        .withDeviceLock(() => sync(force))
+        .then(() => {
+          if (live) setPushError(false);
+        })
+        .catch((e) => {
+          if (live) {
+            if (e instanceof api.ApiError && e.status === 401) onExpired();
+            else setPushError(true);
+          }
+        });
     }
     void ready
       .then(() => {
@@ -65,7 +73,7 @@ export function Workspace({
         if (live) setPushError(true);
       });
     const changed = (event: MessageEvent) => {
-      if (event.data === 'pushsubscriptionchange') refresh();
+      if (event.data === 'pushsubscriptionchange') refresh(true);
     };
     navigator.serviceWorker.addEventListener('message', changed);
     return () => {

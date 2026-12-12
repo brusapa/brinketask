@@ -1,4 +1,5 @@
 import {
+  type PushSubscriptionDto,
   MAX_DEVICE_LABEL_LENGTH,
   MAX_USER_AGENT_LENGTH,
   pushConfigResponseSchema,
@@ -23,7 +24,7 @@ export const register = () =>
     .then(() => navigator.serviceWorker.ready);
 const storageKey = (user: string) => 'push-device-' + user;
 export const forgetDevice = (user: string) => localStorage.removeItem(storageKey(user));
-export function device(user: string): { id: string; label: string } | null {
+export function device(user: string) {
   const raw = localStorage.getItem(storageKey(user));
   if (!raw) return null;
   try {
@@ -34,7 +35,14 @@ export function device(user: string): { id: string; label: string } | null {
       typeof value.id === 'string' &&
       'label' in value &&
       typeof value.label === 'string'
-      ? { id: value.id, label: value.label }
+      ? {
+          id: value.id,
+          label: value.label,
+          fingerprint:
+            'fingerprint' in value && typeof value.fingerprint === 'string'
+              ? value.fingerprint
+              : undefined,
+        }
       : null;
   } catch {
     return null;
@@ -56,11 +64,24 @@ export async function discardDevice(user: string, registration: ServiceWorkerReg
   forgetDevice(user);
 }
 
+// A load, worker message and Settings action may all refer to the same browser subscription.
+let pending = Promise.resolve();
+export function withDeviceLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request('push-device', operation);
+  const result = pending.then(operation);
+  pending = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 export async function subscribe(
   user: string,
   key: string,
   label: string,
   registration: ServiceWorkerRegistration,
+  unchangedRow?: PushSubscriptionDto,
 ) {
   const manager = registration.pushManager;
   const previous = device(user);
@@ -81,8 +102,13 @@ export async function subscribe(
       subscription = null;
     }
   }
+  const reused = !!subscription;
   subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
   const { keys } = subscription.toJSON();
+  const material = JSON.stringify([subscription.endpoint, keys?.p256dh, keys?.auth]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
+  const fingerprint = btoa(String.fromCharCode(...new Uint8Array(digest)));
+  if (reused && unchangedRow && previous?.fingerprint === fingerprint) return unchangedRow;
   const { subscription: row } = await request(
     '/push/subscriptions',
     {
@@ -103,7 +129,7 @@ export async function subscribe(
     },
   );
   if (previous && previous.id !== row.id) await revoke(previous.id);
-  localStorage.setItem(storageKey(user), JSON.stringify({ id: row.id, label }));
+  localStorage.setItem(storageKey(user), JSON.stringify({ id: row.id, label, fingerprint }));
   return row;
 }
 async function revoke(id: string) {
