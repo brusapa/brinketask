@@ -120,6 +120,19 @@ ICON_LIBRARY_URL=disabled
 LOG_LEVEL=info
 EOF
 
+  # Web Push VAPID key pair (P-256), generated once and kept in .state/.
+  if [ ! -s "$STATE_DIR/vapid-private-key" ] || [ ! -s "$STATE_DIR/vapid-public-key" ]; then
+    (umask 077; node -e '
+      const { generateKeyPairSync } = require("node:crypto");
+      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      const j = privateKey.export({ format: "jwk" });
+      const b = (s) => Buffer.from(s, "base64url");
+      const pub = Buffer.concat([Buffer.from([4]), b(j.x), b(j.y)]).toString("base64url");
+      require("node:fs").writeFileSync(process.argv[1] + "/vapid-public-key", pub);
+      require("node:fs").writeFileSync(process.argv[1] + "/vapid-private-key", j.d);
+    ' "$STATE_DIR")
+  fi
+
   # OIDC login settings; the client itself is created by seed.sh.
   cat >"$STATE_DIR/app.env" <<EOF
 DATABASE_URL=postgres://brinketask:$postgres_password@localhost:5432/brinketask
@@ -130,6 +143,9 @@ BRINKETASK_OIDC_CLIENT_ID=$OIDC_CLIENT_ID
 BRINKETASK_OIDC_CLIENT_SECRET=$(read_state oidc-client-secret)
 BRINKETASK_OIDC_REDIRECT_URI=$OIDC_REDIRECT_URI
 BRINKETASK_OIDC_ALLOWED_GROUP=$ALLOWED_GROUP
+BRINKETASK_VAPID_PUBLIC_KEY=$(read_state vapid-public-key)
+BRINKETASK_VAPID_PRIVATE_KEY=$(read_state vapid-private-key)
+BRINKETASK_VAPID_SUBJECT=mailto:test@example.com
 EOF
   chmod 600 "$STATE_DIR"/*
 }
