@@ -182,6 +182,8 @@
     "name": "Name",
     "folder": "Folder",
     "color": "Color",
+    "noColor": "No color",
+    "noFolder": "No folder",
     "tags": "Tags",
     "blue": "Blue",
     "green": "Green",

@@ -20,7 +20,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { ApiError, newTaskId } from './api/tasks';
 import { folders, projects, tags, loadOrganization, type Organization } from './api/org';
 
@@ -34,6 +34,10 @@ const palette = {
   purple: '#9333ea',
   orange: '#c2410c',
 } as const;
+
+function compareText(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 export function OrganizationNav({
   org,
@@ -170,8 +174,12 @@ export function OrganizationNav({
         const replace = <R extends FolderDto>(items: R[]) =>
           items
             .map((item) => (item.id === row.id ? { ...item, sortKey } : item))
-            .sort((a, b) =>
-              a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id.localeCompare(b.id),
+            .sort(
+              (a, b) =>
+                Number('kind' in b && b.kind === 'inbox') -
+                  Number('kind' in a && a.kind === 'inbox') ||
+                compareText(a.sortKey, b.sortKey) ||
+                compareText(a.id, b.id),
             );
         changed(
           kind === 'lists'
@@ -364,6 +372,7 @@ export function OrganizationNav({
           variant="outline"
           disabled={busy}
           onClick={() => {
+            notify('');
             setBusy(true);
             void reload('').finally(() => setBusy(false));
           }}
@@ -379,7 +388,7 @@ export function OrganizationNav({
       >
         {editor && (
           <DialogContent
-            aria-describedby={undefined}
+            {...(!editor.deleting && { 'aria-describedby': undefined })}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
               (editor.trigger.isConnected
@@ -405,7 +414,9 @@ export function OrganizationNav({
               }}
             >
               {editor.deleting ? (
-                <p>{t(`org.consequence_${editor.kind}`, { name: row?.name })}</p>
+                <DialogDescription>
+                  {t(`org.consequence_${editor.kind}`, { name: row?.name })}
+                </DialogDescription>
               ) : (
                 <>
                   <label>
@@ -425,7 +436,7 @@ export function OrganizationNav({
                         name="color"
                         defaultValue={color ?? ''}
                       >
-                        <option value="">{t('priority.p0')}</option>
+                        <option value="">{t('org.noColor')}</option>
                         {color && !Object.values<string>(palette).includes(color) && (
                           <option value={color}>{color}</option>
                         )}
@@ -445,7 +456,7 @@ export function OrganizationNav({
                         name="folder"
                         defaultValue={row && 'folderId' in row ? (row.folderId ?? '') : ''}
                       >
-                        <option value="">{t('priority.p0')}</option>
+                        <option value="">{t('org.noFolder')}</option>
                         {org.folders.map((f) => (
                           <option key={f.id} value={f.id}>
                             {f.name}
@@ -470,7 +481,9 @@ export function OrganizationNav({
                 >
                   {t('actions.cancel')}
                 </Button>
-                <Button disabled={busy}>{t(editor.deleting ? 'org.delete' : 'detail.save')}</Button>
+                <Button disabled={busy} variant={editor.deleting ? 'destructive' : 'default'}>
+                  {t(editor.deleting ? 'org.delete' : 'detail.save')}
+                </Button>
               </div>
             </form>
           </DialogContent>

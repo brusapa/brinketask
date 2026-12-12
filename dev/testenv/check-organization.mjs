@@ -46,6 +46,7 @@ const lists = [{ ...base, kind: 'inbox', color: null, folderId: null }];
 const folders = [];
 const tags = [{ ...base, id: eventId, name: 'Planning', color: '#2563eb' }];
 const writes = [];
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const browser = await chromium.launch({ channel: 'chromium' });
 try {
   const page = await browser.newPage({
@@ -79,7 +80,7 @@ try {
         json = {
           ...base,
           ...body,
-          sortKey: 'a' + collection.length,
+          sortKey: 'a' + (kind === 'lists' ? collection.length - 1 : collection.length),
           ...(kind === 'lists' ? { kind: 'normal' } : {}),
         };
         collection.push(json);
@@ -87,7 +88,12 @@ try {
         const row = kind === 'tasks' ? task : lists.find((l) => l.id === id);
         assert.equal(body.version, row.version);
         Object.assign(row, body, { version: row.version + 1 });
-        lists.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+        lists.sort(
+          (a, b) =>
+            Number(b.kind === 'inbox') - Number(a.kind === 'inbox') ||
+            compare(a.sortKey, b.sortKey) ||
+            compare(a.id, b.id),
+        );
         json = row;
       }
     }
@@ -128,6 +134,8 @@ try {
   await button('Move up').press('Enter');
   await expect(options).toBeFocused();
   await expect.poll(() => lists.filter((l) => l.kind === 'normal')[0].name).toBe('Roadmap');
+  assert.equal(lists[0].kind, 'inbox');
+  assert.equal(lists[1].sortKey, 'Zz');
   assert.deepEqual(
     writes.map(([kind, method]) => [kind, method]),
     [

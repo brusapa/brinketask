@@ -26,23 +26,32 @@ const org: Organization = {
   tags: [{ ...row('Next', 7), color: null }],
 };
 const fetcher = vi.fn<typeof fetch>();
-function Harness() {
-  const [data, changed] = useState(org);
+function Harness({
+  initial,
+  observe,
+}: {
+  initial: Organization;
+  observe: (next: Organization) => void;
+}) {
+  const [data, changed] = useState(initial);
   return (
     <OrganizationNav
       tagDeleted={vi.fn()}
       org={data}
-      changed={changed}
+      changed={(next) => {
+        observe(next);
+        changed(next);
+      }}
       expired={vi.fn()}
       active={id(0)}
       select={vi.fn()}
     />
   );
 }
-async function mount() {
+async function mount(initial = org, observe = vi.fn<(next: Organization) => void>()) {
   render(
     <I18nextProvider i18n={await initI18n()}>
-      <Harness />
+      <Harness initial={initial} observe={observe} />
     </I18nextProvider>,
   );
 }
@@ -90,7 +99,24 @@ it.each(['folders', 'lists', 'tags'] as const)(
       if (op === 'create') fireEvent.click(button('Create ' + noun));
       else action(existing.name, op === 'edit' ? 'Edit' : 'Delete');
       const dialog = within(screen.getByRole('dialog'));
-      if (op !== 'delete') {
+      if (op === 'delete') {
+        const consequence = {
+          folders: 'Its lists stay without a folder.',
+          lists: 'Its tasks are deleted and their reminders are cancelled.',
+          tags: 'It will be removed from every task.',
+        }[kind];
+        expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
+          'Delete “' + existing.name + '”? ' + consequence,
+        );
+        expect(dialog.getByRole('button', { name: 'Delete' })).toHaveAttribute(
+          'data-variant',
+          'destructive',
+        );
+      } else {
+        if (kind !== 'folders')
+          expect(dialog.getByRole('option', { name: 'No color' })).toHaveValue('');
+        if (kind === 'lists')
+          expect(dialog.getByRole('option', { name: 'No folder' })).toHaveValue('');
         fireEvent.change(dialog.getByLabelText('Name'), { target: { value: ' Updated ' } });
         if (kind !== 'folders')
           fireEvent.change(dialog.getByLabelText('Color', { exact: true }), {
@@ -279,6 +305,54 @@ it.each([
       'PATCH',
       { name: 'Reading', color: null, folderId: null, version: 4 },
     ],
+    ...reads,
+  ]);
+});
+
+it('pins Inbox during optimistic reorder and sorts tied keys by ID', async () => {
+  const observe = vi.fn<(next: Organization) => void>();
+  const lists = org.lists.map((list) => ({ ...list, sortKey: 'a0' }));
+  lists[1] = { ...lists[1]!, id: id(9) };
+  await mount({ ...org, lists }, observe);
+  const pending = Promise.withResolvers<Response>();
+  fetcher.mockReturnValueOnce(pending.promise);
+  action('Reading', 'Move up');
+  expect(observe.mock.calls[0]![0].lists.map((list) => list.name)).toEqual([
+    'Inbox',
+    'Reading',
+    'Travel',
+    'Ideas',
+  ]);
+  const reordered = observe.mock.calls[0]![0];
+  reload(reordered);
+  pending.resolve(Response.json({ ...lists[2], sortKey: 'Zz', version: 5 }));
+  await screen.findByText('Changes saved');
+  expect(calls()).toEqual([
+    ['/api/v1/lists/' + id(2), 'PATCH', { version: 4, sortKey: 'Zz' }],
+    ...reads,
+  ]);
+});
+
+it('clears the previous reload failure while retrying', async () => {
+  await mount();
+  fetcher.mockResolvedValueOnce(Response.json({ ...org.lists[2], version: 5, sortKey: 'a0' }));
+  action('Reading', 'Move up');
+  fetcher.mockRejectedValueOnce(new Error('Unavailable'));
+  fetcher.mockResolvedValueOnce(Response.json({ folders: org.folders }));
+  fetcher.mockResolvedValueOnce(Response.json({ tags: org.tags }));
+  await screen.findByText('The request failed. Please try again.');
+  const pending = Promise.withResolvers<Response>();
+  fetcher
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(Response.json({ folders: org.folders }))
+    .mockResolvedValueOnce(Response.json({ tags: org.tags }));
+  fireEvent.click(button('Try again'));
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  pending.reject(new Error('Unavailable'));
+  await screen.findByText('The request failed. Please try again.');
+  expect(calls()).toEqual([
+    ['/api/v1/lists/' + id(2), 'PATCH', { version: 4, sortKey: 'a0' }],
+    ...reads,
     ...reads,
   ]);
 });

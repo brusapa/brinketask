@@ -177,6 +177,13 @@ async function workspace(
   return reads;
 }
 beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+    },
+  );
   vi.stubGlobal('matchMedia', () => ({
     matches: false,
     addEventListener: vi.fn(),
@@ -1179,12 +1186,9 @@ it.each(['move', 'conflict', 'add tag', 'remove tag', 'unchanged tags'])(
       mutations.mockReturnValueOnce(
         operation === 'move'
           ? Response.json({ ...current, listId: eventId })
-          : Response.json(
-              { error: operation === 'conflict' ? 'version_conflict' : 'not_found' },
-              { status: operation === 'conflict' ? 409 : 404 },
-            ),
+          : Response.json({ error: 'version_conflict' }, { status: 409 }),
       );
-      const move = screen.getByRole('button', { name: 'Move', exact: true });
+      const move = screen.getByRole('button', { name: 'Move' });
       expect(move).toBeDisabled();
       expect(screen.getByRole('group', { name: 'Projects' })).toContainElement(
         screen.getByRole('option', { name: 'Roadmap' }),
@@ -1228,7 +1232,7 @@ it('keeps ordinary close focus when a move response leaves the task in this list
   clickButton(task.title);
   changeField('Move to list', eventId);
   mutations.mockReturnValueOnce(Response.json(task));
-  fireEvent.click(screen.getByRole('button', { name: 'Move', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Move' }));
   await screen.findByText('Changes saved');
   screen.getByLabelText('Title').focus();
   clickButton('Close details');
@@ -1316,7 +1320,7 @@ it.each(['move', 'tag'])(
     mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
     if (operation === 'move') {
       changeField('Move to list', eventId);
-      fireEvent.click(screen.getByRole('button', { name: 'Move', exact: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'Move' }));
     } else {
       fireEvent.click(screen.getByLabelText('Planning'));
       clickButton('Save changes');
@@ -1350,5 +1354,27 @@ it('preserves uncached tag IDs when adding a visible tag', async () => {
   expect(mutations.mock.calls).toEqual([
     [taskPath, 'PATCH', { ...basePatch, tagIds: [eventId, unknown] }],
   ]);
+  expect(reads.slice(5)).toEqual([]);
+});
+
+it('keeps the shadcn tag checkbox selection when the detail moves to the mobile sheet', async () => {
+  const media = new EventTarget() as MediaQueryList & { matches: boolean };
+  Object.assign(media, { matches: false });
+  vi.stubGlobal('matchMedia', () => media);
+  const reads = await workspace([task], undefined, true);
+  clickButton(task.title);
+  const checkbox = () => screen.getByRole('checkbox', { name: 'Planning' });
+  expect(checkbox()).toHaveAttribute('data-slot', 'checkbox');
+  fireEvent.click(checkbox());
+  act(() => {
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+  });
+  expect(screen.getByRole('dialog')).toContainElement(checkbox());
+  expect(checkbox()).toBeChecked();
+  mutations.mockReturnValueOnce(Response.json({ ...task, tagIds: [eventId], version: 2 }));
+  clickButton('Save changes');
+  await screen.findByText('Changes saved');
+  expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { ...basePatch, tagIds: [eventId] }]]);
   expect(reads.slice(5)).toEqual([]);
 });
