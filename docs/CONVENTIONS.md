@@ -4,7 +4,7 @@ Imperative rules distilled from recurring findings and every `BLOCKING`/`IMPORTA
 
 ## 1. Concurrency and lock ordering
 
-- **Follow one global lock order:** `users` (`FOR SHARE`/`FOR UPDATE`) → parent task (`FOR SHARE`) → target task (`FOR UPDATE`) → `reminder_jobs` (`FOR UPDATE` or `FOR SHARE SKIP LOCKED`) → `notification_action_tokens` → `notification_deliveries` (`FOR UPDATE SKIP LOCKED`). Never lock a delivery before its job; read `job_id` unlocked first, then lock job → delivery (`apps/server/src/scheduler/scheduler.ts`, `apps/server/src/push/action-tokens.ts`).
+- **Follow one global lock order:** `users` (`FOR SHARE`/`FOR UPDATE`) → `folders` (`FOR SHARE`/`FOR UPDATE`) → `lists` (`FOR SHARE`/`FOR UPDATE`) → `tags` (`FOR SHARE`/`FOR UPDATE`) → parent task (`FOR SHARE`/`FOR UPDATE`) → target/child task (`FOR UPDATE`) → `reminder_jobs` (`FOR UPDATE` or `FOR SHARE SKIP LOCKED`) → `notification_action_tokens` → `notification_deliveries` (`FOR UPDATE SKIP LOCKED`). When locking several rows of the same kind (`lists`, `tags`, parent tasks, or subtasks), always lock in ascending `id` order (`ORDER BY id ASC`). Acquire per-owner collection sort-key advisory locks (`pg_advisory_xact_lock`) before any organization row locks. Never lock a delivery before its job; read `job_id` unlocked first, then lock job → delivery (`apps/server/src/org/service.ts`, `apps/server/src/tasks/service.ts`, `apps/server/src/scheduler/scheduler.ts`, `apps/server/src/push/action-tokens.ts`).
 - **Never upgrade `FOR SHARE` to `FOR UPDATE` in the same transaction:** two concurrent holders will deadlock. Take `FOR UPDATE` up front (outcome path) or finalize in a separate `FOR UPDATE SKIP LOCKED` transaction (`apps/server/src/scheduler/scheduler.ts`).
 - **Fence every async lease/delivery outcome `UPDATE`:** require `status = 'sending'` and the claimed `attempts` (or claim ID), and apply subscription stats or job finalization only when that update matched a row, so a stale worker cannot overwrite an `accepted` delivery (`apps/server/src/scheduler/scheduler.ts`).
 - **Enforce concurrency cutoffs in SQL `WHERE` predicates:** put rate/bump cutoffs (e.g., `last_seen_at <= cutoff`) in the `UPDATE`, never only in application code after a `SELECT` (`apps/server/src/auth/sessions.ts`).
@@ -97,7 +97,7 @@ Imperative rules distilled from recurring findings and every `BLOCKING`/`IMPORTA
 
 ## Self-review against `docs/CONVENTIONS.md` before finishing
 
-- [ ] Lock order holds (`users` → parent task → task → `reminder_jobs` → tokens → deliveries); no `FOR SHARE` → `FOR UPDATE` upgrade; async lease/delivery updates fenced on status + attempt.
+- [ ] Lock order holds (`users` → `folders` → `lists` → `tags` → parent task → target/child task → `reminder_jobs` → tokens → deliveries, with multi-row locks ordered `id ASC`); no `FOR SHARE` → `FOR UPDATE` upgrade; async lease/delivery updates fenced on status + attempt.
 - [ ] Multi-query reads and create retries run in one `REPEATABLE READ READ ONLY` snapshot; create fingerprints depend only on normalized request fields; client IDs are lowercased UUIDv7 and never `500` on collision.
 - [ ] List-owned queries (including pre-lookups and hydration) are scoped by active `list_members`, push subscription reads/revocations by the authenticated user, and foreign IDs return `404`; no OIDC bypass or pre-validation state/cookie side effects.
 - [ ] Input schemas use `z.strictObject` + stable error codes; no `Date` calendar math; zones go through `normalizeRegionTimeZone`; DST/rollback/1 h cutoff cases covered with fixed clocks.
