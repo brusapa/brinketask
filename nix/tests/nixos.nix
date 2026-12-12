@@ -177,7 +177,7 @@ testers.runNixOSTest {
     with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 4"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 5"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
@@ -192,6 +192,11 @@ testers.runNixOSTest {
             "\"SELECT to_regclass('public.push_subscriptions') IS NOT NULL "
             "AND to_regclass('public.notification_deliveries') IS NOT NULL "
             "AND to_regclass('public.notification_action_tokens') IS NOT NULL\" | grep -qx t"
+        )
+        machine.succeed(
+            "sudo -u postgres psql -d brinketask -tAc "
+            "\"SELECT to_regclass('public.tags') IS NOT NULL "
+            "AND to_regclass('public.task_tags') IS NOT NULL\" | grep -qx t"
         )
 
     with subtest("/auth/login redirects to the configured identity provider"):
