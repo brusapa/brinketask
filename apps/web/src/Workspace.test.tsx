@@ -10,6 +10,7 @@ import { presets, units } from './useSchedule';
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
 const eventId = '0193b5a0-0000-7000-8000-000000000003';
+const profileId = '0193b5a0-0000-7000-8000-000000000005';
 const stamp = '2026-01-01T00:00:00Z';
 const inbox = {
   id: listId,
@@ -85,7 +86,7 @@ async function workspace(
     if (override) return override;
     if (path === '/api/v1/me')
       return Response.json({
-        id: listId,
+        id: profileId,
         email: null,
         displayName: null,
         timeZone: 'UTC',
@@ -1155,9 +1156,25 @@ it('hides recurrence for a dated subtask while keeping reminders editable', asyn
   expect(screen.getByRole('group', { name: 'Reminders' })).toBeVisible();
 });
 
-it('selects the task from a notification URL', async () => {
+it('keeps a linked task selected when a refresh moves it out of the open list', async () => {
   history.replaceState(null, '', '/tasks/' + taskId);
-  await workspace([task], () => Response.json(task));
+  const listPath = '/api/v1/lists/' + listId + '/tasks';
+  let completed = false;
+  const reads = await workspace(
+    [task],
+    () =>
+      Response.json(
+        completed ? { ...task, status: 'completed', title: 'Finished draft', version: 2 } : task,
+      ),
+    false,
+    (path) => (completed && path === listPath ? Response.json({ tasks: [] }) : undefined),
+  );
+  const start = reads.length;
+  completed = true;
+  showTab();
+  await screen.findByText('0 open tasks');
+  expect(screen.getByLabelText('Title')).toHaveValue('Finished draft');
+  expect(reads.slice(start)).toEqual([listPath, taskPath]);
 });
 it('shows a neutral result when a linked task is inaccessible', async () => {
   history.replaceState(null, '', '/tasks/' + taskId);
@@ -1381,6 +1398,8 @@ it('keeps the shadcn tag checkbox selection when the detail moves to the mobile 
 });
 
 it('loads scoped smart sections, restores the view sort and refreshes only on visible or worker actions', async () => {
+  const otherProfileSort = 'brinketask.sort.' + eventId + '.today';
+  localStorage.setItem(otherProfileSort, 'priority');
   const worker = document.createDocumentFragment();
   Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: worker });
   const visibility = vi.spyOn(document, 'visibilityState', 'get');
@@ -1405,6 +1424,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     const overdue = await screen.findByRole('heading', { name: 'Overdue' });
     expect(within(overdue.closest('section')!).getByText('Subtask of Project draft')).toBeVisible();
     expect(screen.getAllByRole('heading', { name: 'Today' })).toHaveLength(2);
+    expect(screen.getByLabelText('Sort by')).toHaveValue('date');
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
     await screen.findByText('Subtask of Project draft');
     go('Next 7 Days');
@@ -1418,7 +1438,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     go('Today');
     await screen.findByText('Subtask of Project draft');
     expect(screen.getByLabelText('Sort by')).toHaveValue('priority');
-    expect(localStorage.getItem('brinketask.sort.' + listId + '.today')).toBe('priority');
+    expect(localStorage.getItem('brinketask.sort.' + profileId + '.today')).toBe('priority');
     visibility.mockReturnValue('hidden');
     fireEvent(document, new Event('visibilitychange'));
     fireEvent(worker, new MessageEvent('message', { data: 'other' }));
