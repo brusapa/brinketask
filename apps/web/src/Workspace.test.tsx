@@ -1458,13 +1458,14 @@ it('refreshes only unpaged completion history and restarts after invalid_cursor'
     isRecurring: true,
     occurrenceDate: '2026-01-01',
     occurrenceTime: null,
-    completedAt: stamp,
+    completedAt: '2026-01-01T23:30:00Z',
     completedBy: listId,
     tagIds: [],
   };
   const refresh = Promise.withResolvers<Response>();
   let refreshing = false;
   const reads = await workspace([], undefined, false, (url) => {
+    if (url === '/api/v1/me') return madridProfile();
     if (url === path)
       return refreshing ? refresh.promise : Response.json({ items: [entry], nextCursor: 'page+2' });
     if (url === path + '?cursor=page%2B2')
@@ -1478,6 +1479,7 @@ it('refreshes only unpaged completion history and restarts after invalid_cursor'
   const start = reads.length;
   fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
   const first = await screen.findByRole('button', { name: 'First entry' });
+  expect(screen.getByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', entry.completedAt);
   first.focus();
   refreshing = true;
   showTab();
@@ -1803,4 +1805,34 @@ it('reloads organization and falls back to Inbox when a tag view returns not_fou
     '/api/v1/tags',
     '/api/v1/lists/' + listId + '/tasks',
   ]);
+});
+
+function madridProfile() {
+  return Response.json({
+    id: listId,
+    email: null,
+    displayName: null,
+    timeZone: 'Europe/Madrid',
+    locale: 'en-GB',
+  });
+}
+
+it('formats pinned and floating times and all-day dates for the profile in Today', async () => {
+  const pinned: TaskDto = {
+    ...dated,
+    dateKind: 'datetime',
+    dueTime: '23:30:00',
+    timeZone: 'UTC',
+    dueAt: '2026-01-01T23:30:00Z',
+  };
+  const floating = { ...pinned, id: other.id, title: other.title, timeZone: null, dueAt: null };
+  await workspace([], undefined, false, (url) => {
+    if (url === '/api/v1/me') return madridProfile();
+    if (url === todayPath)
+      return todayRows(pinned, floating, { ...dated, title: 'All day', id: eventId });
+  });
+  clickButton('Today');
+  expect(await screen.findByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
+  expect(screen.getByText('1 Jan 2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
+  expect(screen.getByText('1 Jan 2026')).toHaveAttribute('datetime', '2026-01-01');
 });

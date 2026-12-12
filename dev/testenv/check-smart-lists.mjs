@@ -1,5 +1,4 @@
 import { chromium, expect } from '@playwright/test';
-import { networkInterfaces } from 'node:os';
 import assert from 'node:assert/strict';
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
@@ -51,11 +50,7 @@ try {
     viewport: { width: 1280, height: 840 },
     serviceWorkers: 'block',
   });
-  const origin =
-    'https://' +
-    Object.values(networkInterfaces())
-      .flat()
-      .find((a) => a.internal && a.family === 'IPv4').address;
+  const origin = 'https://app.example.com';
   await page.route('**/*', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (!path.startsWith('/api/'))
