@@ -3,10 +3,13 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Inbox, List, Layers, Menu } from 'lucide-react';
-import type { ListDto, Me } from '@brinketask/core';
+import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
 import * as api from './api/tasks';
 import { currentTheme, setTheme, type Theme } from './theme';
 import { TaskList } from './TaskList';
+
+import { Settings } from './Settings';
+import * as push from './push';
 
 export function Workspace({
   account,
@@ -21,16 +24,77 @@ export function Workspace({
   const [lists, setLists] = useState<ListDto[]>([]);
   const [active, setActive] = useState<ListDto>();
   const [error, setError] = useState(false);
+  const [pushError, setPushError] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [settings, setSettings] = useState(location.pathname === '/settings');
+  const [missing, setMissing] = useState(false);
+  const [linked, setLinked] = useState<TaskDto>();
+  const [registration, setRegistration] = useState<Promise<ServiceWorkerRegistration>>();
+  useEffect(() => {
+    if (!push.supported()) return;
+    let live = true;
+    const ready = push.register();
+
+    async function sync() {
+      const saved = push.device(profile.id);
+      if (!saved || Notification.permission !== 'granted') return;
+      const reg = await ready;
+      const cfg = await push.config();
+      if (!cfg.publicKey || !live) return;
+      const { subscriptions } = await push.devices();
+      if (live && subscriptions.some((row) => row.id === saved.id))
+        await push.subscribe(profile.id, cfg.publicKey, saved.label, reg);
+      else if (live) push.forgetDevice(profile.id);
+    }
+    function refresh() {
+      void sync().catch((e) => {
+        if (live) {
+          if (e instanceof api.ApiError && e.status === 401) onExpired();
+          else setPushError(true);
+        }
+      });
+    }
+    void ready
+      .then(() => {
+        if (live) {
+          setRegistration(ready);
+          refresh();
+        }
+      })
+      .catch(() => {
+        if (live) setPushError(true);
+      });
+    const changed = (event: MessageEvent) => {
+      if (event.data === 'pushsubscriptionchange') refresh();
+    };
+    navigator.serviceWorker.addEventListener('message', changed);
+    return () => {
+      live = false;
+      navigator.serviceWorker.removeEventListener('message', changed);
+    };
+  }, [profile.id, onExpired]);
   const [attempt, retry] = useState(0);
   useEffect(() => {
     let live = true;
     api
       .lists()
-      .then(({ lists }) => {
+      .then(async ({ lists }) => {
+        const match = /^\/tasks\/([^/]+)\/?$/.exec(location.pathname);
+        let task: TaskDto | undefined;
+        if (match) {
+          const id = uuidSchema.safeParse(match[1]);
+          if (id.success)
+            try {
+              task = await api.get(id.data);
+            } catch (e) {
+              if (!(e instanceof api.ApiError && e.status === 404)) throw e;
+            }
+        }
         if (live) {
           setLists(lists);
-          setActive(lists[0]);
+          setActive(lists.find((list) => list.id === task?.listId) ?? lists[0]);
+          setLinked(task);
+          setMissing(!!match && !task);
           setError(false);
         }
       })
@@ -74,8 +138,12 @@ export function Workspace({
               variant="ghost"
               className="w-full justify-start aria-[current=page]:bg-primary/10"
               key={list.id}
-              aria-current={active?.id === list.id ? 'page' : undefined}
+              aria-current={!settings && active?.id === list.id ? 'page' : undefined}
               onClick={() => {
+                history.replaceState(null, '', '/');
+                setSettings(false);
+                setMissing(false);
+                setLinked(undefined);
                 setActive(list);
                 setMenu(false);
               }}
@@ -86,6 +154,16 @@ export function Workspace({
           ))}
         </nav>
         <footer>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              history.replaceState(null, '', '/settings');
+              setSettings(true);
+              setMenu(false);
+            }}
+          >
+            {t('push.settings')}
+          </Button>
           <label>
             {t('shell.theme')}
             <NativeSelect
@@ -99,10 +177,17 @@ export function Workspace({
               ))}
             </NativeSelect>
           </label>
+          {pushError && <p role="alert">{t('push.syncFailed')}</p>}
           {account}
         </footer>
       </aside>
-      {error ? (
+      {settings ? (
+        <Settings user={profile.id} registration={registration} onExpired={onExpired} />
+      ) : missing ? (
+        <main className="task-list">
+          <p role="status">{t('push.missing')}</p>
+        </main>
+      ) : error ? (
         <main>
           <h1>{t('app.name')}</h1>
           <span role="alert">{t('errors.failed')}</span>{' '}
@@ -111,7 +196,13 @@ export function Workspace({
           </Button>
         </main>
       ) : active ? (
-        <TaskList key={active.id} list={active} profile={profile} onExpired={onExpired} />
+        <TaskList
+          key={active.id}
+          linked={linked}
+          list={active}
+          profile={profile}
+          onExpired={onExpired}
+        />
       ) : (
         <main>
           <h1>{t('app.name')}</h1>

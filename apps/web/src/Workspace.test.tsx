@@ -100,6 +100,18 @@ async function workspace(
       <App />
     </I18nextProvider>,
   );
+  if (location.pathname.startsWith('/tasks/')) {
+    const found = rows.length > 0;
+    if (found) expect(await screen.findByLabelText('Title')).toHaveValue(task.title);
+    else await screen.findByText('Task not found.');
+    expect(reads).toEqual([
+      '/api/v1/me',
+      '/api/v1/lists',
+      taskPath,
+      ...(found ? ['/api/v1/lists/' + listId + '/tasks'] : []),
+    ]);
+    return reads;
+  }
   await screen.findByText(rows.length === 1 ? '1 open task' : `${rows.length} open tasks`);
   expect(reads).toEqual(['/api/v1/me', '/api/v1/lists', '/api/v1/lists/' + listId + '/tasks']);
   return reads;
@@ -118,6 +130,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
+  history.replaceState(null, '', '/');
 });
 it('adds exactly one row for two submissions of the same draft', async () => {
   await workspace([]);
@@ -1071,4 +1084,13 @@ it('hides recurrence for a dated subtask while keeping reminders editable', asyn
   expect(screen.queryByRole('group', { name: 'Recurrence' })).toBeNull();
   expect(screen.queryByLabelText('Repeat')).toBeNull();
   expect(screen.getByRole('group', { name: 'Reminders' })).toBeVisible();
+});
+
+it('selects the task from a notification URL', async () => {
+  history.replaceState(null, '', '/tasks/' + taskId);
+  await workspace([task], () => Response.json(task));
+});
+it('shows a neutral result when a linked task is inaccessible', async () => {
+  history.replaceState(null, '', '/tasks/' + taskId);
+  await workspace([], () => Response.json({ error: 'not_found' }, { status: 404 }));
 });

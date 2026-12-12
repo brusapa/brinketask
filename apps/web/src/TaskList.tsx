@@ -21,11 +21,13 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  linked,
   onExpired,
   profile,
 }: {
   profile: Me;
   list: ListDto;
+  linked?: TaskDto | undefined;
   onExpired: () => void;
 }) {
   const { t } = useTranslation();
@@ -33,7 +35,7 @@ export function TaskList({
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, retry] = useState(0);
-  const [selected, select] = useState<string>();
+  const [selected, select] = useState<string | undefined>(linked?.id);
   const [completing, setCompleting] = useState<string>();
   const visibleRows = rows.filter((row) => row.id !== completing);
   const [title, setTitle] = useState('');
@@ -41,7 +43,8 @@ export function TaskList({
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [notice, notify] = useState<Notice>();
-  const active = rows.find((row) => row.id === selected);
+  const active =
+    rows.find((row) => row.id === selected) ?? (selected === linked?.id ? linked : undefined);
   const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
   const modal = mobile && !!active;
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
