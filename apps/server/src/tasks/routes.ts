@@ -23,6 +23,7 @@ import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
 import type { Db } from '../db/client.js';
 import type { AppEnv } from '../http/env.js';
+import type { Logger } from '../logger.js';
 import type { InstantClock } from './clock.js';
 import { ApiError, badRequest } from './errors.js';
 import {
@@ -57,6 +58,7 @@ import {
 export interface TaskRoutesDeps {
   readonly db: Db;
   readonly now: InstantClock;
+  readonly logger?: Logger | undefined;
 }
 
 export function requireUserId(c: Context<AppEnv>): string {
@@ -160,7 +162,7 @@ function parseCompletedQuery(c: Context<AppEnv>): {
   return { cursor, limit: parsedLimit };
 }
 
-export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
+export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
 
   router.use('*', async (c, next) => {
@@ -189,7 +191,7 @@ export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
     const userId = requireUserId(c);
     const listId = parseUuidParam(c.req.param('id'));
     const sort = parseSortQuery(c);
-    const result = await listOpenTasksInList(db, userId, listId, sort);
+    const result = await listOpenTasksInList(db, userId, listId, sort, logger);
     return c.json({ tasks: result }, 200);
   });
 
@@ -198,21 +200,21 @@ export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
   router.get('/views/today', async (c) => {
     const userId = requireUserId(c);
     const sort = parseSortQuery(c);
-    const result = await listTodayView(db, userId, now(), sort);
+    const result = await listTodayView(db, userId, now(), sort, logger);
     return c.json(result, 200);
   });
 
   router.get('/views/tomorrow', async (c) => {
     const userId = requireUserId(c);
     const sort = parseSortQuery(c);
-    const result = await listTomorrowView(db, userId, now(), sort);
+    const result = await listTomorrowView(db, userId, now(), sort, logger);
     return c.json(result, 200);
   });
 
   router.get('/views/next7', async (c) => {
     const userId = requireUserId(c);
     const sort = parseSortQuery(c);
-    const result = await listNext7View(db, userId, now(), sort);
+    const result = await listNext7View(db, userId, now(), sort, logger);
     return c.json(result, 200);
   });
 
@@ -227,7 +229,7 @@ export function createTaskApiRoutes({ db, now }: TaskRoutesDeps): Hono<AppEnv> {
     const userId = requireUserId(c);
     const tagId = parseUuidParam(c.req.param('id'));
     const sort = parseSortQuery(c);
-    const result = await listTagTasks(db, userId, tagId, sort);
+    const result = await listTagTasks(db, userId, tagId, sort, logger);
     return c.json(result, 200);
   });
 

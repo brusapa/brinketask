@@ -5,11 +5,12 @@ import {
   getProfileToday,
   isCivilDayInNext7Days,
   MAX_COMPLETED_LIMIT,
-  sortTasksForView,
+  RecurrenceValidationError,
   uuidSchema,
   type CompletedItemDto,
   type CompletedViewResponse,
   type Next7ViewResponse,
+  type SmartListClassification,
   type SmartListTaskDateInput,
   type TagTasksResponse,
   type TaskDateKind,
@@ -24,10 +25,16 @@ import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, sql } from 'drizzle
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { listMembers, lists, tags, tasks, taskTags, users } from '../db/schema.js';
+import type { Logger } from '../logger.js';
 import { dbTimestampToInstant } from './clock.js';
 import { badRequest, notFound } from './errors.js';
 import type { Tx } from './reminder-jobs.js';
-import { hydrateTasks, type TaskRow } from './service.js';
+import {
+  hydrateTasks,
+  resolveStoredProfileTimeZone,
+  sortTasksForViewSafely,
+  type TaskRow,
+} from './service.js';
 
 /**
  * Maximum civil-day offset between any two regional IANA time zones is 25 hours
@@ -116,14 +123,64 @@ function rowToSmartListDateInput(row: TaskRow): SmartListTaskDateInput {
   };
 }
 
-async function readUserTimeZone(tx: Tx, userId: string): Promise<string> {
+async function readUserTimeZone(tx: Tx, userId: string, logger?: Logger): Promise<string> {
   const [user] = await tx
     .select({ timeZone: users.timeZone })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
   if (!user) throw notFound();
-  return user.timeZone;
+  return resolveStoredProfileTimeZone(user.timeZone, userId, logger);
+}
+
+/**
+ * Classifies one stored task row defensively so a single invalid stored `time_zone` (or corrupted
+ * schedule) falls back to `'UTC'` or skips the row cleanly instead of failing the whole view with 500.
+ */
+function classifyRowSafely(
+  row: TaskRow,
+  profileZone: string,
+  now: Temporal.Instant,
+  logger: Logger | undefined,
+  loggedTaskIds: Set<string>,
+): SmartListClassification | null {
+  const input = rowToSmartListDateInput(row);
+  try {
+    return classifyTaskForSmartList(input, profileZone, now);
+  } catch (err) {
+    if (!(err instanceof RecurrenceValidationError)) {
+      throw err;
+    }
+    if (err.code === 'invalid_time_zone' && input.timeZone !== null) {
+      if (!loggedTaskIds.has(row.id)) {
+        loggedTaskIds.add(row.id);
+        logger?.warn(
+          { taskId: row.id, errorCode: err.code, fallback: 'UTC' },
+          'invalid stored task time zone; falling back to UTC',
+        );
+      }
+      try {
+        return classifyTaskForSmartList({ ...input, timeZone: 'UTC' }, profileZone, now);
+      } catch (fallbackErr) {
+        if (!(fallbackErr instanceof RecurrenceValidationError)) {
+          throw fallbackErr;
+        }
+        logger?.warn(
+          { taskId: row.id, errorCode: fallbackErr.code },
+          'skipping task with invalid stored schedule',
+        );
+        return null;
+      }
+    }
+    if (!loggedTaskIds.has(row.id)) {
+      loggedTaskIds.add(row.id);
+      logger?.warn(
+        { taskId: row.id, errorCode: err.code },
+        'skipping task with invalid stored schedule',
+      );
+    }
+    return null;
+  }
 }
 
 async function loadAccessibleListIds(tx: Tx, userId: string): Promise<string[]> {
@@ -184,10 +241,11 @@ export async function listTodayView(
   userId: string,
   now: Temporal.Instant,
   sort: TaskSortMode = 'manual',
+  logger?: Logger,
 ): Promise<TodayViewResponse> {
   return db.transaction(
     async (tx) => {
-      const profileZone = await readUserTimeZone(tx, userId);
+      const profileZone = await readUserTimeZone(tx, userId, logger);
       const accessibleListIds = await loadAccessibleListIds(tx, userId);
       if (accessibleListIds.length === 0) {
         return { overdue: [], today: [] };
@@ -209,14 +267,12 @@ export async function listTodayView(
           ),
         );
 
+      const loggedTaskIds = new Set<string>();
       const overdueIds = new Set<string>();
       const matchedRows: TaskRow[] = [];
       for (const row of candidates) {
-        const classification = classifyTaskForSmartList(
-          rowToSmartListDateInput(row),
-          profileZone,
-          now,
-        );
+        const classification = classifyRowSafely(row, profileZone, now, logger, loggedTaskIds);
+        if (!classification) continue;
         if (classification.bucket === 'overdue') {
           overdueIds.add(row.id);
           matchedRows.push(row);
@@ -237,8 +293,8 @@ export async function listTodayView(
       }
 
       return {
-        overdue: sortTasksForView(overdue, sort, profileZone),
-        today: sortTasksForView(todayTasks, sort, profileZone),
+        overdue: sortTasksForViewSafely(overdue, sort, profileZone, logger, loggedTaskIds),
+        today: sortTasksForViewSafely(todayTasks, sort, profileZone, logger, loggedTaskIds),
       };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -250,10 +306,11 @@ export async function listTomorrowView(
   userId: string,
   now: Temporal.Instant,
   sort: TaskSortMode = 'manual',
+  logger?: Logger,
 ): Promise<TomorrowViewResponse> {
   return db.transaction(
     async (tx) => {
-      const profileZone = await readUserTimeZone(tx, userId);
+      const profileZone = await readUserTimeZone(tx, userId, logger);
       const accessibleListIds = await loadAccessibleListIds(tx, userId);
       if (accessibleListIds.length === 0) {
         return { tasks: [] };
@@ -277,14 +334,14 @@ export async function listTomorrowView(
           ),
         );
 
+      const loggedTaskIds = new Set<string>();
       const matchedRows = candidates.filter(
         (row) =>
-          classifyTaskForSmartList(rowToSmartListDateInput(row), profileZone, now).bucket ===
-          'tomorrow',
+          classifyRowSafely(row, profileZone, now, logger, loggedTaskIds)?.bucket === 'tomorrow',
       );
 
       const hydrated = await hydrateViewTasks(tx, userId, matchedRows);
-      return { tasks: sortTasksForView(hydrated, sort, profileZone) };
+      return { tasks: sortTasksForViewSafely(hydrated, sort, profileZone, logger, loggedTaskIds) };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
@@ -295,10 +352,11 @@ export async function listNext7View(
   userId: string,
   now: Temporal.Instant,
   sort: TaskSortMode = 'manual',
+  logger?: Logger,
 ): Promise<Next7ViewResponse> {
   return db.transaction(
     async (tx) => {
-      const profileZone = await readUserTimeZone(tx, userId);
+      const profileZone = await readUserTimeZone(tx, userId, logger);
       const today = getProfileToday(profileZone, now);
       const dayDates = getNext7DaysDates(today);
 
@@ -326,16 +384,14 @@ export async function listNext7View(
           ),
         );
 
+      const loggedTaskIds = new Set<string>();
       const civilDayByTaskId = new Map<string, string>();
       const matchedRows: TaskRow[] = [];
       for (const row of candidates) {
-        const { civilDay } = classifyTaskForSmartList(
-          rowToSmartListDateInput(row),
-          profileZone,
-          now,
-        );
-        if (isCivilDayInNext7Days(civilDay, today)) {
-          civilDayByTaskId.set(row.id, civilDay!.toString());
+        const classification = classifyRowSafely(row, profileZone, now, logger, loggedTaskIds);
+        if (!classification) continue;
+        if (isCivilDayInNext7Days(classification.civilDay, today)) {
+          civilDayByTaskId.set(row.id, classification.civilDay!.toString());
           matchedRows.push(row);
         }
       }
@@ -355,7 +411,13 @@ export async function listNext7View(
           const dateStr = d.toString();
           return {
             date: dateStr,
-            tasks: sortTasksForView(grouped.get(dateStr) ?? [], sort, profileZone),
+            tasks: sortTasksForViewSafely(
+              grouped.get(dateStr) ?? [],
+              sort,
+              profileZone,
+              logger,
+              loggedTaskIds,
+            ),
           };
         }),
       };
@@ -369,6 +431,7 @@ export async function listTagTasks(
   userId: string,
   tagId: string,
   sort: TaskSortMode = 'manual',
+  logger?: Logger,
 ): Promise<TagTasksResponse> {
   return db.transaction(
     async (tx) => {
@@ -379,7 +442,7 @@ export async function listTagTasks(
         .limit(1);
       if (!tag) throw notFound();
 
-      const profileZone = sort === 'date' ? await readUserTimeZone(tx, userId) : undefined;
+      const profileZone = sort === 'date' ? await readUserTimeZone(tx, userId, logger) : undefined;
 
       const matchedRows = (
         await tx
@@ -400,7 +463,7 @@ export async function listTagTasks(
       ).map((r) => r.task);
 
       const hydrated = await hydrateViewTasks(tx, userId, matchedRows);
-      return { tasks: sortTasksForView(hydrated, sort, profileZone) };
+      return { tasks: sortTasksForViewSafely(hydrated, sort, profileZone, logger) };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );

@@ -11,9 +11,11 @@ import {
   nextOccurrence,
   parseIsoPlainDate,
   parseIsoPlainTime,
+  RecurrenceValidationError,
   sortTasksForView,
   taskDateInputSchema,
   taskRecurrenceInputSchema,
+  validateIanaTimeZone,
   type ChecklistItemDto,
   type CompleteTaskInput,
   type CompleteTaskResponse,
@@ -35,6 +37,7 @@ import {
   type SnoozePreset,
   type SnoozeReminderInput,
   type SnoozeReminderResponse,
+  type SortableTask,
   type SubtaskDto,
   type TaskDateKind,
   type TaskDto,
@@ -64,6 +67,7 @@ import {
   users,
 } from '../db/schema.js';
 import { uuidv7 } from '../db/uuid.js';
+import type { Logger } from '../logger.js';
 import { lockActiveListsForShare, lockOwnerTagsForShare } from '../org/service.js';
 import {
   dbTimestampToInstant,
@@ -596,11 +600,126 @@ export async function listUserLists(db: Db, userId: string): Promise<ListDto[]> 
   return rows.map((r) => toListDto(r.list));
 }
 
+/**
+ * Normalizes a stored user profile time zone, falling back to `'UTC'` with a log-safe warning
+ * (no secrets or user content) if the stored value is no longer a valid regional IANA zone.
+ */
+export function resolveStoredProfileTimeZone(
+  rawZone: string,
+  userId: string,
+  logger?: Logger,
+): string {
+  try {
+    return validateIanaTimeZone(rawZone);
+  } catch (err) {
+    const errorCode = err instanceof RecurrenceValidationError ? err.code : 'invalid_time_zone';
+    logger?.warn(
+      { userId, errorCode, fallback: 'UTC' },
+      'invalid stored user time zone; falling back to UTC',
+    );
+    return 'UTC';
+  }
+}
+
+/**
+ * Sorts task DTOs deterministically without letting a single row's invalid stored `timeZone`
+ * (or corrupted schedule) turn the entire view/list response into a 500.
+ */
+export function sortTasksForViewSafely<T extends SortableTask>(
+  items: readonly T[],
+  sort: TaskSortMode,
+  profileZone: string | undefined,
+  logger?: Logger,
+  alreadyLoggedTaskIds?: Set<string>,
+): T[] {
+  if (sort !== 'date') {
+    return sortTasksForView(items, sort, profileZone);
+  }
+
+  let safeProfileZone = 'UTC';
+  if (profileZone !== undefined) {
+    try {
+      safeProfileZone = validateIanaTimeZone(profileZone);
+    } catch {
+      safeProfileZone = 'UTC';
+    }
+  }
+
+  try {
+    return sortTasksForView(items, 'date', safeProfileZone);
+  } catch (err) {
+    if (!(err instanceof RecurrenceValidationError)) {
+      throw err;
+    }
+  }
+
+  const wrapped = items.map((item) => {
+    let timeZone = item.timeZone;
+    if (timeZone !== null) {
+      try {
+        timeZone = validateIanaTimeZone(timeZone);
+      } catch (err) {
+        if (!alreadyLoggedTaskIds?.has(item.id)) {
+          alreadyLoggedTaskIds?.add(item.id);
+          logger?.warn(
+            {
+              taskId: item.id,
+              errorCode: err instanceof RecurrenceValidationError ? err.code : 'invalid_time_zone',
+              fallback: 'UTC',
+            },
+            'invalid stored task time zone during sort; falling back to UTC',
+          );
+        }
+        timeZone = 'UTC';
+      }
+    }
+
+    const candidate = {
+      id: item.id,
+      sortKey: item.sortKey,
+      priority: item.priority,
+      dateKind: item.dateKind,
+      dueDate: item.dueDate,
+      dueTime: item.dueTime,
+      timeZone,
+      dueAt: item.dueAt ?? null,
+      original: item,
+    };
+
+    try {
+      sortTasksForView([candidate], 'date', safeProfileZone);
+      return candidate;
+    } catch (err) {
+      if (!(err instanceof RecurrenceValidationError)) {
+        throw err;
+      }
+      if (!alreadyLoggedTaskIds?.has(item.id)) {
+        alreadyLoggedTaskIds?.add(item.id);
+        logger?.warn(
+          { taskId: item.id, errorCode: err.code, fallback: 'undated' },
+          'invalid stored task schedule during sort; treating as undated',
+        );
+      }
+      return {
+        ...candidate,
+        dateKind: 'none' as const,
+        dueDate: null,
+        dueTime: null,
+        timeZone: null,
+        dueAt: null,
+      };
+    }
+  });
+
+  return sortTasksForView(wrapped, 'date', safeProfileZone).map((entry) => entry.original);
+}
+
 export async function listOpenTasksInList(
   db: Db,
   userId: string,
   listId: string,
   sort: TaskSortMode = 'manual',
+  logger?: Logger,
 ): Promise<TaskDto[]> {
   return db.transaction(
     async (tx) => {
@@ -613,7 +732,7 @@ export async function listOpenTasksInList(
           .where(eq(users.id, userId))
           .limit(1);
         if (!user) throw notFound();
-        profileZone = user.timeZone;
+        profileZone = resolveStoredProfileTimeZone(user.timeZone, userId, logger);
       }
       const topRows = await tx
         .select()
@@ -629,7 +748,7 @@ export async function listOpenTasksInList(
         .orderBy(asc(tasks.sortKey), asc(tasks.id));
       const hydrated = await hydrateTasks(tx, userId, topRows);
       if (sort === 'manual') return hydrated;
-      return sortTasksForView(hydrated, sort, profileZone);
+      return sortTasksForViewSafely(hydrated, sort, profileZone, logger);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
