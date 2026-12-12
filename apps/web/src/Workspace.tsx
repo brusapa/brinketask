@@ -2,10 +2,12 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Inbox, List, Layers, Menu } from 'lucide-react';
+import { Layers, Menu } from 'lucide-react';
 import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
 import * as api from './api/tasks';
 import { currentTheme, setTheme, type Theme } from './theme';
+import { OrganizationNav } from './OrganizationNav';
+import { loadOrganization, type Organization } from './api/org';
 import { TaskList } from './TaskList';
 
 import { Settings } from './Settings';
@@ -21,8 +23,11 @@ export function Workspace({
   onExpired: () => void;
 }) {
   const { t } = useTranslation();
-  const [lists, setLists] = useState<ListDto[]>([]);
-  const [active, setActive] = useState<ListDto>();
+  const [org, setOrg] = useState<Organization>();
+  const [selection, setActive] = useState<ListDto>();
+  const active =
+    org?.lists.find((list) => list.id === selection?.id) ??
+    org?.lists.find((list) => list.kind === 'inbox');
   const [error, setError] = useState(false);
   const [pushError, setPushError] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -86,9 +91,8 @@ export function Workspace({
   const [attempt, retry] = useState(0);
   useEffect(() => {
     let live = true;
-    api
-      .lists()
-      .then(async ({ lists }) => {
+    loadOrganization()
+      .then(async (organization) => {
         const match = /^\/tasks\/([^/]+)\/?$/.exec(location.pathname);
         let task: TaskDto | undefined;
         if (match) {
@@ -101,7 +105,8 @@ export function Workspace({
             }
         }
         if (live) {
-          setLists(lists);
+          setOrg(organization);
+          const { lists } = organization;
           setActive(lists.find((list) => list.id === task?.listId) ?? lists[0]);
           setLinked(task);
           setMissing(!!match && !task);
@@ -141,28 +146,22 @@ export function Workspace({
           <Layers aria-hidden="true" />
           {t('app.name')}
         </p>
-        <h2 id="lists-heading">{t('shell.lists')}</h2>
-        <nav aria-labelledby="lists-heading">
-          {lists.map((list) => (
-            <Button
-              variant="ghost"
-              className="w-full justify-start aria-[current=page]:bg-primary/10"
-              key={list.id}
-              aria-current={!settings && !missing && active?.id === list.id ? 'page' : undefined}
-              onClick={() => {
-                history.replaceState(null, '', '/');
-                setSettings(false);
-                setMissing(false);
-                setLinked(undefined);
-                setActive(list);
-                setMenu(false);
-              }}
-            >
-              {list.kind === 'inbox' ? <Inbox /> : <List />}
-              {list.name}
-            </Button>
-          ))}
-        </nav>
+        {org && (
+          <OrganizationNav
+            org={org}
+            changed={setOrg}
+            expired={onExpired}
+            active={!settings && !missing ? active?.id : undefined}
+            select={(list) => {
+              history.replaceState(null, '', '/');
+              setSettings(false);
+              setMissing(false);
+              setLinked(undefined);
+              setActive(list);
+              setMenu(false);
+            }}
+          />
+        )}
         <footer>
           <Button
             variant="ghost"
@@ -218,6 +217,8 @@ export function Workspace({
         <TaskList
           key={active.id}
           linked={linked}
+          lists={org!.lists}
+          tags={org!.tags}
           list={active}
           profile={profile}
           onExpired={onExpired}

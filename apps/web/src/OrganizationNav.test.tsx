@@ -1,0 +1,179 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { OrganizationNav } from './OrganizationNav';
+import { initI18n } from './i18n';
+import type { Organization } from './api/org';
+
+const id = (n: number) => '0193b5a0-0000-7000-8000-' + String(n).padStart(12, '0');
+const row = (name: string, n: number) => ({
+  id: id(n),
+  name,
+  sortKey: 'a' + n,
+  version: 4,
+  createdAt: '2026-01-01',
+  updatedAt: '2026-01-01',
+});
+const org: Organization = {
+  lists: ['Inbox', 'Ideas', 'Reading', 'Travel'].map((name, n) => ({
+    ...row(name, n),
+    kind: n ? 'normal' : 'inbox',
+    color: null,
+    folderId: null,
+  })),
+  folders: ['Projects', 'Archive', 'Work'].map((name, n) => row(name, n + 4)),
+  tags: [{ ...row('Next', 7), color: null }],
+};
+const fetcher = vi.fn<typeof fetch>();
+function Harness() {
+  const [data, changed] = useState(org);
+  return (
+    <OrganizationNav
+      org={data}
+      changed={changed}
+      expired={vi.fn()}
+      active={id(0)}
+      select={vi.fn()}
+    />
+  );
+}
+async function mount() {
+  render(
+    <I18nextProvider i18n={await initI18n()}>
+      <Harness />
+    </I18nextProvider>,
+  );
+}
+beforeEach(() => {
+  vi.spyOn(Date, 'now').mockReturnValue(1767225600000);
+  vi.stubGlobal('fetch', fetcher);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  fetcher.mockReset();
+});
+const button = (name: string) => screen.getByRole('button', { name });
+function action(name: string, label: string) {
+  const summary = screen.getByLabelText('Options for ' + name);
+  fireEvent.click(summary);
+  fireEvent.click(within(summary.closest('details')!).getByRole('button', { name: label }));
+}
+function calls() {
+  return fetcher.mock.calls.map(([url, init]) => [
+    url,
+    init?.method,
+    init?.body ? (JSON.parse(init.body as string) as unknown) : undefined,
+  ]);
+}
+function reload() {
+  for (const key of ['lists', 'folders', 'tags'] as const)
+    fetcher.mockResolvedValueOnce(Response.json({ [key]: org[key] }));
+}
+const reads = ['lists', 'folders', 'tags'].map((k) => ['/api/v1/' + k, 'GET', undefined]);
+it.each(['folders', 'lists', 'tags'] as const)(
+  'creates, edits and deletes %s with exact versioned requests',
+  async (kind) => {
+    await mount();
+    const noun = kind.slice(0, -1);
+    const existing = org[kind][kind === 'lists' ? 1 : 0]!;
+    const fields = {
+      name: 'Updated',
+      ...(kind !== 'folders' && { color: '#2563eb' }),
+      ...(kind === 'lists' && { folderId: id(4) }),
+    };
+    const url = '/api/v1/' + kind;
+    const expected: unknown[][] = [];
+    for (const op of ['create', 'edit', 'delete']) {
+      if (op === 'create') fireEvent.click(button('Create ' + noun));
+      else action(existing.name, op === 'edit' ? 'Edit' : 'Delete');
+      const dialog = within(screen.getByRole('dialog'));
+      if (op !== 'delete') {
+        fireEvent.change(dialog.getByLabelText('Name'), { target: { value: ' Updated ' } });
+        if (kind !== 'folders')
+          fireEvent.change(dialog.getByLabelText('Color', { exact: true }), {
+            target: { value: '#2563eb' },
+          });
+        if (kind === 'lists')
+          fireEvent.change(dialog.getByLabelText('Folder', { exact: true }), {
+            target: { value: id(4) },
+          });
+      }
+      fetcher.mockResolvedValueOnce(
+        Response.json(op === 'delete' ? { ...existing, deletedAt: '2026-01-01' } : existing),
+      );
+      reload();
+      fireEvent.click(
+        dialog.getByRole('button', { name: op === 'delete' ? 'Delete' : 'Save changes' }),
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expected.push(
+        op === 'create'
+          ? [url, 'POST', { id: expect.stringMatching(/^019b76da-a800-7/) as unknown, ...fields }]
+          : [
+              url + '/' + existing.id,
+              op === 'edit' ? 'PATCH' : 'DELETE',
+              { version: 4, ...(op === 'edit' && fields) },
+            ],
+        ...reads,
+      );
+      expect(calls()).toEqual(expected);
+    }
+    expect(screen.queryByLabelText('Options for Inbox')).toBeNull();
+    expect(button('Inbox')).toHaveAttribute('aria-current', 'page');
+  },
+);
+it('validates names, retains the create ID on retry and reports a duplicate inline', async () => {
+  await mount();
+  const trigger = button('Create tag');
+  fireEvent.click(trigger);
+  const name = screen.getByLabelText('Name');
+  expect(name).toHaveFocus();
+  fireEvent.change(name, { target: { value: ' ' } });
+  fireEvent.click(button('Save changes'));
+  expect(screen.getByRole('alert')).toHaveTextContent('between 1 and 100');
+  expect(fetcher).toHaveBeenCalledTimes(0);
+  fireEvent.change(name, { target: { value: 'Next' } });
+  fetcher.mockRejectedValueOnce(new TypeError('Network failure'));
+  fireEvent.click(button('Save changes'));
+  await screen.findByText('The request failed. Please try again.');
+  fetcher.mockResolvedValueOnce(Response.json({ error: 'tag_name_conflict' }, { status: 409 }));
+  fireEvent.click(button('Save changes'));
+  await screen.findByText('A tag with this name already exists.');
+  expect(name).toHaveAttribute('aria-invalid', 'true');
+  expect(calls()).toHaveLength(2);
+  expect(calls()[1]).toEqual(calls()[0]);
+  fireEvent.keyDown(name, { key: 'Escape' });
+  await waitFor(() => expect(trigger).toHaveFocus());
+});
+it.each([
+  ['lists', 'Travel', 'Ideas', 'Reading'],
+  ['folders', 'Work', 'Projects', 'Archive'],
+] as const)(
+  'reorders %s once between neighbours and rolls back a conflict',
+  async (kind, last, first, middle) => {
+    await mount();
+    const siblings = org[kind];
+    const pending = Promise.withResolvers<Response>();
+    fetcher.mockReturnValueOnce(pending.promise);
+    action(last, 'Move up');
+    const before = (a: string, b: string) =>
+      Boolean(button(a).compareDocumentPosition(button(b)) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(before(first, last) && before(last, middle)).toBe(true);
+    const key = (JSON.parse(fetcher.mock.calls[0]![1]!.body as string) as { sortKey: string })
+      .sortKey;
+    expect(
+      key > siblings.find((r) => r.name === first)!.sortKey &&
+        key < siblings.find((r) => r.name === middle)!.sortKey,
+    ).toBe(true);
+    reload();
+    pending.resolve(Response.json({ error: 'version_conflict' }, { status: 409 }));
+    await screen.findByText('This item changed elsewhere. The latest version has been loaded.');
+    expect(before(middle, last)).toBe(true);
+    expect(calls()).toEqual([
+      ['/api/v1/' + kind + '/' + siblings.at(-1)!.id, 'PATCH', { version: 4, sortKey: key }],
+      ...reads,
+    ]);
+  },
+);
