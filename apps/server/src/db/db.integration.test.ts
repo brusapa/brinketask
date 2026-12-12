@@ -39,10 +39,10 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     const rows = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
     `;
-    expect(rows[0]?.count).toBe(5);
+    expect(rows[0]?.count).toBe(6);
   });
 
-  it('applies 0004 cleanly on an empty database and on a database at 0003 with existing data', async () => {
+  it('applies migrations cleanly on an empty database and upgrades from 0003 with existing data', async () => {
     const baseUrl = databaseUrl ?? '';
     const emptyDbName = 'brinketask_test_empty_0004';
     const upgradeDbName = 'brinketask_test_upgrade_0003_0004';
@@ -84,7 +84,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await emptySql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(5);
+        expect(countRow?.count).toBe(6);
         const tables = await emptySql<{ table_name: string }[]>`
           SELECT table_name FROM information_schema.tables
           WHERE table_schema = 'public'
@@ -160,7 +160,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await upgradeSql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(5);
+        expect(countRow?.count).toBe(6);
         const [existingJob] = await upgradeSql<{ id: string; status: string }[]>`
           SELECT id, status FROM reminder_jobs WHERE id = ${jobId}
         `;
@@ -183,7 +183,10 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
               'lists_owner_sort_key_idx',
               'tags_owner_id_idx',
               'tags_owner_lower_name_key',
-              'task_tags_tag_id_idx'
+              'task_completions_completed_at_id_idx',
+              'task_tags_tag_id_idx',
+              'tasks_completed_list_completed_at_idx',
+              'tasks_open_list_due_date_idx'
             )
           ORDER BY indexname ASC
         `;
@@ -194,7 +197,10 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           'lists_owner_sort_key_idx',
           'tags_owner_id_idx',
           'tags_owner_lower_name_key',
+          'task_completions_completed_at_id_idx',
           'task_tags_tag_id_idx',
+          'tasks_completed_list_completed_at_idx',
+          'tasks_open_list_due_date_idx',
         ]);
       } finally {
         await upgradeSql.end({ timeout: 5 });
