@@ -28,15 +28,15 @@ Implemented the Phase 1b smart lists backend (Today, Tomorrow, Next 7 Days, Comp
    - `GET /api/v1/views/today?sort=manual|date|priority` -> `{ overdue: ViewTaskDto[], today: ViewTaskDto[] }`.
    - `GET /api/v1/views/tomorrow?sort=manual|date|priority` -> `{ tasks: ViewTaskDto[] }`.
    - `GET /api/v1/views/next7?sort=manual|date|priority` -> `{ days: { date: 'YYYY-MM-DD', tasks: ViewTaskDto[] }[] }` (always 7 entries `today..today+6`, empty days included).
-   - `GET /api/v1/views/completed?cursor=&limit=` -> `{ items: CompletedItemDto[], nextCursor: string | null }` (default `limit=50`, max `100`, `400 invalid_cursor` / `400 invalid_limit`).
-     - Combines non-reverted `task_completions` rows (`kind = 'completed'`) with completed non-recurring fallback `tasks` rows that have no matching `task_completions` row (e.g., subtasks completed via `completeSubtasks: true`), excluding skips (`kind = 'skipped'`), reverted completions, and soft-deleted tasks/lists.
-     - Opaque base64url keyset cursor encodes `(completed_at [microsecond precision via to_char UTC], source_rank, entry_id)` and pushes predicates into each `UNION ALL` arm, staying stable under concurrent inserts and preserving microsecond precision.
+   - `GET /api/v1/views/completed?cursor=&limit=` -> `{ items: CompletedItemDto[], nextCursor: string | null }` (default `limit=50`, max `100`, `400 invalid_cursor` / `400 invalid_limit`; ignores any explicit `sort` query param to preserve strict chronological pagination per SPEC §5.7).
+     - Combines non-reverted `task_completions` rows (`kind = 'completed'`, deriving `isRecurring` from `tc.snapshot->'task'->>'rrule'` when present so clearing a rule later preserves historical `isRecurring`) with completed non-recurring fallback `tasks` rows that have no matching non-reverted `completed` or `skipped` `task_completions` row (e.g., subtasks completed via `completeSubtasks: true`), excluding skips (`kind = 'skipped'`), reverted completions, and soft-deleted tasks/lists.
+     - Opaque base64url keyset cursor encodes `(completed_at [microsecond precision via to_char UTC], source_rank, entry_id)`, validates decoded timestamps strictly to canonical UTC `0001-01-01T00:00:00.000000Z`..`9999-12-31T23:59:59.999999Z` (rejecting year `0000` and non-canonical/leap-second strings with `400 invalid_cursor`), and pushes predicates into each `UNION ALL` arm, staying stable under concurrent inserts.
    - `GET /api/v1/tags/:id/tasks?sort=manual|date|priority` -> `{ tasks: ViewTaskDto[] }` (`404 not_found` for foreign/deleted tags).
    - Extended `GET /api/v1/lists/:id/tasks` with optional `?sort=manual|date|priority`.
-   - All read endpoints execute in a single `REPEATABLE READ READ ONLY` transaction, derive `"now"` and `profileZone` exclusively from the injected `InstantClock` and `users.time_zone`, scope strictly by active `list_members` (`lists.deleted_at IS NULL`), exclude soft-deleted tasks/lists, and hydrate subtasks as standalone rows with `parent: { id, title }` (`parent: null` for top-level tasks).
+   - All read endpoints execute in a single `REPEATABLE READ READ ONLY` transaction, derive `"now"` and `profileZone` exclusively from the injected `InstantClock` and `users.time_zone`, scope strictly by active `list_members` (`lists.deleted_at IS NULL`), exclude soft-deleted tasks/lists, fall back per-row to `'UTC'` (or skip corrupted schedules) with log-safe warnings if a stored task or user time zone is no longer resolvable (so one bad record never 500s a whole view), and hydrate subtasks as standalone rows with `parent: { id, title }` (`parent: null` for top-level tasks).
 
 4. **Integration tests & documentation**:
-   - Added `apps/server/src/tasks/views.integration.test.ts` (5 comprehensive integration tests against real PostgreSQL with fixed clocks, exact counts, and strict Zod schema validation on every response).
+   - Added `apps/server/src/tasks/views.integration.test.ts` (7 comprehensive integration tests against real PostgreSQL with fixed clocks, exact counts, strict Zod schema validation on every response, regressions for terminal skip + `rrule: null`, cursor year-`0000`/leap-second bounds, ignored `sort` on Completed, and bad stored task/user time zones with log-safe warning assertions).
    - Updated `docs/api.md`, `DATA-MODEL.md`, and `AGENTS.md`.
 
 ## Design justification: SQL pre-filter + core classifier & index map
@@ -67,6 +67,13 @@ We chose a **conservative indexed SQL `due_date` pre-filter widened by +/- 2 day
 - `docs: document smart list views, sorting, pagination, and indexes`
 - `fix(test): align createApp auth options in views integration test`
 - `docs: add P1-T7 smart lists backend report`
+- `docs(review): PR25 r1 Claude review`
+- `docs: add PR25 round 1 GPT review`
+- `fix(server): exclude skipped tasks from completed fallback and validate cursor bounds`
+- `fix(server): handle invalid stored time zones per row without 500`
+- `test(server): add regressions for completed fallback, cursor bounds, sort, and bad zones`
+- `docs(api): clarify completed sort behavior and cross-list manual sort ordering`
+- `docs: update P1-T7 report for PR25 round-1 review fixes`
 
 ## Verification commands and results
 
@@ -75,39 +82,73 @@ We chose a **conservative indexed SQL `due_date` pre-filter widened by +/- 2 day
 | `nix develop -c pnpm typecheck` | Passed (`@brinketask/core`, `@brinketask/server`, `@brinketask/web`). |
 | `nix develop -c pnpm lint` | Passed (`eslint . && prettier --check .`). |
 | `nix develop -c pnpm test` | Passed (`core`: 12 files / 459 tests; `web`: 7 files / 138 tests; `server` unit: 16 files / 240 tests, 6 DB files skipped without URL). |
-| Node 26 native `Temporal` (`./node_modules/.bin/vitest run --root packages/core`) | Passed (`v26.12.1`, `typeof globalThis.Temporal === 'object'`, 12 files / 459 tests). |
+| Node 26 native `Temporal` (`./node_modules/.bin/vitest run --root packages/core`) | Passed (`v26.12.1`, `typeof globalThis.Temporal === 'object'`, 12 files / 459 tests; `@brinketask/core` unchanged in r1). |
 | `nix develop -c pnpm build` | Passed (`core`, `server`, `web`). |
 | `nix develop -c pnpm --filter @brinketask/server exec drizzle-kit check` | Passed (`Everything's fine`). |
-| Throwaway PostgreSQL (`BRINKETASK_TEST_DATABASE_URL`) `pnpm --filter @brinketask/server test` | Passed: 22 test files / 361 tests passed, 0 skipped. |
+| Throwaway PostgreSQL (`BRINKETASK_TEST_DATABASE_URL`) `pnpm --filter @brinketask/server test` | Passed: 22 test files / 363 tests passed, 0 skipped. |
 | PostgreSQL `EXPLAIN (COSTS OFF)` with `enable_seqscan = off` | Confirmed planner selects `tasks_open_list_due_date_idx`, `task_completions_completed_at_id_idx`, `task_completions_reverts_id_key`, `tasks_completed_list_completed_at_idx`, `task_tags_task_id_tag_id_pk`, and `list_members_list_id_user_id_pk`. |
-| `nix build --no-link .#checks.x86_64-linux.quality .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L` | Passed on first run (all 4 Nix checks green). |
+| `nix build --no-link .#checks.x86_64-linux.quality .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L` | Passed (all 4 Nix checks green after round-1 fixes). |
 | `git diff --check main..HEAD` | Clean (exit 0). |
 
-Selected verbatim output:
+Verbatim command output after PR #25 round-1 fixes (checkout root path redacted to `<repo>`):
 
 ```text
-brinketask-quality> packages/core test:  Test Files  12 passed (12)
-brinketask-quality> packages/core test:       Tests  459 passed (459)
-brinketask-quality> apps/web test:  Test Files  7 passed (7)
-brinketask-quality> apps/web test:       Tests  138 passed (138)
-brinketask-quality> apps/server test:  ✓ src/tasks/views.integration.test.ts (5 tests) 1329ms
-brinketask-quality> apps/server test:  ✓ src/db/db.integration.test.ts (4 tests) 1745ms
-brinketask-quality> apps/server test:  Test Files  22 passed (22)
-brinketask-quality> apps/server test:       Tests  361 passed (361)
-brinketask-quality> buildPhase completed in 1 minutes 9 seconds
-```
+=== pnpm typecheck ===
+$ pnpm -r typecheck
+packages/core typecheck$ tsc --noEmit
+packages/core typecheck: Done
+apps/server typecheck$ tsc --noEmit
+apps/web typecheck$ tsc --noEmit
+apps/web typecheck: Done
+apps/server typecheck: Done
 
-```text
+=== pnpm lint ===
+$ eslint . && prettier --check .
+Checking formatting...
+All matched files use Prettier code style!
+
+=== pnpm test ===
+$ pnpm -r test
+Scope: 3 of 4 workspace projects
+packages/core test$ vitest run
+packages/core test:  Test Files  12 passed (12)
+packages/core test:       Tests  459 passed (459)
+packages/core test: Done
+apps/web test$ vitest run
+apps/web test:  Test Files  7 passed (7)
+apps/web test:       Tests  138 passed (138)
+apps/web test: Done
+apps/server test$ vitest run
+apps/server test:  Test Files  16 passed | 6 skipped (22)
+apps/server test:       Tests  240 passed | 123 skipped (363)
+apps/server test: Done
+
+=== drizzle-kit check ===
 No config path provided, using default 'drizzle.config.ts'
-Reading config file 'apps/server/drizzle.config.ts'
+Reading config file '<repo>/apps/server/drizzle.config.ts'
 Everything's fine 🐶🔥
+
+=== server DB integration tests ===
+$ vitest run
+ ✓ src/auth/auth.integration.test.ts (50 tests) 1975ms
+ ✓ src/db/db.integration.test.ts (4 tests) 344ms
+ ✓ src/org/org.integration.test.ts (12 tests) 1719ms
+ ✓ src/scheduler/scheduler-push.integration.test.ts (19 tests) 2430ms
+ ✓ src/tasks/tasks.integration.test.ts (31 tests) 3104ms
+ ✓ src/tasks/views.integration.test.ts (7 tests) 1405ms
+
+ Test Files  22 passed (22)
+      Tests  363 passed (363)
 ```
 
 ## Decisions and deviations
 
 - **Overdue timed task earlier today in `next7`:** In `/views/today`, a timed task whose instant passed earlier today is placed in `overdue` (not `today`). In `/views/next7` (which has 7 day buckets `today..today+6` and no separate `overdue` section), tasks are grouped by their profile-zone `civilDay`, so an open timed task earlier today still appears under today's date rather than disappearing from the 7-day plan, while tasks with `civilDay < today` appear only in `/views/today`'s `overdue` list.
+- **`GET /api/v1/views/completed` ignores `sort`:** Although the task brief requested optional `?sort=manual|date|priority` on every listed endpoint, SPEC §5.7 explicitly orders Completed chronologically by completion time descending for stable cursor pagination. Accordingly, `/views/completed` always paginates by `(completedAt DESC, sourceRank DESC, entryId DESC)` and ignores any explicit `sort` query parameter (documented in `docs/api.md` and covered by integration tests).
+- **`manual` sort in cross-list views:** In aggregate views (`today`, `tomorrow`, `next7`, `/tags/:id/tasks`), `manual` orders by each task's stored `sortKey ASC` (`COLLATE "C"`), tie-broken by `id ASC`. Because tasks span different lists and subtasks carry sibling-scoped sort keys, this gives a deterministic, stable default order rather than a user-arranged cross-list order (documented in `docs/api.md`; clients wanting semantic cross-list ordering should pass `?sort=date` or `?sort=priority`).
 - **SQL pre-filter margin (+/- 2 days):** The brief suggested widening the SQL range by one day; we widened by two days to cover the full 25-hour regional IANA spread (`Pacific/Pago_Pago` UTC-11 <-> `Pacific/Kiritimati` UTC+14).
-- **Diff size note:** Excluding tests, `nix/tests/nixos.nix`, and Drizzle's generated snapshot `0005_snapshot.json`, `git diff --numstat main..HEAD` before adding this report is **1,208 lines** (1,170 production + migration/journal lines across `packages/core` and `apps/server`, plus 38 doc lines; 4,255 excluded test/snapshot/NixOS-test lines; 5,463 total). Slightly over the ~1,000-line guideline due to the comprehensive strict Zod schemas, shared sort comparator, and pushed-down keyset `UNION ALL` SQL in `views.ts`, kept cleanly in one cohesive PR with no unrelated edits.
+- **Resilience to invalid stored time zones:** If a stored `tasks.time_zone` or `users.time_zone` fails `validateIanaTimeZone` (e.g., after a future tzdata link removal), smart-list classification and `?sort=date` fall back per-row to `'UTC'` (preserving stored `due_at` instants) or safely skip corrupted schedules with structured, log-safe warnings (`taskId`/`userId`, `errorCode`, `fallback` only — never titles, secrets, or raw DB errors) instead of failing the whole view with `500`.
+- **Diff-size overrun:** Excluding tests, `nix/tests/nixos.nix`, Drizzle's generated snapshot `0005_snapshot.json`, and review/report Markdown, `git diff --numstat main..HEAD` totals **1,411 changed lines** (**1,373** production + migration/journal lines across `packages/core` and `apps/server`, plus **38** binding doc lines across `docs/api.md`, `DATA-MODEL.md`, and `AGENTS.md`), exceeding the brief's `< ~1,000`-line guideline. The overrun comes from the strict Zod view schemas, shared Temporal classifier and sort comparator, pushed-down keyset `UNION ALL` Completed SQL, and round-1 hardening (snapshot-backed `isRecurring`, skipped-event fallback exclusion, cursor timestamp bounds, and per-row time-zone fallback); all changes are cohesive to P1-T7 with no unrelated edits.
 
 ## Self-review against `docs/CONVENTIONS.md`
 
