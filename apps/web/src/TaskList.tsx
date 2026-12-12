@@ -1,16 +1,25 @@
-import { NativeSelect } from '@/components/ui/native-select';
-import { sortTasksForView, type TaskSortMode, type ViewTaskDto } from '@brinketask/core';
-import { sections, type OpenView } from './api/views';
-import { dueLabel } from './view-format';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, ClockAlert } from 'lucide-react';
-import type { FolderDto, TagDto, ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
-import * as api from './api/tasks';
+import { ClockAlert, Plus } from 'lucide-react';
+import {
+  sortTasksForView,
+  type FolderDto,
+  type ListDto,
+  type Me,
+  type SnoozePreset,
+  type TagDto,
+  type TaskDto,
+  type TaskSortMode,
+  type ViewTaskDto,
+} from '@brinketask/core';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
+import * as api from './api/tasks';
+import { sections, type OpenView } from './api/views';
+import { dueLabel } from './view-format';
 import type { SnoozedFirings } from './Snooze';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
@@ -51,7 +60,7 @@ export function TaskList({
   onExpired: () => void;
 }) {
   const { t } = useTranslation();
-  const sortKey = 'brinketask.sort.' + (view ?? list.id);
+  const sortKey = 'brinketask.sort.' + profile.id + '.' + (view ?? list.id);
   const [sort, setSort] = useState<TaskSortMode>(() => {
     const saved = localStorage.getItem(sortKey);
     return saved === 'date' || saved === 'priority' ? saved : view ? 'date' : 'manual';
@@ -126,17 +135,23 @@ export function TaskList({
       : api.tasks(list.id, sort);
     request
       .then(async ({ tasks }) => {
+        let linkedId = linked?.id;
         if (live && revision > 0 && linked && !tasks.some((row) => row.id === linked.id)) {
           try {
             const fresh = await api.get(linked.id);
-            if (live) setLinkedTask(fresh.listId === list.id ? fresh : undefined);
+            const match = fresh.listId === list.id ? fresh : undefined;
+            linkedId = match?.id;
+            if (live) setLinkedTask(match);
           } catch (e) {
             if (!(e instanceof api.ApiError && e.kind === 'not_found')) throw e;
+            linkedId = undefined;
             if (live) setLinkedTask(undefined);
           }
         }
         if (live) {
           setRows(tasks);
+          select((id) => (id === linkedId || tasks.some((row) => row.id === id) ? id : undefined));
+          notify((current) => (current?.error ? undefined : current));
           setLoadedRevision(revision);
           setLoadFailed(false);
         }
@@ -233,12 +248,22 @@ export function TaskList({
   }
   const [prompt, setPrompt] = useState<TaskDto>();
   const closeFocus = useRef<HTMLElement | null>(null);
+  function removeFromGroups(id: string) {
+    if (view)
+      setGroups((previous) =>
+        previous.map((group) => ({
+          ...group,
+          tasks: group.tasks.filter((row) => row.id !== id),
+        })),
+      );
+  }
   function showCompletion(
     task: TaskDto,
     result: Awaited<ReturnType<typeof api.complete>>,
     message: 'actions.skipped' | 'shell.completed',
   ) {
     replace(result.task);
+    removeFromGroups(task.id);
     notify({
       text:
         message === 'shell.completed' && task.rrule && !result.seriesEnded && result.task.dueDate
@@ -248,11 +273,12 @@ export function TaskList({
       undo: () =>
         void run(async () => {
           notify(undefined);
-          replace(task);
+          if (!view) replace(task);
           try {
             replace((await api.undo(task.id, result.completion.id)).task);
           } catch (e) {
-            replace(result.task);
+            if (view) invalidate();
+            else replace(result.task);
             throw e;
           }
         }, task.id),
@@ -315,6 +341,7 @@ export function TaskList({
   function remove(task: TaskDto) {
     void run(async () => {
       const deleted = await api.remove(task.id, task.version);
+      removeFromGroups(task.id);
       setRows((prev) => prev.filter((r) => r.id !== task.id));
       select((current) => (current === task.id ? undefined : current));
       notify({
@@ -343,6 +370,7 @@ export function TaskList({
               localStorage.setItem(sortKey, value);
               setSort(value);
               setLoadedRevision(undefined);
+              setLoadFailed(false);
             }}
           >
             {(['manual', 'date', 'priority'] as const)
@@ -379,7 +407,16 @@ export function TaskList({
             />
           </form>
         )}
-        {loaded && !loadFailed ? (
+        <p role="status" className={view && loadedRevision !== undefined ? 'sr-only' : undefined}>
+          {loadFailed
+            ? ''
+            : loadedRevision === undefined
+              ? t('session.loading')
+              : !visibleRows.length
+                ? t(view ? 'views.nothing' : 'shell.empty')
+                : ''}
+        </p>
+        {loadedRevision !== undefined && !loadFailed ? (
           <>
             {(view ? groups : [{ heading: '', tasks: visibleRows }]).map((group) => {
               const tasks = group.tasks.filter((row) => row.id !== completing);
@@ -401,7 +438,7 @@ export function TaskList({
                           })
                         : t('shell.count', { count: tasks.length })}
                   </h2>
-                  <ul>
+                  <ul aria-busy={refreshing}>
                     {tasks.map((row) => {
                       const source = lists.find((list) => list.id === row.listId);
                       const parent = 'parent' in row ? (row as ViewTaskDto).parent : null;
@@ -453,7 +490,14 @@ export function TaskList({
                             </span>
                             {row.dueDate && (
                               <small className="shrink-0 text-muted-foreground">
-                                <time dateTime={row.dueDate}>{dueLabel(row, profile)}</time>
+                                <time
+                                  dateTime={
+                                    row.dueAt ??
+                                    (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
+                                  }
+                                >
+                                  {dueLabel(row, profile)}
+                                </time>
                               </small>
                             )}
                           </Button>
@@ -461,9 +505,7 @@ export function TaskList({
                       );
                     })}
                   </ul>
-                  {!tasks.length && (
-                    <p role="status">{t(view ? 'views.nothing' : 'shell.empty')}</p>
-                  )}
+                  {view && !tasks.length && <p>{t('views.nothing')}</p>}
                 </section>
               );
             })}
@@ -479,9 +521,7 @@ export function TaskList({
           >
             {t('shell.retry')}
           </Button>
-        ) : (
-          <p role="status">{t('session.loading')}</p>
-        )}
+        ) : null}
       </main>
       <Dialog
         open={!!prompt}
@@ -529,7 +569,7 @@ export function TaskList({
             void run(
               async () => {
                 const moved = await api.patch(active.id, { version: active.version, listId });
-                if (moved.listId !== list.id) {
+                if (!view && moved.listId !== list.id) {
                   const index = visibleRows.findIndex((row) => row.id === active.id);
                   const next = visibleRows[index + 1];
                   moveFocus.current = next ? 'task-' + next.id : 'list-heading';

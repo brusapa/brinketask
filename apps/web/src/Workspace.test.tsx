@@ -59,7 +59,7 @@ async function workspace(
   rows: TaskDto[] = [task],
   refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 }),
   withOrganization = false,
-  readOverride?: (path: string) => Response | undefined,
+  readOverride?: (path: string) => Response | Promise<Response> | undefined,
 ) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
@@ -1409,6 +1409,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     go('Next 7 Days');
     await screen.findByRole('heading', { name: 'Friday, January 2, 2026' });
     expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
+    expect(within(screen.getByRole('main')).getAllByRole('status')).toHaveLength(1);
     go('Tomorrow');
     await screen.findByText('Subtask of Project draft');
     go('Planning');
@@ -1416,6 +1417,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     go('Today');
     await screen.findByText('Subtask of Project draft');
     expect(screen.getByLabelText('Sort by')).toHaveValue('priority');
+    expect(localStorage.getItem('brinketask.sort.' + listId + '.today')).toBe('priority');
     visibility.mockReturnValue('hidden');
     fireEvent(document, new Event('visibilitychange'));
     fireEvent(worker, new MessageEvent('message', { data: 'other' }));
@@ -1522,4 +1524,168 @@ it('announces the next recurring occurrence in profile time and undoes that comp
       [taskPath + '/undo', 'POST', { completionId: eventId }],
     ]),
   );
+});
+
+const todayPath = '/api/v1/views/today?sort=date';
+
+function showTab() {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  fireEvent(document, new Event('visibilitychange'));
+}
+
+function todayRows(...tasks: TaskDto[]) {
+  return Response.json({ overdue: [], today: tasks.map((row) => ({ ...row, parent: null })) });
+}
+
+it('keeps focus on the neighbour while Today refreshes after completion', async () => {
+  const refresh = Promise.withResolvers<Response>();
+  const load = vi
+    .fn<() => Response | Promise<Response>>()
+    .mockReturnValueOnce(todayRows(task, other))
+    .mockReturnValueOnce(refresh.promise);
+  const reads = await workspace([], undefined, false, (path) =>
+    path === todayPath ? load() : undefined,
+  );
+  clickButton('Today');
+  const checkbox = await screen.findByLabelText('Complete Review draft');
+  mutations.mockReturnValueOnce(
+    Response.json({
+      task: { ...task, status: 'completed', version: 2 },
+      completion: event,
+      seriesEnded: false,
+    }),
+  );
+  checkbox.focus();
+  fireEvent.click(checkbox);
+  const neighbour = screen.getByLabelText('Complete Second draft');
+  try {
+    await screen.findByText('Task completed');
+    expect(neighbour).toHaveFocus();
+    expect(neighbour.closest('ul')).toHaveAttribute('aria-busy', 'true');
+    expect(checkbox).not.toBeInTheDocument();
+  } finally {
+    await act(async () => refresh.resolve(todayRows(other)));
+  }
+  expect(neighbour).toHaveFocus();
+  expect(neighbour.closest('ul')).toHaveAttribute('aria-busy', 'false');
+  expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled();
+  expect(reads.slice(5)).toEqual([todayPath, todayPath]);
+});
+
+it('keeps a focused list checkbox on a visibility refresh', async () => {
+  const path = '/api/v1/lists/' + listId + '/tasks';
+  let refresh = false;
+  const reads = await workspace([task], undefined, false, (url) =>
+    refresh && url === path ? Response.json({ tasks: [task, other] }) : undefined,
+  );
+  const checkbox = screen.getByLabelText('Complete Review draft');
+  checkbox.focus();
+  refresh = true;
+  showTab();
+  await screen.findByText(other.title);
+  expect(checkbox).toHaveFocus();
+  expect(reads.slice(5)).toEqual([path]);
+});
+
+it('returns focus to the moved task when closing details in Today', async () => {
+  const moved = { ...task, listId: eventId, version: 2 };
+  let saved = false;
+  const reads = await workspace([], undefined, true, (url) =>
+    url === todayPath ? todayRows(saved ? moved : task, other) : undefined,
+  );
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
+  mutations.mockImplementationOnce(() => {
+    saved = true;
+    return Response.json(moved);
+  });
+  changeField('Move to list', eventId);
+  clickButton('Move');
+  await screen.findByText('Changes saved');
+  const row = (await screen.findByText(task.title)).closest('button')!;
+  await waitFor(() => expect(row).toHaveTextContent('Roadmap'));
+  screen.getByLabelText('Title').focus();
+  clickButton('Close details');
+  expect(row).toHaveFocus();
+  expect(reads.slice(5)).toEqual([todayPath, todayPath]);
+});
+
+it('clears selection when the task leaves Today and later returns', async () => {
+  let present = true;
+  const reads = await workspace([], undefined, false, (path) =>
+    path === todayPath ? todayRows(...(present ? [task] : [])) : undefined,
+  );
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
+  expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+  present = false;
+  showTab();
+  await waitFor(() => expect(screen.queryByLabelText('Title')).toBeNull());
+  present = true;
+  showTab();
+  await screen.findByText(task.title);
+  expect(screen.queryByLabelText('Title')).toBeNull();
+  expect(reads.slice(5)).toEqual([todayPath, todayPath, todayPath]);
+});
+
+it('refetches Today after cannot_undo and keeps the advanced occurrence out of the view', async () => {
+  const recurring = {
+    ...dated,
+    rrule: 'FREQ=DAILY',
+    repeatFrom: 'due' as const,
+    seriesStart: dated.dueDate,
+  };
+  const advanced = { ...recurring, dueDate: '2026-01-02', version: 2 };
+  let completed = false;
+  const reads = await workspace([], undefined, false, (path) =>
+    path === todayPath ? todayRows(...(completed ? [other] : [recurring, other])) : undefined,
+  );
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
+  mutations
+    .mockImplementationOnce(() => {
+      completed = true;
+      return Response.json({ task: advanced, completion: event, seriesEnded: false });
+    })
+    .mockReturnValueOnce(Response.json({ error: 'cannot_undo' }, { status: 409 }));
+  fireEvent.click(screen.getByLabelText('Complete Review draft'));
+  const undo = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  expect(screen.queryByLabelText('Title')).toBeNull();
+  fireEvent.click(undo);
+  await waitFor(() => expect(reads.slice(5)).toEqual([todayPath, todayPath, todayPath]));
+  await waitFor(() =>
+    expect(screen.getByLabelText('Complete Second draft')).toHaveAttribute(
+      'aria-disabled',
+      'false',
+    ),
+  );
+  expect(screen.queryByText(task.title)).toBeNull();
+  expect(screen.queryByLabelText('Title')).toBeNull();
+  expect(mutations.mock.calls).toEqual([
+    [taskPath + '/complete', 'POST', { version: 1 }],
+    [taskPath + '/undo', 'POST', { completionId: eventId }],
+  ]);
+});
+
+it('shows loading during a sort retry and clears the previous load error on success', async () => {
+  const path = '/api/v1/views/today?sort=priority';
+  const refresh = Promise.withResolvers<Response>();
+  const reads = await workspace([], undefined, false, (url) => {
+    if (url === todayPath) return Response.json({}, { status: 500 });
+    if (url === path) return refresh.promise;
+  });
+  clickButton('Today');
+  await screen.findByText('The request failed. Please try again.');
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible();
+  changeField('Sort by', 'priority');
+  try {
+    expect(screen.getByText('Connecting to the server…')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  } finally {
+    await act(async () => refresh.resolve(todayRows(task)));
+  }
+  expect(screen.getByLabelText('Complete Review draft')).toBeVisible();
+  expect(screen.queryByText('The request failed. Please try again.')).toBeNull();
+  expect(reads.slice(5)).toEqual([todayPath, path]);
 });
