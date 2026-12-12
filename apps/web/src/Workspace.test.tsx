@@ -1775,31 +1775,36 @@ function deleteFromSidebar(name: string) {
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
 }
 
-it('reloads Today after deleting a list from the sidebar', async () => {
-  let deleted = false;
-  const reads = await workspace([], undefined, true, (url) => {
-    if (url === todayPath)
-      return todayRows(...(deleted ? [other] : [{ ...task, listId: eventId }, other]));
-    if (url === '/api/v1/lists' && deleted) return Response.json({ lists: [inbox] });
-  });
-  clickButton('Today');
-  await screen.findByText(task.title);
-  mutations.mockImplementationOnce(() => {
-    deleted = true;
-    return Response.json({ id: eventId, version: 2, deletedAt: stamp });
-  });
-  deleteFromSidebar('Roadmap');
-  await waitFor(() => expect(screen.queryByText(task.title)).toBeNull());
-  expect(screen.getByText(other.title)).toBeVisible();
-  expect(reads.slice(5)).toEqual([
-    todayPath,
-    '/api/v1/lists',
-    '/api/v1/folders',
-    '/api/v1/tags',
-    todayPath,
-  ]);
-  expect(mutations.mock.calls).toEqual([['/api/v1/lists/' + eventId, 'DELETE', { version: 1 }]]);
-});
+it.each(['deleted', 'already missing'])(
+  'reloads Today when a sidebar list is %s',
+  async (outcome) => {
+    let deleted = false;
+    const reads = await workspace([], undefined, true, (url) => {
+      if (url === todayPath)
+        return todayRows(...(deleted ? [other] : [{ ...task, listId: eventId }, other]));
+      if (url === '/api/v1/lists' && deleted) return Response.json({ lists: [inbox] });
+    });
+    clickButton('Today');
+    await screen.findByText(task.title);
+    mutations.mockImplementationOnce(() => {
+      deleted = true;
+      return outcome === 'deleted'
+        ? Response.json({ id: eventId, version: 2, deletedAt: stamp })
+        : Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    deleteFromSidebar('Roadmap');
+    await waitFor(() => expect(screen.queryByText(task.title)).toBeNull());
+    expect(screen.getByText(other.title)).toBeVisible();
+    expect(reads.slice(5)).toEqual([
+      todayPath,
+      '/api/v1/lists',
+      '/api/v1/folders',
+      '/api/v1/tags',
+      todayPath,
+    ]);
+    expect(mutations.mock.calls).toEqual([['/api/v1/lists/' + eventId, 'DELETE', { version: 1 }]]);
+  },
+);
 
 it('switches away from a deleted tag without reading its tasks again', async () => {
   const path = '/api/v1/tags/' + eventId + '/tasks?sort=date';

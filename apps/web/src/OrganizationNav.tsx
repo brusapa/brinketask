@@ -116,12 +116,11 @@ export function OrganizationNav({
     setBusy(true);
     notify('');
     invalid('');
+    const affectsTasks =
+      !!editor?.row && (editor.kind === 'lists' || (editor.kind === 'tags' && editor.deleting));
     try {
       await action();
-      await refresh(
-        t('shell.saved'),
-        !!editor?.row && (editor.kind === 'lists' || (editor.kind === 'tags' && editor.deleting)),
-      );
+      await refresh(t('shell.saved'), affectsTasks);
       edit(undefined);
     } catch (e) {
       rollback?.();
@@ -130,7 +129,10 @@ export function OrganizationNav({
       if (e instanceof ApiError && e.status === 401) expired();
       else if (e instanceof ApiError && e.code === 'tag_name_conflict') invalid(t('org.duplicate'));
       else if (e instanceof ApiError && (e.kind === 'version_conflict' || e.kind === 'not_found')) {
-        await refresh(t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'));
+        await refresh(
+          t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'),
+          affectsTasks,
+        );
         edit(undefined);
       } else if (editor) invalid(t('errors.failed'));
       else notify(t('errors.failed'));
