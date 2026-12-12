@@ -26,6 +26,7 @@ export function TaskList({
   tags,
   linked,
   revision,
+  reloadOrganization,
   onExpired,
   profile,
 }: {
@@ -35,6 +36,7 @@ export function TaskList({
   lists: ListDto[];
   tags: TagDto[];
   revision: number;
+  reloadOrganization: () => Promise<void>;
   linked?: TaskDto | undefined;
   onExpired: () => void;
 }) {
@@ -129,7 +131,11 @@ export function TaskList({
       return next.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
     });
   }
-  async function run(action: () => Promise<void>, id?: string, refreshMissing = false) {
+  async function run(
+    action: () => Promise<void>,
+    id?: string,
+    refreshMissing?: 'task' | 'organization',
+  ) {
     if (lock.current || refreshing) return;
     lock.current = true;
     setBusy(true);
@@ -145,7 +151,14 @@ export function TaskList({
         try {
           replace(await api.get(id));
           if (e.kind === 'not_found') {
-            report(e);
+            if (refreshMissing === 'organization') {
+              try {
+                await reloadOrganization();
+                notify({ text: t('org.missingTarget'), error: true, duration: 10000 });
+              } catch (orgError) {
+                report(orgError);
+              }
+            } else report(e);
             return;
           }
         } catch (refreshError) {
@@ -417,7 +430,7 @@ export function TaskList({
                 notify({ text: t('shell.saved'), duration: 3000 });
               },
               active.id,
-              true,
+              'organization',
             )
           }
           skip={() => skip(active)}
@@ -436,7 +449,7 @@ export function TaskList({
                 notify({ text: t('shell.saved'), duration: 3000 });
               },
               active.id,
-              true,
+              body.tagIds ? 'organization' : 'task',
             )
           }
         />

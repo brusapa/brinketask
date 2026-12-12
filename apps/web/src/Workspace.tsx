@@ -218,6 +218,7 @@ export function Workspace({
       ) : active ? (
         <TaskList
           key={active.id}
+          reloadOrganization={async () => setOrg(await loadOrganization())}
           revision={taskRevision}
           linked={linked}
           folders={org!.folders}

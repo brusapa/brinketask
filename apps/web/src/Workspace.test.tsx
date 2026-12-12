@@ -1168,14 +1168,14 @@ it('shows a neutral result when a linked task is inaccessible', async () => {
   ]);
 });
 
-it.each(['move', 'missing destination', 'conflict', 'add tag', 'remove tag', 'unchanged tags'])(
+it.each(['move', 'conflict', 'add tag', 'remove tag', 'unchanged tags'])(
   'sends one exact organization task patch for %s',
   async (operation) => {
     const tagged = operation === 'remove tag' || operation === 'unchanged tags';
     const current = { ...task, tagIds: tagged ? [eventId] : [] };
     const reads = await workspace([current], () => Response.json(current), true);
     fireEvent.click(screen.getByText(task.title));
-    if (['move', 'missing destination', 'conflict'].includes(operation)) {
+    if (['move', 'conflict'].includes(operation)) {
       mutations.mockReturnValueOnce(
         operation === 'move'
           ? Response.json({ ...current, listId: eventId })
@@ -1196,7 +1196,7 @@ it.each(['move', 'missing destination', 'conflict', 'add tag', 'remove tag', 'un
       if (operation === 'move')
         await waitFor(() => expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus());
       else {
-        await screen.findByRole('alert');
+        expect(await screen.findByRole('alert')).toHaveTextContent('This task changed');
         expect(reads.slice(5)).toEqual([taskPath]);
         expect(screen.getByLabelText('Title')).toHaveValue(task.title);
       }
@@ -1281,3 +1281,60 @@ it('refreshes the selected task after deleting its tag before the next edit', as
     [taskPath, 'PATCH', { ...basePatch, title: 'Revised', version: 2 }],
   ]);
 });
+
+it.each(['move', 'tag'])(
+  'reloads organization choices when the %s target disappears',
+  async (operation) => {
+    let missing = false;
+    const reads = await workspace(
+      [task],
+      () => Response.json(task),
+      true,
+      (path) => {
+        if (!missing) return;
+        if (path === '/api/v1/tags' && operation === 'tag') return Response.json({ tags: [] });
+        if (path === '/api/v1/lists' && operation === 'move')
+          return Response.json({
+            lists: [
+              {
+                id: listId,
+                kind: 'inbox',
+                name: 'Inbox',
+                folderId: null,
+                color: null,
+                sortKey: 'a0',
+                version: 1,
+                createdAt: stamp,
+                updatedAt: stamp,
+              },
+            ],
+          });
+      },
+    );
+    clickButton(task.title);
+    missing = true;
+    mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+    if (operation === 'move') {
+      changeField('Move to list', eventId);
+      fireEvent.click(screen.getByRole('button', { name: 'Move', exact: true }));
+    } else {
+      fireEvent.click(screen.getByLabelText('Planning'));
+      clickButton('Save changes');
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'That list or tag no longer exists.',
+    );
+    expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+    expect(screen.queryByText(operation === 'move' ? 'Roadmap' : 'Planning')).toBeNull();
+    expect(reads.slice(5)).toEqual([taskPath, '/api/v1/lists', '/api/v1/folders', '/api/v1/tags']);
+    expect(mutations.mock.calls).toEqual([
+      [
+        taskPath,
+        'PATCH',
+        operation === 'move'
+          ? { version: 1, listId: eventId }
+          : { ...basePatch, tagIds: [eventId] },
+      ],
+    ]);
+  },
+);
