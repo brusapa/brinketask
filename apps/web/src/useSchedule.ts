@@ -166,7 +166,7 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
       date = next.dueDate;
       occurrenceCount = next.occurrenceCount;
     }
-    return { error: null, rule, parsed, dates, completion, from };
+    return { error: null, rule, parsed, dates, completion, from, anchor };
   } catch (e) {
     const error =
       e instanceof RecurrenceExhaustedError

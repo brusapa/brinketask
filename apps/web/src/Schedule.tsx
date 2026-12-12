@@ -14,6 +14,7 @@ import {
   MAX_REMINDER_DAYS_BEFORE,
   DEFAULT_ALLDAY_REMINDER_TIME_STR,
   type WeekdayCode,
+  type ParsedRRule,
   type TaskDto,
   type TaskDateKind,
   type RepeatFrom,
@@ -41,10 +42,45 @@ export function Schedule({
 }) {
   const { t } = useTranslation();
   const { draft: d, update, result } = editor;
-  const weekdayLabel = (day: WeekdayCode) =>
+  const list = new Intl.ListFormat(locale);
+  const weekdayLabel = (day: WeekdayCode, width: 'short' | 'long' = 'short') =>
     Temporal.PlainDate.from('2024-01-01')
       .add({ days: WEEKDAY_TO_ISO[day] - 1 })
-      .toLocaleString(locale, { weekday: 'short' });
+      .toLocaleString(locale, { weekday: width });
+  function summary(rule: ParsedRRule, anchor: Temporal.PlainDate) {
+    const dueBased = result.from === 'due';
+    const ordinal = (n: number) =>
+      t('summary.ordinal', {
+        position: Math.abs(n),
+        direction: n === -1 ? 'last' : n < 0 ? 'backward' : 'forward',
+      });
+    const days =
+      rule.byDay?.map(({ weekday, nth }) => {
+        const day = weekdayLabel(weekday, 'long');
+        return nth ? t('summary.ordinalWeekday', { position: ordinal(nth), weekday: day }) : day;
+      }) ?? rule.byMonthDay?.map((n) => t('summary.monthDay', { position: ordinal(n) }));
+    const implicit = !days && dueBased;
+    return t(`summary.${rule.freq}`, {
+      interval: rule.interval,
+      days: days
+        ? list.format(days)
+        : implicit
+          ? anchor.toLocaleString(locale, { weekday: 'long' })
+          : '',
+      monthDay: t('summary.monthDay', { position: ordinal(anchor.day) }),
+      annualDate: anchor.toLocaleString(locale, { month: 'long', day: 'numeric' }),
+      months: list.format(
+        (rule.byMonth ?? []).map((month) =>
+          anchor.with({ month, day: 1 }).toLocaleString(locale, { month: 'long' }),
+        ),
+      ),
+      shape: days ? 'selected' : implicit ? 'anchor' : 'plain',
+      monthScope: rule.byMonth ? 'selected' : rule.byMonthDay ? 'all' : 'anchor',
+      end: rule.count ? 'count' : rule.until ? 'until' : 'never',
+      total: rule.count ?? 0,
+      until: rule.until?.toLocaleString(locale, { dateStyle: 'medium' }) ?? '',
+    });
+  }
   function select<K extends 'zone' | 'preset' | 'frequency' | 'nth' | 'weekday' | 'end'>(
     key: K,
     options: readonly string[],
@@ -182,7 +218,7 @@ export function Schedule({
               {d.preset === 'monthly_on_weekday' && (
                 <>
                   {select('nth', ['1', '2', '3', '4', '5', '-1'], (s) =>
-                    s === '-1' ? t('schedule.last') : s,
+                    t('schedule.position', { position: Number(s) }),
                   )}
                   {select('weekday', weekdays, (s) => weekdayLabel(s as WeekdayCode))}
                 </>
@@ -211,12 +247,12 @@ export function Schedule({
                     </NativeSelect>
                   </label>
                   {result.parsed && (
-                    <p>
-                      {t(`summary.${result.parsed.freq}`, { count: result.parsed.interval })}{' '}
-                      {result.parsed.byDay?.map((v) => weekdayLabel(v.weekday)).join(', ')}
-                      <br />
-                      {t('schedule.preview', { dates: result.dates.join(' · ') })}
-                    </p>
+                    <>
+                      <p>{summary(result.parsed, result.anchor)}</p>
+                      {result.dates.length > 0 && (
+                        <p>{t('schedule.preview', { dates: list.format(result.dates) })}</p>
+                      )}
+                    </>
                   )}
                 </>
               )}

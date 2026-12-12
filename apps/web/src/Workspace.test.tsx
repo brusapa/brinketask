@@ -490,14 +490,26 @@ async function expectPatch(fields: Record<string, unknown>) {
   );
 }
 it.each([
-  ['daily', 'FREQ=DAILY'],
-  ['weekdays', 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR'],
-  ['weekly', 'FREQ=WEEKLY;BYDAY=TH,FR'],
-  ['monthly_on_day', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=1'],
-  ['monthly_on_weekday', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYDAY=-1TH'],
-  ['yearly', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY'],
-  ['custom', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=FR'],
-])('saves the %s preset', async (preset, rrule) => {
+  ['daily', 'FREQ=DAILY', 'Every day'],
+  [
+    'weekdays',
+    'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+    'Every week on Monday, Tuesday, Wednesday, Thursday, and Friday',
+  ],
+  ['weekly', 'FREQ=WEEKLY;BYDAY=TH,FR', 'Every week on Thursday and Friday'],
+  [
+    'monthly_on_day',
+    'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=1',
+    'Every month on the 1st',
+  ],
+  [
+    'monthly_on_weekday',
+    'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYDAY=-1TH',
+    'Every month on the last Thursday',
+  ],
+  ['yearly', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY', 'Every year on January 1'],
+  ['custom', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=FR', 'Every 2 weeks on Friday'],
+])('saves the %s preset', async (preset, rrule, summary) => {
   await openEditor();
   changeField('Repeat', preset);
   if (preset === 'custom') {
@@ -505,11 +517,18 @@ it.each([
     changeField('Interval', '2');
   }
   if (preset === 'weekly' || preset === 'custom') clickButton('Fri');
-  if (preset === 'monthly_on_weekday') changeField('Position', '-1');
+  if (preset === 'monthly_on_weekday') {
+    expect(screen.getByRole('option', { name: '1st' })).toHaveValue('1');
+    expect(screen.getByRole('option', { name: 'Last' })).toHaveValue('-1');
+    changeField('Position', '-1');
+  }
   if (preset === 'weekdays')
     expect(screen.queryByRole('option', { name: 'Completion' })).toBeNull();
   if (preset === 'daily')
-    expect(screen.getByText(/Upcoming dates:/)).toHaveTextContent('Jan 3, 2026');
+    expect(
+      screen.getByText('Upcoming dates: Jan 1, 2026, Jan 2, 2026, and Jan 3, 2026'),
+    ).toBeVisible();
+  expect(screen.getByText(summary, { exact: true })).toBeVisible();
   await expectPatch({ rrule, repeatFrom: 'due' });
 });
 it.each([
@@ -521,6 +540,11 @@ it.each([
   changeField('Ends', end);
   changeField(label, value);
   changeField('Repeat from', 'completion');
+  expect(
+    screen.getByText(
+      end === 'count' ? 'Every day for 4 occurrences' : 'Every day until Feb 1, 2026',
+    ),
+  ).toBeVisible();
   await expectPatch({ rrule: 'FREQ=DAILY;' + suffix, repeatFrom: 'completion' });
 });
 it('redefines reminders atomically when the date kind changes', async () => {
@@ -751,6 +775,9 @@ it('changes the end of a stored pattern without dropping its selectors', async (
   const rule = 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=4';
   await openEditor({ ...repeating, rrule: rule });
   expect(screen.getByLabelText('Number of occurrences')).toHaveValue(4);
+  expect(
+    screen.getByText('Every year on the 4th Thursday in November for 4 occurrences'),
+  ).toBeVisible();
   changeField('Number of occurrences', '6');
   expect(screen.getByText('Changing the rule or repeat basis restarts this series.')).toBeVisible();
   await expectPatch({ rrule: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=6', repeatFrom: 'due' });

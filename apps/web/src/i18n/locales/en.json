@@ -122,7 +122,6 @@
     "day": "Day of month",
     "nth": "Position",
     "weekday": "Weekday",
-    "last": "Last",
     "end": "Ends",
     "never": "Never",
     "onDate": "On date",
@@ -144,12 +143,16 @@
     "atTime": "Reminder time",
     "remove": "Remove reminder",
     "add": "Add reminder",
-    "fired": "Reminder for {when}"
+    "fired": "Reminder for {when}",
+    "position": "{position, selectordinal, =-1 {Last} one {#st} two {#nd} few {#rd} other {#th}}"
   },
   "summary": {
-    "DAILY": "{count, plural, one {Every day} other {Every # days}}",
-    "WEEKLY": "{count, plural, one {Every week} other {Every # weeks}}",
-    "MONTHLY": "{count, plural, one {Every month} other {Every # months}}",
-    "YEARLY": "{count, plural, one {Every year} other {Every # years}}"
+    "ordinal": "{direction, select, last {last} backward {{position, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}-to-last} other {{position, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}}}",
+    "ordinalWeekday": "the {position} {weekday}",
+    "monthDay": "the {position}",
+    "DAILY": "{interval, plural, one {Every day} other {Every # days}}{end, select, count { for {total, plural, one {# occurrence} other {# occurrences}}} until { until {until}} other {}}",
+    "WEEKLY": "{interval, plural, one {Every week} other {Every # weeks}}{shape, select, plain {} other { on {days}}}{end, select, count { for {total, plural, one {# occurrence} other {# occurrences}}} until { until {until}} other {}}",
+    "MONTHLY": "{interval, plural, one {Every month} other {Every # months}}{shape, select, selected { on {days}} anchor { on {monthDay}} other {}}{end, select, count { for {total, plural, one {# occurrence} other {# occurrences}}} until { until {until}} other {}}",
+    "YEARLY": "{interval, plural, one {Every year} other {Every # years}}{shape, select, selected { on {days}{monthScope, select, selected { in {months}} other { of each month}}} anchor {{monthScope, select, selected { on {monthDay} of {months}} other { on {annualDate}}}} other {}}{end, select, count { for {total, plural, one {# occurrence} other {# occurrences}}} until { until {until}} other {}}"
   }
 }
