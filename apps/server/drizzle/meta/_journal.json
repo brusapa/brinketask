@@ -29,6 +29,13 @@
       "when": 1797022689495,
       "tag": "0003_push_and_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797064742175,
+      "tag": "0004_organization",
+      "breakpoints": true
     }
   ]
 }

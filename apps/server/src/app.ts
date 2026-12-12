@@ -10,6 +10,7 @@ import { summarizeError } from './db/errors.js';
 import type { AppEnv } from './http/env.js';
 import { requireSameOrigin } from './http/origin.js';
 import type { Logger } from './logger.js';
+import { createOrgApiRoutes } from './org/routes.js';
 import { createPushApiRoutes, type PushRoutesDeps } from './push/routes.js';
 import type { SchedulerHealthProbe } from './scheduler/health.js';
 import { dbTimestampToInstant, type InstantClock } from './tasks/clock.js';
@@ -153,6 +154,7 @@ export function createApp({
   });
   if (auth) {
     const taskClock: InstantClock = nowInstant ?? (() => dbTimestampToInstant(auth.now()));
+    api.route('/', createOrgApiRoutes({ db: auth.db, now: taskClock }));
     api.route('/', createTaskApiRoutes({ db: auth.db, now: taskClock }));
     api.route('/', createPushApiRoutes({ db: auth.db, now: taskClock, logger, push }));
   }

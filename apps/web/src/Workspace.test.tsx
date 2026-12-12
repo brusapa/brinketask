@@ -37,6 +37,7 @@ const task: TaskDto = {
   updatedAt: stamp,
   checklist: [],
   reminders: [],
+  tagIds: [],
   subtasks: [],
 };
 const event = {

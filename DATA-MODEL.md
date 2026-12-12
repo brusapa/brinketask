@@ -35,25 +35,28 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 ## Organization
 
 **folders**
-- id, owner_id → users, `name`, `sort_key` (+ conventions)
+- id, owner_id → users, `name` (CHECK trimmed 1..100 chars), `sort_key` (`COLLATE "C"`), `create_fingerprint text null` (+ conventions)
+- Partial index `(owner_id, sort_key) WHERE deleted_at IS NULL`
 
 **lists**
-- id, owner_id → users, `folder_id null` → folders, `name`, `color text null`, `sort_key`
+- id, owner_id → users, `folder_id null` → folders, `name` (CHECK trimmed 1..100 chars), `color text null` (CHECK `#rrggbb` lowercase hex), `sort_key` (`COLLATE "C"`), `create_fingerprint text null`
 - `kind text not null default 'normal'` (normal|inbox); partial UNIQUE (owner_id) WHERE kind='inbox';
-  CHECK (kind <> 'inbox' OR folder_id IS NULL)
+  CHECK (kind <> 'inbox' OR folder_id IS NULL); CHECK (kind <> 'inbox' OR deleted_at IS NULL)
+- Partial indexes `(owner_id, sort_key) WHERE deleted_at IS NULL`, `(folder_id) WHERE deleted_at IS NULL AND folder_id IS NOT NULL`
 
 **list_members** (multi-user from day 1; in the MVP only the owner's row exists)
 - list_id → lists, user_id → users, `role text` (owner|editor|viewer), `created_at`
-- PK(list_id, user_id)
+- PK(list_id, user_id); index `(user_id)`
 - Note: `folders` and list `sort_key` are **per user**; when sharing arrives, the recipient will need their
   own placement → future table `list_placements(user_id, list_id, folder_id, sort_key)`. In the MVP the
   `lists` fields are used (decision to review in phase 2, documented here so it is not forgotten).
 
 **tags**
-- id, owner_id → users, `name`, `color null`; UNIQUE(owner_id, lower(name)) WHERE deleted_at is null
+- id, owner_id → users, `name` (CHECK trimmed 1..100 chars), `color text null` (CHECK `#rrggbb` lowercase hex), `create_fingerprint text null` (+ conventions)
+- Partial UNIQUE `(owner_id, lower(name)) WHERE deleted_at IS NULL`; partial index `(owner_id) WHERE deleted_at IS NULL`
 
 **task_tags**
-- task_id → tasks, tag_id → tags, PK(task_id, tag_id)
+- task_id → tasks (`ON DELETE CASCADE`), tag_id → tags (`ON DELETE CASCADE`), PK(task_id, tag_id); index `(tag_id)`
 
 ## Tasks
 

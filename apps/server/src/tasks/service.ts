@@ -58,9 +58,11 @@ import {
   reminders,
   taskCompletions,
   tasks,
+  taskTags,
   users,
 } from '../db/schema.js';
 import { uuidv7 } from '../db/uuid.js';
+import { lockActiveListsForShare, lockOwnerTagsForShare } from '../org/service.js';
 import {
   dbTimestampToInstant,
   formatDbTimestampIso,
@@ -162,6 +164,7 @@ function toSubtaskDto(
   row: TaskRow,
   checklist: readonly ChecklistItemDto[],
   taskReminders: readonly ReminderDto[],
+  tagIds: readonly string[],
 ): SubtaskDto {
   return {
     id: row.id,
@@ -189,6 +192,7 @@ function toSubtaskDto(
     updatedAt: formatDbTimestampIso(row.updatedAt),
     checklist: [...checklist],
     reminders: [...taskReminders],
+    tagIds: [...tagIds],
   };
 }
 
@@ -197,9 +201,10 @@ function toTaskDto(
   subtasks: readonly SubtaskDto[],
   checklist: readonly ChecklistItemDto[],
   taskReminders: readonly ReminderDto[],
+  tagIds: readonly string[],
 ): TaskDto {
   return {
-    ...toSubtaskDto(row, checklist, taskReminders),
+    ...toSubtaskDto(row, checklist, taskReminders, tagIds),
     subtasks: [...subtasks],
   };
 }
@@ -315,7 +320,7 @@ export async function hydrateTasks(
 
   const allTaskIds = [...topIds, ...subRows.map((s) => s.id)];
 
-  const [allChecklistRows, allReminderRows] = await Promise.all([
+  const [allChecklistRows, allReminderRows, allTaskTagRows] = await Promise.all([
     tx
       .select({ item: checklistItems })
       .from(checklistItems)
@@ -348,6 +353,21 @@ export async function hydrateTasks(
         ),
       )
       .orderBy(asc(reminders.createdAt), asc(reminders.id)),
+    tx
+      .select({ taskId: taskTags.taskId, tagId: taskTags.tagId })
+      .from(taskTags)
+      .innerJoin(tasks, eq(tasks.id, taskTags.taskId))
+      .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
+      .innerJoin(lists, eq(lists.id, tasks.listId))
+      .where(
+        and(
+          inArray(taskTags.taskId, allTaskIds),
+          isNull(tasks.deletedAt),
+          eq(listMembers.userId, userId),
+          isNull(lists.deletedAt),
+        ),
+      )
+      .orderBy(asc(taskTags.tagId)),
   ]);
   const allChecklist = allChecklistRows.map((r) => r.item);
   const allReminders = allReminderRows.map((r) => r.reminder);
@@ -366,12 +386,24 @@ export async function hydrateTasks(
     remindersByTask.set(row.taskId, arr);
   }
 
+  const tagIdsByTask = new Map<string, string[]>();
+  for (const row of allTaskTagRows) {
+    const arr = tagIdsByTask.get(row.taskId) ?? [];
+    arr.push(row.tagId);
+    tagIdsByTask.set(row.taskId, arr);
+  }
+
   const subtasksByParent = new Map<string, SubtaskDto[]>();
   for (const sub of subRows) {
     if (sub.parentId === null) continue;
     const arr = subtasksByParent.get(sub.parentId) ?? [];
     arr.push(
-      toSubtaskDto(sub, checklistByTask.get(sub.id) ?? [], remindersByTask.get(sub.id) ?? []),
+      toSubtaskDto(
+        sub,
+        checklistByTask.get(sub.id) ?? [],
+        remindersByTask.get(sub.id) ?? [],
+        tagIdsByTask.get(sub.id) ?? [],
+      ),
     );
     subtasksByParent.set(sub.parentId, arr);
   }
@@ -382,6 +414,7 @@ export async function hydrateTasks(
       subtasksByParent.get(row.id) ?? [],
       checklistByTask.get(row.id) ?? [],
       remindersByTask.get(row.id) ?? [],
+      tagIdsByTask.get(row.id) ?? [],
     ),
   );
 }
@@ -505,6 +538,8 @@ async function findVisibleReminderById(
 }
 
 function computeCreateTaskFingerprint(input: CreateTaskInput): string {
+  const sortedTagIds = input.tagIds && input.tagIds.length > 0 ? [...input.tagIds].sort() : null;
+  // Omit `tagIds` when empty/absent to preserve byte-for-byte compatibility with pre-0004 fingerprints.
   const canonical = {
     listId: input.listId ?? null,
     parentId: input.parentId,
@@ -538,6 +573,7 @@ function computeCreateTaskFingerprint(input: CreateTaskInput): string {
             atTime: r.atTime !== null ? normalizeWallClockTime(r.atTime) : null,
           },
     ),
+    ...(sortedTagIds !== null ? { tagIds: sortedTagIds } : {}),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
@@ -609,6 +645,11 @@ export async function getTaskById(db: Db, userId: string, taskId: string): Promi
   );
 }
 
+async function getBackendPid(tx: Tx): Promise<number> {
+  const [row] = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+  return Number(row!.pid);
+}
+
 /**
  * Narrowly scoped test-only hooks for deterministic concurrency tests on `createTask` retry paths.
  * Production callers never pass this argument, keeping it completely inert in production.
@@ -624,6 +665,11 @@ export interface CreateTaskTestHooks {
    * hits the `tasks_pkey` unique-violation recovery path.
    */
   skipPreWriteRetryLookup?: boolean;
+  /**
+   * Invoked inside the write transaction immediately after acquiring `lists FOR SHARE` and before
+   * inserting the task (for deterministic concurrent delete-list vs create-task tests).
+   */
+  afterListLock?: (holderPid: number) => Promise<void> | void;
 }
 
 /**
@@ -704,6 +750,9 @@ export async function createTask(
 
   const attempt = async (): Promise<{ task: TaskDto; created: boolean }> => {
     return db.transaction(async (tx) => {
+      // Global lock order: users -> lists (FOR SHARE) -> tags (FOR SHARE) -> parent task (FOR SHARE).
+      const userSettings = await readUserSettingsForShare(tx, userId);
+
       let resolvedListId: string;
 
       if (input.parentId !== null) {
@@ -714,14 +763,36 @@ export async function createTask(
             AND lm.user_id = ${userId}
             AND l.deleted_at IS NULL
         )`;
+        const [parentMeta] = await tx
+          .select({ listId: tasks.listId })
+          .from(tasks)
+          .where(and(eq(tasks.id, input.parentId), isNull(tasks.deletedAt), membershipCondition))
+          .limit(1);
+        if (!parentMeta) throw notFound();
+
+        const lockedLists = await lockActiveListsForShare(tx, userId, [parentMeta.listId], true);
+        if (testHooks?.afterListLock) {
+          await testHooks.afterListLock(await getBackendPid(tx));
+        }
+        const listInfo = lockedLists.get(parentMeta.listId)!;
+
+        if (input.tagIds && input.tagIds.length > 0) {
+          await lockOwnerTagsForShare(tx, listInfo.ownerId, input.tagIds);
+        }
+
         const [parent] = await tx
           .select()
           .from(tasks)
-          .where(and(eq(tasks.id, input.parentId), isNull(tasks.deletedAt), membershipCondition))
+          .where(
+            and(
+              eq(tasks.id, input.parentId),
+              eq(tasks.listId, parentMeta.listId),
+              isNull(tasks.deletedAt),
+            ),
+          )
           .for('share')
           .limit(1);
         if (!parent) throw notFound();
-        await assertListMembership(tx, userId, parent.listId, true);
         if (input.listId !== undefined && input.listId !== parent.listId) {
           throw badRequest('subtask_list_mismatch');
         }
@@ -736,8 +807,16 @@ export async function createTask(
         if (input.listId === undefined) {
           throw badRequest('list_id_required');
         }
-        await assertListMembership(tx, userId, input.listId, true);
+        const lockedLists = await lockActiveListsForShare(tx, userId, [input.listId], true);
+        if (testHooks?.afterListLock) {
+          await testHooks.afterListLock(await getBackendPid(tx));
+        }
+        const listInfo = lockedLists.get(input.listId)!;
         resolvedListId = input.listId;
+
+        if (input.tagIds && input.tagIds.length > 0) {
+          await lockOwnerTagsForShare(tx, listInfo.ownerId, input.tagIds);
+        }
       }
 
       // Validate recurrence satisfiability and reminder compatibility before touching the DB.
@@ -752,7 +831,6 @@ export async function createTask(
         mapDomainError(err);
       }
 
-      const userSettings = await readUserSettingsForShare(tx, userId);
       const nowTs = instantToDbTimestamp(now);
       const sortKey = input.sortKey ?? (await nextTaskSortKey(tx, resolvedListId, input.parentId));
       const normalizedDueTime =
@@ -792,6 +870,13 @@ export async function createTask(
         })
         .returning();
       if (!inserted) throw new Error('task insert returned no row');
+
+      // Insert optional initial task tags.
+      if (input.tagIds && input.tagIds.length > 0) {
+        await tx
+          .insert(taskTags)
+          .values(input.tagIds.map((tagId) => ({ taskId: inserted.id, tagId })));
+      }
 
       // Insert optional initial checklist items.
       if (input.checklist && input.checklist.length > 0) {
@@ -927,27 +1012,67 @@ export async function updateTask(
   now: Temporal.Instant,
 ): Promise<TaskDto> {
   return db.transaction(async (tx) => {
+    // Global lock order: users -> lists (FOR SHARE, sorted) -> tags (FOR SHARE, sorted)
+    // -> target task (FOR UPDATE) -> subtasks (FOR UPDATE) -> reminder_jobs -> deliveries.
+    const userSettings = await readUserSettingsForShare(tx, userId);
+
+    const membershipCondition = sql`EXISTS (
+      SELECT 1 FROM list_members lm
+      JOIN lists l ON l.id = lm.list_id
+      WHERE lm.list_id = ${tasks.listId}
+        AND lm.user_id = ${userId}
+        AND l.deleted_at IS NULL
+    )`;
+    const [taskMeta] = await tx
+      .select({ listId: tasks.listId, parentId: tasks.parentId })
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
+      .limit(1);
+    if (!taskMeta) throw notFound();
+
+    if (
+      input.listId !== undefined &&
+      input.listId !== taskMeta.listId &&
+      taskMeta.parentId !== null
+    ) {
+      throw badRequest('cannot_move_subtask_independently');
+    }
+
+    const listsToLock =
+      input.listId !== undefined && input.listId !== taskMeta.listId
+        ? [taskMeta.listId, input.listId]
+        : [taskMeta.listId];
+    const lockedLists = await lockActiveListsForShare(tx, userId, listsToLock, true);
+    const sourceListOwnerId = lockedLists.get(taskMeta.listId)!.ownerId;
+    const targetListIdForTags = input.listId ?? taskMeta.listId;
+    const targetListOwnerId = lockedLists.get(targetListIdForTags)!.ownerId;
+
+    if (input.tagIds !== undefined && input.tagIds.length > 0) {
+      await lockOwnerTagsForShare(tx, targetListOwnerId, input.tagIds);
+    }
+
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
-    if (task.version !== input.version) {
+    if (task.listId !== taskMeta.listId || task.version !== input.version) {
       throw conflict('version_conflict', { currentVersion: task.version });
     }
 
-    const userSettings = await readUserSettingsForShare(tx, userId);
     const nowTs = instantToDbTimestamp(now);
 
-    // List move validation + lock subtasks if moving a parent.
+    // List move validation + lock all subtasks (active and soft-deleted) if moving a parent.
     let nextListId = task.listId;
+    const isMovingList = input.listId !== undefined && input.listId !== task.listId;
     let lockedSubtasksForMove: TaskRow[] = [];
-    if (input.listId !== undefined && input.listId !== task.listId) {
+    if (isMovingList) {
       if (task.parentId !== null) {
         throw badRequest('cannot_move_subtask_independently');
       }
-      await assertListMembership(tx, userId, input.listId, true);
-      nextListId = input.listId;
+      nextListId = input.listId!;
+      // Lock every child (including soft-deleted ones) in ascending id order because the
+      // composite FK `tasks_parent_id_list_id_fkey ON UPDATE CASCADE` moves all of them.
       lockedSubtasksForMove = await tx
         .select()
         .from(tasks)
-        .where(and(eq(tasks.parentId, task.id), isNull(tasks.deletedAt)))
+        .where(eq(tasks.parentId, task.id))
         .orderBy(asc(tasks.id))
         .for('update');
     }
@@ -1147,6 +1272,12 @@ export async function updateTask(
 
     const nextDueAt = computeDueAtDb(nextDateKind, nextDueDate, nextDueTime, nextTimeZone);
     const nextVersion = task.version + 1;
+    const nextSortKey =
+      input.sortKey !== undefined
+        ? input.sortKey
+        : isMovingList
+          ? await nextTaskSortKey(tx, nextListId, null)
+          : task.sortKey;
 
     const [updated] = await tx
       .update(tasks)
@@ -1155,7 +1286,7 @@ export async function updateTask(
         description: input.description ?? task.description,
         priority: input.priority ?? task.priority,
         listId: nextListId,
-        sortKey: input.sortKey ?? task.sortKey,
+        sortKey: nextSortKey,
         dateKind: nextDateKind,
         dueDate: nextDueDate,
         dueTime: nextDueTime,
@@ -1172,15 +1303,44 @@ export async function updateTask(
       .returning();
     if (!updated) throw notFound();
 
-    // Bump version/updatedAt on moved subtasks (composite FK ON UPDATE CASCADE already moved list_id).
-    if (lockedSubtasksForMove.length > 0) {
+    // Replace parent task tags when explicitly provided.
+    if (input.tagIds !== undefined) {
+      await tx.delete(taskTags).where(eq(taskTags.taskId, task.id));
+      if (input.tagIds.length > 0) {
+        await tx.insert(taskTags).values(input.tagIds.map((tagId) => ({ taskId: task.id, tagId })));
+      }
+    }
+
+    // On cross-owner moves, strip tags not owned by the target list owner from the parent (when
+    // tagIds was omitted) and from every moved child (active and soft-deleted), regardless of
+    // whether tagIds was sent for the parent.
+    if (isMovingList && targetListOwnerId !== sourceListOwnerId) {
+      const crossOwnerCleanupTaskIds = [
+        ...(input.tagIds === undefined ? [task.id] : []),
+        ...lockedSubtasksForMove.map((s) => s.id),
+      ];
+      if (crossOwnerCleanupTaskIds.length > 0) {
+        await tx
+          .delete(taskTags)
+          .where(
+            and(
+              inArray(taskTags.taskId, crossOwnerCleanupTaskIds),
+              sql`EXISTS (SELECT 1 FROM tags tg WHERE tg.id = ${taskTags.tagId} AND tg.owner_id <> ${targetListOwnerId})`,
+            ),
+          );
+      }
+    }
+
+    // Bump version/updatedAt on moved active subtasks (composite FK ON UPDATE CASCADE already moved list_id).
+    const activeMovedSubtasks = lockedSubtasksForMove.filter((s) => s.deletedAt === null);
+    if (activeMovedSubtasks.length > 0) {
       await tx
         .update(tasks)
         .set({ updatedAt: nowTs, version: sql`${tasks.version} + 1` })
         .where(
           inArray(
             tasks.id,
-            lockedSubtasksForMove.map((s) => s.id),
+            activeMovedSubtasks.map((s) => s.id),
           ),
         );
     }
@@ -1265,18 +1425,61 @@ export async function deleteTask(
   });
 }
 
+/** Narrowly scoped test-only hooks for deterministic concurrency tests on `restoreTask`. */
+export interface RestoreTaskTestHooks {
+  /** Invoked inside the write transaction immediately after acquiring `lists FOR SHARE`. */
+  afterListLock?: (holderPid: number) => Promise<void> | void;
+}
+
 export async function restoreTask(
   db: Db,
   userId: string,
   taskId: string,
   input: RestoreTaskInput,
   now: Temporal.Instant,
+  testHooks?: RestoreTaskTestHooks,
 ): Promise<TaskDto> {
   return db.transaction(async (tx) => {
+    // Global lock order: users -> lists (FOR SHARE) -> parent task (FOR SHARE)
+    // -> target task (FOR UPDATE) -> deleted subtasks (FOR UPDATE) -> reminder_jobs -> deliveries.
+    const userSettings = await readUserSettingsForShare(tx, userId);
+
+    const membershipCondition = sql`EXISTS (
+      SELECT 1 FROM list_members lm
+      JOIN lists l ON l.id = lm.list_id
+      WHERE lm.list_id = ${tasks.listId}
+        AND lm.user_id = ${userId}
+        AND l.deleted_at IS NULL
+    )`;
+    const [taskMeta] = await tx
+      .select({ listId: tasks.listId, parentId: tasks.parentId })
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), membershipCondition))
+      .limit(1);
+    if (!taskMeta) throw notFound();
+
+    await lockActiveListsForShare(tx, userId, [taskMeta.listId], true);
+    if (testHooks?.afterListLock) {
+      await testHooks.afterListLock(await getBackendPid(tx));
+    }
+
+    let parent: { id: string; deletedAt: Date | null } | undefined;
+    if (taskMeta.parentId !== null) {
+      [parent] = await tx
+        .select({ id: tasks.id, deletedAt: tasks.deletedAt })
+        .from(tasks)
+        .where(eq(tasks.id, taskMeta.parentId))
+        .for('share')
+        .limit(1);
+    }
+
     const task = await lockMemberTask(tx, userId, taskId, {
       includeDeleted: true,
       requireWrite: true,
     });
+    if (task.listId !== taskMeta.listId) {
+      throw conflict('version_conflict', { currentVersion: task.version });
+    }
     if (task.deletedAt === null) {
       throw conflict('cannot_restore');
     }
@@ -1288,18 +1491,11 @@ export async function restoreTask(
     }
 
     if (task.parentId !== null) {
-      const [parent] = await tx
-        .select({ deletedAt: tasks.deletedAt })
-        .from(tasks)
-        .where(eq(tasks.id, task.parentId))
-        .for('share')
-        .limit(1);
       if (!parent || parent.deletedAt !== null) {
         throw conflict('cannot_restore');
       }
     }
 
-    const userSettings = await readUserSettingsForShare(tx, userId);
     const nowTs = instantToDbTimestamp(now);
 
     const deletedSubtasks =

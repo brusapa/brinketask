@@ -2232,11 +2232,12 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(moveRes.status).toBe(200);
     await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist`, { text: 'Private item' });
 
-    // Invoking hydrateTasks directly as Bob with the pre-move row returns NO subtasks, checklist, or reminders.
+    // Invoking hydrateTasks directly as Bob with the pre-move row returns NO subtasks, checklist, reminders, or tags.
     const [forBob] = await hydrateTasks(db, bob.id, [preMoveRow!]);
     expect(forBob?.subtasks).toEqual([]);
     expect(forBob?.checklist).toEqual([]);
     expect(forBob?.reminders).toEqual([]);
+    expect(forBob?.tagIds).toEqual([]);
 
     // Invoking hydrateTasks as Alice returns all child rows.
     const [forAlice] = await hydrateTasks(db, alice.id, [preMoveRow!]);

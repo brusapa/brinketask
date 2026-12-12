@@ -48,7 +48,7 @@ export interface TaskRoutesDeps {
   readonly now: InstantClock;
 }
 
-function requireUserId(c: Context<AppEnv>): string {
+export function requireUserId(c: Context<AppEnv>): string {
   const session = c.get('session');
   if (!session) {
     throw new ApiError(401, 'unauthenticated');
@@ -56,7 +56,7 @@ function requireUserId(c: Context<AppEnv>): string {
   return session.user.id;
 }
 
-function parseUuidParam(raw: string): string {
+export function parseUuidParam(raw: string): string {
   const parsed = uuidSchema.safeParse(raw);
   if (!parsed.success) {
     throw badRequest('invalid_uuid');
@@ -64,7 +64,7 @@ function parseUuidParam(raw: string): string {
   return parsed.data;
 }
 
-async function parseJsonBody<T>(c: Context<AppEnv>, schema: z.ZodType<T>): Promise<T> {
+export async function parseJsonBody<T>(c: Context<AppEnv>, schema: z.ZodType<T>): Promise<T> {
   let raw: unknown;
   try {
     raw = await c.req.json();
@@ -79,7 +79,7 @@ async function parseJsonBody<T>(c: Context<AppEnv>, schema: z.ZodType<T>): Promi
   return parsed.data;
 }
 
-async function parseOptionalDeleteVersion(c: Context<AppEnv>): Promise<number | undefined> {
+export async function parseOptionalDeleteVersion(c: Context<AppEnv>): Promise<number | undefined> {
   const queryVersion = c.req.query('version');
   if (queryVersion !== undefined) {
     if (!/^\d+$/.test(queryVersion)) {
