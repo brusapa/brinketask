@@ -88,6 +88,10 @@ record_pocket_id_version() {
 ensure_state() {
   check_volume_secrets
   check_pocket_id_version
+  # Fail before any state is created or rewritten: node is needed to generate or restore the VAPID key pair.
+  if [ ! -s "$STATE_DIR/vapid-private-key" ] || [ ! -s "$STATE_DIR/vapid-public-key" ]; then
+    require_commands node
+  fi
   umask 077
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
