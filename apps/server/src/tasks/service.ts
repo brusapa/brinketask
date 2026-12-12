@@ -56,7 +56,6 @@ import {
   notificationDeliveries,
   reminderJobs,
   reminders,
-  tags,
   taskCompletions,
   tasks,
   taskTags,
@@ -357,14 +356,12 @@ export async function hydrateTasks(
     tx
       .select({ taskId: taskTags.taskId, tagId: taskTags.tagId })
       .from(taskTags)
-      .innerJoin(tags, eq(tags.id, taskTags.tagId))
       .innerJoin(tasks, eq(tasks.id, taskTags.taskId))
       .innerJoin(listMembers, eq(listMembers.listId, tasks.listId))
       .innerJoin(lists, eq(lists.id, tasks.listId))
       .where(
         and(
           inArray(taskTags.taskId, allTaskIds),
-          isNull(tags.deletedAt),
           isNull(tasks.deletedAt),
           eq(listMembers.userId, userId),
           isNull(lists.deletedAt),
