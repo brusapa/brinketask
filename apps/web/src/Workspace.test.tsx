@@ -705,3 +705,19 @@ it('changes the end of a stored pattern without dropping its selectors', async (
   expect(screen.getByText('Changing the rule or repeat basis restarts this series.')).toBeVisible();
   await expectPatch({ rrule: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=6', repeatFrom: 'due' });
 });
+it('limits custom weekday selection and interval bounds to the frequency', async () => {
+  await openEditor();
+  changeField('Repeat', 'custom');
+  expect(screen.queryByText('Days of the week')).toBeNull();
+  changeField('Frequency', 'WEEKLY');
+  clickButton('Fri');
+  changeField('Frequency', 'MONTHLY');
+  expect(screen.queryByText('Days of the week')).toBeNull();
+  changeField('Frequency', 'WEEKLY');
+  expect(screen.getByRole('button', { name: 'Fri' })).toHaveAttribute('aria-pressed', 'false');
+  clickButton('Mon');
+  changeField('Frequency', 'YEARLY');
+  expect(screen.queryByText('Days of the week')).toBeNull();
+  expect(screen.getByLabelText('Interval')).toHaveAttribute('max', '200');
+  await expectPatch({ rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY', repeatFrom: 'due' });
+});

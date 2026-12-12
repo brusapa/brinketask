@@ -6,6 +6,10 @@ import {
   normalizeRegionTimeZone,
   WEEKDAY_TO_ISO,
   MAX_REMINDERS_PER_TASK,
+  MAX_RRULE_COUNT,
+  MAX_RRULE_INTERVAL_BY_FREQ,
+  MAX_REMINDER_OFFSET_MINUTES,
+  MAX_REMINDER_DAYS_BEFORE,
   DEFAULT_ALLDAY_REMINDER_TIME_STR,
   type WeekdayCode,
   type TaskDto,
@@ -47,7 +51,12 @@ export function Schedule({
     return (
       <label>
         {t(`schedule.${key as 'preset'}`)}
-        <NativeSelect value={d[key]} onChange={(e) => update({ [key]: e.target.value })}>
+        <NativeSelect
+          value={d[key]}
+          onChange={(e) =>
+            update({ [key]: e.target.value, ...(key === 'frequency' ? { days: [] } : {}) })
+          }
+        >
           {options.map((o) => (
             <option key={o} value={o}>
               {label(o)}
@@ -118,10 +127,10 @@ export function Schedule({
               {d.preset === 'custom' && (
                 <>
                   {select('frequency', ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'], option)}
-                  {input('interval', 'number', 999)}
+                  {input('interval', 'number', MAX_RRULE_INTERVAL_BY_FREQ[d.frequency])}
                 </>
               )}
-              {(d.preset === 'weekly' || d.preset === 'custom') && (
+              {(d.preset === 'weekly' || (d.preset === 'custom' && d.frequency === 'WEEKLY')) && (
                 <fieldset>
                   <legend>{t('schedule.daysOfWeek')}</legend>
                   <div className="flex flex-wrap gap-1">
@@ -164,7 +173,7 @@ export function Schedule({
                         ? t('schedule.onDate')
                         : option(s),
                   )}
-                  {d.end === 'count' && input('count', 'number', 10000)}
+                  {d.end === 'count' && input('count', 'number', MAX_RRULE_COUNT)}
                   {d.end === 'until' && input('until', 'date')}
                   <label>
                     {t('schedule.from')}
@@ -212,7 +221,11 @@ export function Schedule({
                       required
                       type="number"
                       min={0}
-                      max={d.kind === 'datetime' ? 525600 / units[r.unit] : 365}
+                      max={
+                        d.kind === 'datetime'
+                          ? MAX_REMINDER_OFFSET_MINUTES / units[r.unit]
+                          : MAX_REMINDER_DAYS_BEFORE
+                      }
                       value={r.amount}
                       onChange={(e) => change({ amount: e.target.value })}
                     />

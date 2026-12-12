@@ -83,7 +83,7 @@ function ruleFor(d: Draft, task: TaskDto) {
         preset: d.preset,
         freq: d.frequency,
         interval: Number(d.interval),
-        byDay: d.days.map((weekday) => ({ weekday })),
+        ...(d.frequency === 'WEEKLY' ? { byDay: d.days.map((weekday) => ({ weekday })) } : {}),
       };
       break;
     case 'weekly':
