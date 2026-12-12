@@ -14,6 +14,7 @@ export default defineConfig({
     conditions: ['@brinketask/source', ...defaultClientConditions],
   },
   server: {
+    headers: { 'Service-Worker-Allowed': '/' },
     port: 5173,
     proxy: {
       '/api': apiTarget,
@@ -22,6 +23,7 @@ export default defineConfig({
       '/auth': apiTarget,
     },
   },
+  worker: { rollupOptions: { output: { entryFileNames: 'sw.js' } } },
   build: { sourcemap: true },
   test: {
     environment: 'jsdom',
