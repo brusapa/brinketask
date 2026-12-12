@@ -126,7 +126,7 @@ try {
   const options = page.getByLabel('Options for Roadmap');
   await options.press('Enter');
   await button('Move up').press('Enter');
-  await expect(button('Roadmap')).toBeEnabled();
+  await expect(options).toBeFocused();
   await expect.poll(() => lists.filter((l) => l.kind === 'normal')[0].name).toBe('Roadmap');
   assert.deepEqual(
     writes.map(([kind, method]) => [kind, method]),

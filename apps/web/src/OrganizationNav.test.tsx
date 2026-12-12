@@ -68,9 +68,9 @@ function calls() {
     init?.body ? (JSON.parse(init.body as string) as unknown) : undefined,
   ]);
 }
-function reload() {
+function reload(data = org) {
   for (const key of ['lists', 'folders', 'tags'] as const)
-    fetcher.mockResolvedValueOnce(Response.json({ [key]: org[key] }));
+    fetcher.mockResolvedValueOnce(Response.json({ [key]: data[key] }));
 }
 const reads = ['lists', 'folders', 'tags'].map((k) => ['/api/v1/' + k, 'GET', undefined]);
 it.each(['folders', 'lists', 'tags'] as const)(
@@ -178,3 +178,52 @@ it.each([
     ]);
   },
 );
+
+it('dismisses options on Escape, outside pointer-down and focus leaving the menu', async () => {
+  await mount();
+  const summary = screen.getByLabelText('Options for Reading');
+  const menu = summary.closest('details')!;
+  const edit = within(menu).getByRole('button', { name: 'Edit', hidden: true });
+  fireEvent.click(summary);
+  edit.focus();
+  fireEvent.keyDown(edit, { key: 'Escape' });
+  expect(menu.open).toBe(false);
+  expect(summary).toHaveFocus();
+  fireEvent.click(summary);
+  fireEvent.pointerDown(edit);
+  expect(menu.open).toBe(true);
+  fireEvent.pointerDown(document.body);
+  expect(menu.open).toBe(false);
+  fireEvent.click(summary);
+  summary.focus();
+  edit.focus();
+  expect(menu.open).toBe(true);
+  button('Inbox').focus();
+  expect(menu.open).toBe(false);
+  expect(calls()).toEqual([]);
+});
+
+it.each([
+  ['Move up', 1],
+  ['Move down', 3],
+] as const)('keeps focus on the moved summary after %s', async (label, index) => {
+  await mount();
+  const reading = org.lists[2]!;
+  const pending = Promise.withResolvers<Response>();
+  fetcher.mockReturnValueOnce(pending.promise);
+  action(reading.name, label);
+  const summary = screen.getByLabelText('Options for Reading');
+  expect(summary).toHaveFocus();
+  const sortKey = label === 'Move up' ? 'a0' : 'a4';
+  const lists = org.lists.filter((list) => list.id !== reading.id);
+  const moved = { ...reading, sortKey, version: 5 };
+  lists.splice(index, 0, moved);
+  reload({ ...org, lists });
+  pending.resolve(Response.json(moved));
+  await screen.findByText('Changes saved');
+  expect(summary).toHaveFocus();
+  expect(calls()).toEqual([
+    ['/api/v1/lists/' + reading.id, 'PATCH', { version: 4, sortKey }],
+    ...reads,
+  ]);
+});

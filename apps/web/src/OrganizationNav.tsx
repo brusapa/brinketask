@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDown,
@@ -59,6 +59,22 @@ export function OrganizationNav({
   const [fieldError, invalid] = useState('');
   const [pending, setPending] = useState<{ fingerprint: string; id: string }>();
   const [drag, setDrag] = useState<string>();
+  const nav = useRef<HTMLElement>(null);
+  const reorderFocus = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (reorderFocus.current) {
+      document.getElementById(reorderFocus.current)?.focus();
+      reorderFocus.current = undefined;
+    }
+  }, [org]);
+  useEffect(() => {
+    function closeOutside(event: PointerEvent) {
+      const menu = nav.current?.querySelector<HTMLDetailsElement>('details[open]');
+      if (menu && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    }
+    document.addEventListener('pointerdown', closeOutside, true);
+    return () => document.removeEventListener('pointerdown', closeOutside, true);
+  }, []);
   function open(value: Editor) {
     setPending(undefined);
     invalid('');
@@ -257,8 +273,21 @@ export function OrganizationNav({
           <span className="flex min-w-0 flex-1 items-center gap-2 px-3">{label}</span>
         )}
         {!inbox && (
-          <details className="relative" name="organization-options">
+          <details
+            className="relative"
+            name="organization-options"
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape' || !e.currentTarget.open) return;
+              e.preventDefault();
+              e.currentTarget.open = false;
+              e.currentTarget.querySelector('summary')?.focus();
+            }}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+            }}
+          >
             <summary
+              id={'options-' + kind + '-' + row.id}
               className="grid size-8 cursor-pointer place-items-center rounded"
               aria-label={t('org.options', { name: row.name })}
             >
@@ -288,7 +317,7 @@ export function OrganizationNav({
                     onClick={(e) => {
                       const menu = e.currentTarget.closest('details')!;
                       menu.open = false;
-                      menu.querySelector('summary')?.focus();
+                      reorderFocus.current = menu.querySelector('summary')!.id;
                       reorder(kind, siblings, index, index + delta);
                     }}
                   >
@@ -308,7 +337,7 @@ export function OrganizationNav({
   const row = editor?.row;
   const color = row && 'color' in row ? row.color : null;
   return (
-    <nav aria-label={t('shell.lists')}>
+    <nav ref={nav} aria-label={t('shell.lists')}>
       <div className="flex items-center">
         <h2 className="flex-1">{t('shell.lists')}</h2>
         {add('folders')}
