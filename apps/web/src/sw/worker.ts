@@ -3,6 +3,10 @@ import { handleClick, notification } from './logic';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
 const origin = worker.location.origin;
+// With no fetch handler or cache, an updated worker can take control of open pages immediately.
+worker.addEventListener('install', (event) => event.waitUntil(worker.skipWaiting()));
+worker.addEventListener('activate', (event) => event.waitUntil(worker.clients.claim()));
+
 worker.addEventListener('push', (event) => {
   const { title, options } = notification(
     event.data?.text(),
