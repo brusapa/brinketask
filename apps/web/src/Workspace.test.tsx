@@ -1441,7 +1441,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
   }
 });
 
-it('appends completed entries and restarts at page one after invalid_cursor', async () => {
+it('refreshes only unpaged completion history and restarts after invalid_cursor', async () => {
   const path = '/api/v1/views/completed';
   const entry = {
     id: eventId,
@@ -1461,8 +1461,11 @@ it('appends completed entries and restarts at page one after invalid_cursor', as
     completedBy: listId,
     tagIds: [],
   };
+  const refresh = Promise.withResolvers<Response>();
+  let refreshing = false;
   const reads = await workspace([], undefined, false, (url) => {
-    if (url === path) return Response.json({ items: [entry], nextCursor: 'page+2' });
+    if (url === path)
+      return refreshing ? refresh.promise : Response.json({ items: [entry], nextCursor: 'page+2' });
     if (url === path + '?cursor=page%2B2')
       return Response.json({
         items: [{ ...entry, id: taskId, title: 'Older entry' }],
@@ -1473,15 +1476,35 @@ it('appends completed entries and restarts at page one after invalid_cursor', as
   });
   const start = reads.length;
   fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
-  await screen.findByText('First entry');
+  const first = await screen.findByRole('button', { name: 'First entry' });
+  first.focus();
+  refreshing = true;
+  showTab();
+  try {
+    expect(first).toHaveFocus();
+  } finally {
+    await act(async () =>
+      refresh.resolve(
+        Response.json({ items: [{ ...entry, title: 'Updated entry' }], nextCursor: 'page+2' }),
+      ),
+    );
+    refreshing = false;
+  }
+  expect(first).toHaveTextContent('Updated entry');
+  expect(first).toHaveFocus();
   expect(screen.queryByLabelText('Sort by')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
-  await screen.findByText('Older entry');
+  const older = await screen.findByRole('button', { name: 'Older entry' });
+  older.focus();
+  showTab();
+  expect(older).toHaveFocus();
+  expect(reads.slice(start)).toEqual([path, path, path + '?cursor=page%2B2']);
   expect(screen.getAllByText('Recurring')).toHaveLength(2);
   fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
   await screen.findByText('Completion history changed. Showing the first page.');
   expect(screen.queryByText('Older entry')).toBeNull();
   expect(reads.slice(start)).toEqual([
+    path,
     path,
     path + '?cursor=page%2B2',
     path + '?cursor=expired',

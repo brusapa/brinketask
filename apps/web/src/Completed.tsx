@@ -7,10 +7,12 @@ import { ApiError, get } from './api/tasks';
 import { instantLabel } from './view-format';
 
 export function Completed({
+  revision,
   profile,
   expired,
   open,
 }: {
+  revision: number;
   profile: Me;
   expired: () => void;
   open: (task: TaskDto) => void;
@@ -18,6 +20,9 @@ export function Completed({
   const { t } = useTranslation();
   const [page, setPage] = useState<CompletedViewResponse>();
   const [cursor, setCursor] = useState<string>();
+  // Preserve the cursor chain once the reader starts loading older entries.
+  const firstPageRevision = cursor === undefined ? revision : undefined;
+  const [loadedRevision, setLoadedRevision] = useState<number>();
   const [attempt, retry] = useState(0);
   const [error, setError] = useState('');
   const [reset, setReset] = useState(false);
@@ -28,11 +33,14 @@ export function Completed({
     async function read() {
       try {
         const result = await completed(cursor);
-        if (live)
+        if (live) {
+          setLoadedRevision(firstPageRevision);
+          setError('');
           setPage((previous) => ({
             ...result,
             items: cursor ? [...previous!.items, ...result.items] : result.items,
           }));
+        }
       } catch (e) {
         if (!live) return;
         if (cursor && e instanceof ApiError && e.status === 400 && e.code === 'invalid_cursor') {
@@ -50,7 +58,7 @@ export function Completed({
     return () => {
       live = false;
     };
-  }, [cursor, attempt, expired, t]);
+  }, [cursor, firstPageRevision, attempt, expired, t]);
   useEffect(() => {
     if (!selected) return;
     let live = true;
@@ -80,7 +88,7 @@ export function Completed({
               ? t('views.emptyCompleted')
               : ''}
       </p>
-      <ul>
+      <ul aria-busy={busy || (!error && firstPageRevision !== loadedRevision)}>
         {page?.items.map((item) => (
           <li key={item.id} className="border-b py-2">
             <Button

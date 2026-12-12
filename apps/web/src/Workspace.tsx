@@ -1,17 +1,16 @@
-import { Completed } from './Completed';
-import type { SmartView } from './api/views';
-import { Button } from '@/components/ui/button';
-import { NativeSelect } from '@/components/ui/native-select';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers, Menu } from 'lucide-react';
 import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
+import { Button } from '@/components/ui/button';
+import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { currentTheme, setTheme, type Theme } from './theme';
 import { OrganizationNav } from './OrganizationNav';
 import { loadOrganization, type Organization } from './api/org';
+import type { SmartView } from './api/views';
+import { Completed } from './Completed';
 import { TaskList } from './TaskList';
-
 import { Settings } from './Settings';
 import * as push from './push';
 
@@ -245,7 +244,7 @@ export function Workspace({
         </main>
       ) : view === 'completed' ? (
         <Completed
-          key={taskRevision}
+          revision={taskRevision}
           profile={profile}
           expired={onExpired}
           open={(task) => {
