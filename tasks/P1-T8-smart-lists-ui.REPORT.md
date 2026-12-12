@@ -6,7 +6,7 @@ Sort preferences are stored per view on the device. Lists default to manual orde
 
 The server response supplies the next occurrence for the recurring completion toast. The profile locale and time zone determine its presentation. Ending a series uses the ordinary completion notice. The worker sends a refresh message to open windows after a handled, already-handled or stale action. Becoming visible also refreshes the active view. Smart views reload after writes and each navigation reads the selected view anew.
 
-## Verification
+## Verification before fix round 1
 
 All commands ran in the foreground. Package commands and Chromium used the Nix development shell.
 
@@ -29,3 +29,81 @@ Chromium used mocked routes and synthetic records. It checked the overdue row, n
 - Reviewed the shared response schemas, authenticated request helper, versioned mutations and existing conflict recovery. The implementation uses Temporal for calendar display and server groups for view membership.
 - Checked exact fetch paths and counts for all three sort modes, cursor encoding and reset, hidden and unrelated event controls, completion and Undo requests, and worker message delivery.
 - Reviewed the branch diff for private data, machine-specific paths, local-file links and whitespace. Changes are confined to the web client, verification fixtures, screenshots and this report. The API, database, deployment and frozen context trees retain their existing contracts.
+
+## Fix round 1
+
+Verified the five existing fix commits against both reviews and the seven accepted items. Two assertions needed stronger coverage. The updated workspace tests use distinct profile and list IDs for sort persistence and exercise a linked task that disappears from the open list during refresh.
+
+| Item | Behavior verified |
+| --- | --- |
+| 1. Task-list refresh | Completing a task in Today puts focus on its neighbour. The same checkbox stays focused while the list is busy and after the response. A focused Inbox checkbox also survives a visibility refresh. |
+| 2. Completed pagination | A first-page refresh updates the focused entry in place. After Load more, a visibility change preserves the older entry and focus and sends no history request. An invalid cursor still restarts at page one. |
+| 3. Move focus | Moving a task between lists while viewing Today updates its list label. Closing Detail returns focus to that task’s row. |
+| 4. Organization changes | List edits and deletions and tag deletions invalidate tasks after organization reload. Tests assert the Today request after list deletion and the switch to Inbox after active-tag deletion, including the exact sequence of reads while the tag reload is pending. |
+| 5. Selection and Undo | When a selected task leaves Today, a later refresh can bring the row back with Detail closed. A notification-linked task stays selected and receives fresh details when it leaves its open list. A rejected recurring Undo refetches Today and keeps the advanced occurrence out of the results. |
+| 6. Recovery, preferences and accessibility | A missing tag reloads the sidebar. Sort preferences use the profile and view IDs. Changing sort after a load error shows loading and clears the error on success. A successful completion refresh preserves Undo. Each view has a persistent status for loading and overall emptiness, with plain text for empty sections. Timed rows carry their instant or local date and time. The three components follow the React import order, the sidebar spacing nit is resolved, and Chromium uses the fixed example origin. |
+| 7. Formatting and worker outcomes | With the en-GB locale in Europe/Madrid, a pinned due instant and a completion just before UTC midnight display on the following day. The floating time and all-day date keep their civil values. Worker tests count one change notification for handled, already-handled and stale responses, and zero for a body click, an app-open response or a failed request. |
+
+### Self-review against docs/CONVENTIONS.md
+
+Reviewed the refresh and pagination effects, focus targets, request ordering and error paths. In a temporary copy, clearing selection for the linked task made its Detail assertion fail. Using the list ID for the sort preference made the profile-key assertion fail. Both tests passed against the committed implementation. The browser check used synthetic routes and wrote its three captures to a temporary directory. Remaining review suggestions are deferred to issue #17.
+
+### Foreground verification
+
+The following are verbatim output excerpts from successful commands. The Vitest directory banner is omitted because it includes the local checkout path.
+
+`pnpm typecheck`
+
+```text
+$ pnpm -r typecheck
+packages/core typecheck$ tsc --noEmit
+packages/core typecheck: Done
+apps/server typecheck$ tsc --noEmit
+apps/web typecheck$ tsc --noEmit
+apps/web typecheck: Done
+apps/server typecheck: Done
+```
+
+`pnpm lint`
+
+```text
+$ eslint . && prettier --check .
+Checking formatting...
+All matched files use Prettier code style!
+```
+
+`pnpm --filter @brinketask/web test`
+
+```text
+ Test Files  9 passed (9)
+      Tests  183 passed (183)
+   Start at  21:09:23
+   Duration  11.87s (tests 39%, environment 33%, import 17%, setup 8%, transform 3%)
+```
+
+`pnpm build`
+
+```text
+packages/core build: Done
+apps/server build: Done
+apps/web build: (!) Some chunks are larger than 500 kB after minification. Consider:
+apps/web build: ✓ built in 621ms
+apps/web build: Done
+```
+
+`node dev/testenv/check-smart-lists.mjs`
+
+```text
+Passed all six views, recurring feedback, pagination and three captures.
+```
+
+`nix build --no-link .#checks.x86_64-linux.quality -L`
+
+```text
+brinketask-quality> packages/core test:       Tests  459 passed (459)
+brinketask-quality> apps/web test:       Tests  183 passed (183)
+brinketask-quality> apps/server test:       Tests  363 passed (363)
+brinketask-quality> server stopped
+```
+
+`git diff --check` and the round-wide whitespace check both exited successfully with no output.
