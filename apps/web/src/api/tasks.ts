@@ -41,7 +41,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   schema: { parse(value: unknown): T },
   method = 'GET',

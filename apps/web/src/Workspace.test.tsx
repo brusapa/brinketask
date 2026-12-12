@@ -100,6 +100,18 @@ async function workspace(
       <App />
     </I18nextProvider>,
   );
+  if (location.pathname.startsWith('/tasks/')) {
+    const found = rows.length > 0;
+    if (found) expect(await screen.findByLabelText('Title')).toHaveValue(task.title);
+    else await screen.findByText('Task not found.');
+    expect(reads).toEqual([
+      '/api/v1/me',
+      '/api/v1/lists',
+      taskPath,
+      ...(found ? ['/api/v1/lists/' + listId + '/tasks'] : []),
+    ]);
+    return reads;
+  }
   await screen.findByText(rows.length === 1 ? '1 open task' : `${rows.length} open tasks`);
   expect(reads).toEqual(['/api/v1/me', '/api/v1/lists', '/api/v1/lists/' + listId + '/tasks']);
   return reads;
@@ -118,6 +130,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
+  history.replaceState(null, '', '/');
 });
 it('adds exactly one row for two submissions of the same draft', async () => {
   await workspace([]);
@@ -421,7 +434,7 @@ it('persists a manual theme across initialization', async () => {
 });
 it('resolves all static and parameterized translation keys used by the shell', async () => {
   const sources = import.meta.glob(
-    './{App,Workspace,TaskList,Detail,Notices,Schedule,Snooze}.tsx',
+    './{App,Workspace,TaskList,Detail,Notices,Schedule,Snooze,Settings}.tsx',
     {
       query: '?raw',
       import: 'default',
@@ -431,7 +444,7 @@ it('resolves all static and parameterized translation keys used by the shell', a
   const keys = Object.values(sources).flatMap((source) =>
     Array.from(
       String(source).matchAll(
-        /'(\b(?:app|session|shell|detail|actions|schedule|summary|priority|errors)\.\w+)'/g,
+        /'(\b(?:app|session|shell|detail|actions|schedule|summary|priority|errors|push)\.\w+)'/g,
       ),
       (match) => match[1]!,
     ),
@@ -463,6 +476,7 @@ it('resolves all static and parameterized translation keys used by the shell', a
     ].map((k) => 'schedule.' + k),
     ...['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((k) => 'summary.' + k),
     ...[...SNOOZE_PRESETS, 'already_handled', 'snoozed'].map((k) => 'actions.' + k),
+    ...['granted', 'denied', 'default'].map((k) => 'push.' + k),
     ...['system', 'dark', 'light'].map((k) => 'shell.' + k),
     ...['0', '1', '3', '5'].map((k) => 'priority.p' + k),
     ...[
@@ -488,7 +502,7 @@ it('resolves all static and parameterized translation keys used by the shell', a
       'already_handled',
     ].map((k) => 'errors.' + k),
   );
-  expect(Object.keys(sources)).toHaveLength(7);
+  expect(Object.keys(sources)).toHaveLength(8);
   const i18n = await initI18n();
   expect(keys.filter((key) => !i18n.exists(key))).toEqual([]);
 });
@@ -1071,4 +1085,19 @@ it('hides recurrence for a dated subtask while keeping reminders editable', asyn
   expect(screen.queryByRole('group', { name: 'Recurrence' })).toBeNull();
   expect(screen.queryByLabelText('Repeat')).toBeNull();
   expect(screen.getByRole('group', { name: 'Reminders' })).toBeVisible();
+});
+
+it('selects the task from a notification URL', async () => {
+  history.replaceState(null, '', '/tasks/' + taskId);
+  await workspace([task], () => Response.json(task));
+});
+it('shows a neutral result when a linked task is inaccessible', async () => {
+  history.replaceState(null, '', '/tasks/' + taskId);
+  const reads = await workspace([], () => Response.json({ error: 'not_found' }, { status: 404 }));
+  expect(screen.getByRole('heading', { level: 1, name: 'Task not found.' })).toBeVisible();
+  expect(document.querySelectorAll('[aria-current]')).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  expect(screen.getByRole('button', { name: 'Settings', current: 'page' })).toBeVisible();
+  expect(document.querySelectorAll('[aria-current]')).toHaveLength(1);
+  expect(reads).toEqual(['/api/v1/me', '/api/v1/lists', taskPath]);
 });

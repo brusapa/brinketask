@@ -150,5 +150,32 @@
     "WEEKLY": "{interval, plural, one {Every week} other {Every # weeks}}{shape, select, plain {} other { on {days}}}{end, select, count { for {total, plural, one {# occurrence} other {# occurrences}}} until { until {until}} other {}}",
     "MONTHLY": "{interval, plural, one {Every month} other {Every # months}}{shape, select, selected { on {days}} anchor { on {monthDay}} other {}}{end, select, count { for {total, plural, one {# occurrence} other {# occurrences}}} until { until {until}} other {}}",
     "YEARLY": "{interval, plural, one {Every year} other {Every # years}}{shape, select, selected { on {days}{monthScope, select, selected { in {months}} other { of each month}}} anchor {{monthScope, select, selected { on {monthDay} of {months}} other { on {annualDate}}}} other {}}{end, select, count { for {total, plural, one {# occurrence} other {# occurrences}}} until { until {until}} other {}}"
+  },
+  "push": {
+    "syncFailed": "Could not sync notifications for this browser. Check notification settings.",
+    "settings": "Settings",
+    "heading": "Notifications",
+    "fallback": "You have a task reminder.",
+    "stale": "This reminder is out of date. Open the task to see its current status.",
+    "failure": "Could not apply the action. Open the app to continue.",
+    "unsupported": "This browser does not support push notifications.",
+    "unconfigured": "Push notifications are not configured on this server.",
+    "permission": "Browser permission",
+    "default": "Not requested",
+    "granted": "Granted",
+    "denied": "Denied. Allow notifications in your browser’s site settings.",
+    "enable": "Enable notifications",
+    "disable": "Disable on this device",
+    "label": "Device name",
+    "save": "Save device name",
+    "devices": "Subscribed devices",
+    "empty": "No subscribed devices.",
+    "remove": "Remove {device}",
+    "removeButton": "Remove",
+    "test": "Send test notification",
+    "result": "Attempted {attempted}, accepted {accepted}, failed {failed}, gone {gone}.",
+    "unnamed": "Unnamed device",
+    "missing": "Task not found.",
+    "saved": "Device settings saved."
   }
 }
