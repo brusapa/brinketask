@@ -58,6 +58,7 @@ const mutations =
 async function workspace(
   rows: TaskDto[] = [task],
   refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 }),
+  withOrganization = false,
 ) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
@@ -77,7 +78,23 @@ async function workspace(
         locale: 'en',
       });
     if (path === '/api/v1/folders') return Promise.resolve(Response.json({ folders: [] }));
-    if (path === '/api/v1/tags') return Promise.resolve(Response.json({ tags: [] }));
+    if (path === '/api/v1/tags')
+      return Promise.resolve(
+        Response.json({
+          tags: withOrganization
+            ? [
+                {
+                  id: eventId,
+                  name: 'Planning',
+                  color: null,
+                  version: 1,
+                  createdAt: stamp,
+                  updatedAt: stamp,
+                },
+              ]
+            : [],
+        }),
+      );
     if (path === '/api/v1/lists')
       return Response.json({
         lists: [
@@ -92,6 +109,21 @@ async function workspace(
             createdAt: stamp,
             updatedAt: stamp,
           },
+          ...(withOrganization
+            ? [
+                {
+                  id: eventId,
+                  name: 'Roadmap',
+                  kind: 'normal',
+                  folderId: null,
+                  color: null,
+                  sortKey: 'a1',
+                  version: 1,
+                  createdAt: stamp,
+                  updatedAt: stamp,
+                },
+              ]
+            : []),
         ],
       });
     if (path === '/api/v1/lists/' + listId + '/tasks') return Response.json({ tasks: rows });
@@ -1118,3 +1150,50 @@ it('shows a neutral result when a linked task is inaccessible', async () => {
     taskPath,
   ]);
 });
+
+it.each(['move', 'missing destination', 'conflict', 'add tag', 'remove tag', 'unchanged tags'])(
+  'sends one exact organization task patch for %s',
+  async (operation) => {
+    const tagged = operation === 'remove tag' || operation === 'unchanged tags';
+    const current = { ...task, tagIds: tagged ? [eventId] : [] };
+    const reads = await workspace([current], () => Response.json(current), true);
+    fireEvent.click(screen.getByText(task.title));
+    if (['move', 'missing destination', 'conflict'].includes(operation)) {
+      mutations.mockReturnValueOnce(
+        operation === 'move'
+          ? Response.json({ ...current, listId: eventId })
+          : Response.json(
+              { error: operation === 'conflict' ? 'version_conflict' : 'not_found' },
+              { status: operation === 'conflict' ? 409 : 404 },
+            ),
+      );
+      fireEvent.change(screen.getByLabelText('Move to list'), { target: { value: eventId } });
+      if (operation === 'move')
+        await waitFor(() => expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus());
+      else {
+        await screen.findByRole('alert');
+        expect(reads.slice(5)).toEqual([taskPath]);
+        expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+      }
+      expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
+    } else {
+      if (operation !== 'unchanged tags') fireEvent.click(screen.getByLabelText('Planning'));
+      mutations.mockReturnValueOnce(Response.json({ ...current, version: 2 }));
+      fireEvent.click(screen.getByText('Save changes'));
+      await screen.findByText('Changes saved');
+      expect(mutations.mock.calls).toEqual([
+        [
+          taskPath,
+          'PATCH',
+          {
+            version: 1,
+            title: task.title,
+            description: '',
+            priority: 0,
+            ...(operation !== 'unchanged tags' && { tagIds: tagged ? [] : [eventId] }),
+          },
+        ],
+      ]);
+    }
+  },
+);
