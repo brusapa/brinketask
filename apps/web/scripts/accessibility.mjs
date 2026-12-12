@@ -1,0 +1,185 @@
+/* global window, document, getComputedStyle */
+// Run from the repository root with nix develop -c pnpm --filter @brinketask/web audit:a11y
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { preview } from 'vite';
+import { join } from 'node:path';
+import { chromium, expect } from '@playwright/test';
+import { auditResponse } from '../src/audit-fixture.test-data.ts';
+
+const dist = join(import.meta.dirname, '../dist');
+
+const axe = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
+const browser = await chromium.launch();
+const failures = [];
+let server;
+try {
+  server = await preview({
+    configFile: false,
+    root: join(dist, '..'),
+    build: { outDir: dist },
+    preview: { port: 0 },
+  });
+  const origin = server.resolvedUrls.local[0];
+  for (const width of [1280, 390])
+    for (const theme of ['light', 'dark']) {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        colorScheme: theme,
+        serviceWorkers: 'block',
+      });
+      let state = 'ready';
+      await page.route('**/*', async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.startsWith('/api/')) {
+          const response = auditResponse(path, state);
+          return route.fulfill({
+            status: response.status,
+            contentType: 'application/json',
+            body: await response.text(),
+          });
+        }
+        if (new URL(route.request().url()).origin === new URL(origin).origin)
+          return route.continue();
+        return route.abort();
+      });
+      const button = (name) => page.getByRole('button', { name, exact: true });
+      const nav = async () => {
+        if (width === 390 && !(await button('Today').isVisible())) await button('My lists').click();
+      };
+      async function audit(view) {
+        const result = await page.evaluate(async () => {
+          const { violations, passes } = await window.axe.run(document);
+          if (
+            !passes.some((rule) => rule.id === 'color-contrast') &&
+            !violations.some((rule) => rule.id === 'color-contrast')
+          )
+            throw new Error('No evaluated color contrast checks');
+          const sizes = [
+            ...document.querySelectorAll(
+              'button,a[href],input:not([type=hidden]),select,textarea,summary,[role=menuitem],[role=checkbox]',
+            ),
+          ]
+            .filter((el) => el.checkVisibility() && !el.closest('[inert],[aria-hidden=true]'))
+            .flatMap((el) => {
+              const { width, height } = el.getBoundingClientRect();
+              return width < 24 || height < 24 ? [[el.outerHTML.slice(0, 120), width, height]] : [];
+            });
+          return [
+            ...violations
+              .filter((v) => ['serious', 'critical'].includes(v.impact))
+              .map((v) => [v.id, v.nodes.map((n) => [n.target, n.failureSummary])]),
+            ...sizes,
+          ];
+        });
+        if (result.length) failures.push({ width, theme, view, result });
+      }
+      async function load() {
+        await page.goto(origin);
+        await page.addScriptTag({ path: axe });
+        assert.equal(
+          await page.locator('html').evaluate((el) => el.classList.contains('dark')),
+          theme === 'dark',
+        );
+      }
+      await load();
+      const row = page.getByRole('button', { name: /Review draft/ });
+      await expect(row).toBeVisible();
+      await audit('Inbox');
+      await page.getByRole('checkbox', { name: 'Complete Review draft' }).focus();
+      await page.keyboard.press('Tab');
+      await expect(row).toBeFocused();
+      assert.ok(
+        await row.evaluate(
+          (el) =>
+            el.matches(':focus-visible') &&
+            (getComputedStyle(el).boxShadow !== 'none' ||
+              getComputedStyle(el).outlineStyle !== 'none'),
+        ),
+      );
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByRole('button', { name: /Second draft/ })).toBeFocused();
+      await page.keyboard.press('ArrowUp');
+      await expect(row).toBeFocused();
+      if (width === 390) {
+        await nav();
+        await button('Today').focus();
+        await page.keyboard.press('Escape');
+        await expect(button('My lists')).toBeFocused();
+      }
+      await row.click();
+      await button('Add reminder').click();
+      await audit('Task details');
+      await page.keyboard.press('Escape');
+      await expect(row).toBeFocused();
+      for (const kind of ['folder', 'list', 'tag']) {
+        await nav();
+        const opener = button('Create ' + kind);
+        await opener.click();
+        await audit('Create ' + kind);
+        await page.keyboard.press('Escape');
+        await expect(opener).toBeFocused();
+      }
+      await nav();
+      const options = page.getByLabel('Options for Roadmap');
+      await options.focus();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Tab');
+      await expect(button('Edit')).toBeFocused();
+      await audit('List options');
+      await page.keyboard.press('Escape');
+      await expect(options).toBeFocused();
+      for (const action of ['Edit', 'Delete']) {
+        await options.click();
+        await button(action).click();
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await audit(action + ' list');
+        await page.keyboard.press('Escape');
+        await expect(options).toBeFocused();
+      }
+      const appearance = page.getByLabel('Appearance');
+      const opposite = theme === 'dark' ? 'light' : 'dark';
+      await appearance.selectOption(opposite);
+      assert.equal(
+        await page.locator('html').evaluate((el) => el.classList.contains('dark')),
+        opposite === 'dark',
+      );
+      await appearance.selectOption('system');
+      assert.equal(
+        await page.locator('html').evaluate((el) => el.classList.contains('dark')),
+        theme === 'dark',
+      );
+      for (const [view, marker] of [
+        ['Today', 'Overdue'],
+        ['Next 7 Days', 'Thursday, January 1, 2026'],
+        ['Completed', 'Finished draft'],
+        ['Roadmap', 'Review draft'],
+        ['Planning', 'Planning'],
+        ['Settings', 'Subscribed devices'],
+      ]) {
+        await nav();
+        await button(view).click();
+        await expect(page.getByRole('main').getByText(marker, { exact: true })).toBeVisible();
+        if (view === 'Planning') await expect(row).toBeVisible();
+        await audit(view);
+      }
+      for (state of ['empty', 'error']) {
+        await load();
+        await expect(
+          page.getByText(state === 'empty' ? 'No open tasks in this list.' : 'Try again', {
+            exact: true,
+          }),
+        ).toBeVisible();
+        await audit(state);
+      }
+      await page.close();
+    }
+} finally {
+  try {
+    await browser.close();
+  } finally {
+    await server?.close();
+  }
+}
+assert.deepEqual(failures, []);
+console.log('Accessibility, contrast and target checks passed in both themes and viewports.');

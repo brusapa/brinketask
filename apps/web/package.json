@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "audit:a11y": "vite build && node scripts/accessibility.mjs"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
