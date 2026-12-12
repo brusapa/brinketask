@@ -39,6 +39,19 @@ function compareText(a: string, b: string) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function useReorderFocus(org: Organization) {
+  const pendingId = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (pendingId.current) {
+      document.getElementById(pendingId.current)?.focus();
+      pendingId.current = undefined;
+    }
+  }, [org]);
+  return (id: string) => {
+    pendingId.current = id;
+  };
+}
+
 export function OrganizationNav({
   org,
   changed,
@@ -64,13 +77,7 @@ export function OrganizationNav({
   const [pending, setPending] = useState<{ fingerprint: string; id: string }>();
   const [drag, setDrag] = useState<string>();
   const nav = useRef<HTMLElement>(null);
-  const reorderFocus = useRef<string>(undefined);
-  useLayoutEffect(() => {
-    if (reorderFocus.current) {
-      document.getElementById(reorderFocus.current)?.focus();
-      reorderFocus.current = undefined;
-    }
-  }, [org]);
+  const requestReorderFocus = useReorderFocus(org);
   useEffect(() => {
     function closeOutside(event: PointerEvent) {
       const menu = nav.current?.querySelector<HTMLDetailsElement>('details[open]');
@@ -161,6 +168,7 @@ export function OrganizationNav({
     siblings: (ListDto | FolderDto)[],
     from: number,
     to: number,
+    focusId?: string,
   ) {
     const row = siblings[from];
     if (busy || !row || from === to || to < 0 || to >= siblings.length) return;
@@ -181,6 +189,7 @@ export function OrganizationNav({
                 compareText(a.sortKey, b.sortKey) ||
                 compareText(a.id, b.id),
             );
+        if (focusId) requestReorderFocus(focusId);
         changed(
           kind === 'lists'
             ? { ...org, lists: replace(org.lists) }
@@ -327,8 +336,13 @@ export function OrganizationNav({
                     onClick={(e) => {
                       const menu = e.currentTarget.closest('details')!;
                       menu.open = false;
-                      reorderFocus.current = menu.querySelector('summary')!.id;
-                      reorder(kind, siblings, index, index + delta);
+                      reorder(
+                        kind,
+                        siblings,
+                        index,
+                        index + delta,
+                        menu.querySelector('summary')!.id,
+                      );
                     }}
                   >
                     {t(delta < 0 ? 'org.up' : 'org.down')}
