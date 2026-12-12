@@ -11,6 +11,7 @@ import {
   nextOccurrence,
   parseIsoPlainDate,
   parseIsoPlainTime,
+  sortTasksForView,
   taskDateInputSchema,
   taskRecurrenceInputSchema,
   type ChecklistItemDto,
@@ -38,6 +39,7 @@ import {
   type TaskDateKind,
   type TaskDto,
   type TaskPriority,
+  type TaskSortMode,
   type TaskStatus,
   type UndoTaskInput,
   type UndoTaskResponse,
@@ -87,7 +89,7 @@ import type {
   TaskCompletionSnapshot,
 } from './snapshot.js';
 
-type TaskRow = typeof tasks.$inferSelect;
+export type TaskRow = typeof tasks.$inferSelect;
 type ChecklistRow = typeof checklistItems.$inferSelect;
 type ReminderRow = typeof reminders.$inferSelect;
 type CompletionRow = typeof taskCompletions.$inferSelect;
@@ -318,7 +320,7 @@ export async function hydrateTasks(
         ).map((r) => r.task)
       : [];
 
-  const allTaskIds = [...topIds, ...subRows.map((s) => s.id)];
+  const allTaskIds = [...new Set([...topIds, ...subRows.map((s) => s.id)])];
 
   const [allChecklistRows, allReminderRows, allTaskTagRows] = await Promise.all([
     tx
@@ -598,10 +600,21 @@ export async function listOpenTasksInList(
   db: Db,
   userId: string,
   listId: string,
+  sort: TaskSortMode = 'manual',
 ): Promise<TaskDto[]> {
   return db.transaction(
     async (tx) => {
       await assertListMembership(tx, userId, listId);
+      let profileZone: string | undefined;
+      if (sort === 'date') {
+        const [user] = await tx
+          .select({ timeZone: users.timeZone })
+          .from(users)
+          .where(eq(users.id, userId))
+          .limit(1);
+        if (!user) throw notFound();
+        profileZone = user.timeZone;
+      }
       const topRows = await tx
         .select()
         .from(tasks)
@@ -614,7 +627,9 @@ export async function listOpenTasksInList(
           ),
         )
         .orderBy(asc(tasks.sortKey), asc(tasks.id));
-      return hydrateTasks(tx, userId, topRows);
+      const hydrated = await hydrateTasks(tx, userId, topRows);
+      if (sort === 'manual') return hydrated;
+      return sortTasksForView(hydrated, sort, profileZone);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
