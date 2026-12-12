@@ -114,7 +114,7 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
     return Promise.resolve(app.request(`/api/v1${path}`, init));
   }
 
-  async function waitForBlockedWaiter(timeoutMs = 5000): Promise<void> {
+  async function waitForBlockedWaiter(holderPid: number, timeoutMs = 5000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const rows = await sql<{ waiter_pid: number }[]>`
@@ -123,13 +123,13 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
         WHERE a.datname = current_database()
           AND a.state = 'active'
           AND a.wait_event_type = 'Lock'
-          AND cardinality(pg_blocking_pids(a.pid)) > 0
+          AND ${holderPid}::int = ANY(pg_blocking_pids(a.pid))
           AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted)
       `;
       if (rows.length > 0) return;
       await new Promise((r) => setTimeout(r, 10));
     }
-    throw new Error('Timed out waiting for blocked waiter on row lock');
+    throw new Error(`Timed out waiting for waiter blocked by backend PID ${holderPid}`);
   }
 
   beforeAll(async () => {
@@ -544,19 +544,20 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
       await apiRequest(alice, 'POST', '/lists', { name: 'Race A' })
     ).json()) as ListDto;
 
-    const deleteLockedA = deferred();
+    const deleteLockedA = deferred<number>();
     const releaseDeleteA = deferred();
 
     const deletePromiseA = deleteList(db, alice.id, listA.id, {}, currentInstant, {
-      afterListLock: async () => {
-        deleteLockedA.resolve();
+      afterListLock: async (holderPid) => {
+        deleteLockedA.resolve(holderPid);
         await releaseDeleteA.promise;
       },
     });
 
     let createPromiseA: Promise<unknown> | undefined;
     try {
-      await deleteLockedA.promise;
+      const holderPidA = await deleteLockedA.promise;
+      expect(holderPidA).toBeGreaterThan(0);
       const createInputA = createTaskInputSchema.parse({
         listId: listA.id,
         title: 'Should fail on deleted list',
@@ -566,7 +567,7 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
         reminders: [{ kind: 'offset', offsetMinutes: 0 }],
       });
       createPromiseA = createTask(db, alice.id, createInputA, currentInstant);
-      await waitForBlockedWaiter();
+      await waitForBlockedWaiter(holderPidA);
       releaseDeleteA.resolve();
 
       const [delResA, createResA] = await Promise.allSettled([deletePromiseA, createPromiseA]);
@@ -590,7 +591,7 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
       await apiRequest(alice, 'POST', '/lists', { name: 'Race B' })
     ).json()) as ListDto;
 
-    const createLockedB = deferred();
+    const createLockedB = deferred<number>();
     const releaseCreateB = deferred();
 
     const createInputB = createTaskInputSchema.parse({
@@ -605,17 +606,18 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
       ],
     });
     const createPromiseB = createTask(db, alice.id, createInputB, currentInstant, {
-      afterListLock: async () => {
-        createLockedB.resolve();
+      afterListLock: async (holderPid) => {
+        createLockedB.resolve(holderPid);
         await releaseCreateB.promise;
       },
     });
 
     let deletePromiseB: Promise<unknown> | undefined;
     try {
-      await createLockedB.promise;
+      const holderPidB = await createLockedB.promise;
+      expect(holderPidB).toBeGreaterThan(0);
       deletePromiseB = deleteList(db, alice.id, listB.id, {}, currentInstant);
-      await waitForBlockedWaiter();
+      await waitForBlockedWaiter(holderPidB);
       releaseCreateB.resolve();
 
       const [createResB, delResB] = await Promise.allSettled([createPromiseB, deletePromiseB]);

@@ -506,9 +506,14 @@ export async function updateList(
   });
 }
 
+async function getBackendPid(tx: Tx): Promise<number> {
+  const [row] = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+  return Number(row!.pid);
+}
+
 /** Narrowly scoped test-only hooks for deterministic concurrency tests on `deleteList`. */
 export interface DeleteListTestHooks {
-  afterListLock?: () => Promise<void> | void;
+  afterListLock?: (holderPid: number) => Promise<void> | void;
 }
 
 export async function deleteList(
@@ -533,7 +538,9 @@ export async function deleteList(
       throw conflict('version_conflict', { currentVersion: list.version });
     }
 
-    await testHooks?.afterListLock?.();
+    if (testHooks?.afterListLock) {
+      await testHooks.afterListLock(await getBackendPid(tx));
+    }
 
     const activeParents = await tx
       .select({ id: tasks.id })

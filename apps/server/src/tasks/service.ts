@@ -646,6 +646,11 @@ export async function getTaskById(db: Db, userId: string, taskId: string): Promi
   );
 }
 
+async function getBackendPid(tx: Tx): Promise<number> {
+  const [row] = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+  return Number(row!.pid);
+}
+
 /**
  * Narrowly scoped test-only hooks for deterministic concurrency tests on `createTask` retry paths.
  * Production callers never pass this argument, keeping it completely inert in production.
@@ -665,7 +670,7 @@ export interface CreateTaskTestHooks {
    * Invoked inside the write transaction immediately after acquiring `lists FOR SHARE` and before
    * inserting the task (for deterministic concurrent delete-list vs create-task tests).
    */
-  afterListLock?: () => Promise<void> | void;
+  afterListLock?: (holderPid: number) => Promise<void> | void;
 }
 
 /**
@@ -767,7 +772,9 @@ export async function createTask(
         if (!parentMeta) throw notFound();
 
         const lockedLists = await lockActiveListsForShare(tx, userId, [parentMeta.listId], true);
-        await testHooks?.afterListLock?.();
+        if (testHooks?.afterListLock) {
+          await testHooks.afterListLock(await getBackendPid(tx));
+        }
         const listInfo = lockedLists.get(parentMeta.listId)!;
 
         if (input.tagIds && input.tagIds.length > 0) {
@@ -802,7 +809,9 @@ export async function createTask(
           throw badRequest('list_id_required');
         }
         const lockedLists = await lockActiveListsForShare(tx, userId, [input.listId], true);
-        await testHooks?.afterListLock?.();
+        if (testHooks?.afterListLock) {
+          await testHooks.afterListLock(await getBackendPid(tx));
+        }
         const listInfo = lockedLists.get(input.listId)!;
         resolvedListId = input.listId;
 

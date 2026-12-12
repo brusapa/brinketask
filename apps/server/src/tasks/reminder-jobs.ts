@@ -12,7 +12,7 @@ import type { Db } from '../db/client.js';
 import { notificationDeliveries, reminderJobs, reminders, tasks } from '../db/schema.js';
 import { instantToDbTimestamp, normalizeWallClockTime } from './clock.js';
 
-export type Tx = Pick<Db, 'select' | 'insert' | 'update' | 'delete'>;
+export type Tx = Pick<Db, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 
 export interface ReminderRowLike {
   readonly id: string;
