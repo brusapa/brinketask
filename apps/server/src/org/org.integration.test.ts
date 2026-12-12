@@ -28,7 +28,7 @@ import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
 import { instantToDbTimestamp } from '../tasks/clock.js';
 import { ApiError } from '../tasks/errors.js';
-import { createTask } from '../tasks/service.js';
+import { createTask, restoreTask } from '../tasks/service.js';
 import { deleteList } from './service.js';
 
 const databaseUrl = process.env.BRINKETASK_TEST_DATABASE_URL;
@@ -642,6 +642,139 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
     `;
     expect(jobsInB).toHaveLength(2);
     expect(jobsInB.every((j) => j.status === 'cancelled')).toBe(true);
+  });
+
+  it('serializes concurrent deleteList vs restoreTask in both lock orders with zero active tasks or pending jobs', async () => {
+    // Interleaving 1: deleteList acquires lists FOR UPDATE and snapshots active tasks first;
+    // concurrent restoreTask of a soft-deleted task in the undo window must block and fail with 404.
+    const listA = (await (
+      await apiRequest(alice, 'POST', '/lists', { name: 'Restore Race A' })
+    ).json()) as ListDto;
+
+    const taskA = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: listA.id,
+        title: 'Deleted within undo window A',
+        dateKind: 'datetime',
+        dueDate: '2026-06-10',
+        dueTime: '09:00',
+        reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+      })
+    ).json()) as TaskDto;
+    const delTaskA = await apiRequest(alice, 'DELETE', `/tasks/${taskA.id}`);
+    expect(delTaskA.status).toBe(200);
+    const deletedVersionA = ((await delTaskA.json()) as { version: number }).version;
+
+    const deletePausedA = deferred<number>();
+    const releaseDeleteA = deferred();
+    const deletePromiseA = deleteList(db, alice.id, listA.id, {}, currentInstant, {
+      afterActiveTasksLock: async (holderPid) => {
+        deletePausedA.resolve(holderPid);
+        await releaseDeleteA.promise;
+      },
+    });
+
+    let restorePromiseA: Promise<unknown> | undefined;
+    try {
+      const holderPidA = await deletePausedA.promise;
+      expect(holderPidA).toBeGreaterThan(0);
+      restorePromiseA = restoreTask(
+        db,
+        alice.id,
+        taskA.id,
+        { version: deletedVersionA },
+        currentInstant.add({ seconds: 2 }),
+      );
+      await waitForBlockedWaiter(holderPidA);
+      releaseDeleteA.resolve();
+
+      const [delResA, restoreResA] = await Promise.allSettled([deletePromiseA, restorePromiseA]);
+      expect(delResA.status).toBe('fulfilled');
+      expect(restoreResA.status).toBe('rejected');
+      if (restoreResA.status === 'rejected') {
+        expect(restoreResA.reason).toBeInstanceOf(ApiError);
+        expect((restoreResA.reason as ApiError).status).toBe(404);
+        expect((restoreResA.reason as ApiError).code).toBe('not_found');
+      }
+    } finally {
+      releaseDeleteA.resolve();
+      await Promise.allSettled([deletePromiseA, ...(restorePromiseA ? [restorePromiseA] : [])]);
+    }
+
+    const activeTasksInA = await sql<{ id: string }[]>`
+      SELECT id FROM tasks WHERE list_id = ${listA.id} AND deleted_at IS NULL
+    `;
+    expect(activeTasksInA).toHaveLength(0);
+    const liveJobsInA = await sql<{ id: string }[]>`
+      SELECT rj.id FROM reminder_jobs rj
+      JOIN tasks t ON t.id = rj.task_id
+      WHERE t.list_id = ${listA.id} AND rj.status IN ('pending', 'dispatching')
+    `;
+    expect(liveJobsInA).toHaveLength(0);
+
+    // Interleaving 2: restoreTask acquires lists FOR SHARE first; deleteList waits until restore
+    // commits, then soft-deletes the restored task and cancels its newly materialized reminder job.
+    const listB = (await (
+      await apiRequest(alice, 'POST', '/lists', { name: 'Restore Race B' })
+    ).json()) as ListDto;
+
+    const taskB = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: listB.id,
+        title: 'Deleted within undo window B',
+        dateKind: 'datetime',
+        dueDate: '2026-06-10',
+        dueTime: '09:00',
+        reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+      })
+    ).json()) as TaskDto;
+    const delTaskB = await apiRequest(alice, 'DELETE', `/tasks/${taskB.id}`);
+    expect(delTaskB.status).toBe(200);
+    const deletedVersionB = ((await delTaskB.json()) as { version: number }).version;
+
+    const restorePausedB = deferred<number>();
+    const releaseRestoreB = deferred();
+    const restorePromiseB = restoreTask(
+      db,
+      alice.id,
+      taskB.id,
+      { version: deletedVersionB },
+      currentInstant.add({ seconds: 2 }),
+      {
+        afterListLock: async (holderPid) => {
+          restorePausedB.resolve(holderPid);
+          await releaseRestoreB.promise;
+        },
+      },
+    );
+
+    let deletePromiseB: Promise<unknown> | undefined;
+    try {
+      const holderPidB = await restorePausedB.promise;
+      expect(holderPidB).toBeGreaterThan(0);
+      deletePromiseB = deleteList(db, alice.id, listB.id, {}, currentInstant.add({ seconds: 3 }));
+      await waitForBlockedWaiter(holderPidB);
+      releaseRestoreB.resolve();
+
+      const [restoreResB, delResB] = await Promise.allSettled([restorePromiseB, deletePromiseB]);
+      expect(restoreResB.status).toBe('fulfilled');
+      expect(delResB.status).toBe('fulfilled');
+    } finally {
+      releaseRestoreB.resolve();
+      await Promise.allSettled([restorePromiseB, ...(deletePromiseB ? [deletePromiseB] : [])]);
+    }
+
+    const activeTasksInB = await sql<{ id: string }[]>`
+      SELECT id FROM tasks WHERE list_id = ${listB.id} AND deleted_at IS NULL
+    `;
+    expect(activeTasksInB).toHaveLength(0);
+    const allJobsInB = await sql<{ status: string }[]>`
+      SELECT rj.status FROM reminder_jobs rj
+      JOIN tasks t ON t.id = rj.task_id
+      WHERE t.list_id = ${listB.id}
+    `;
+    expect(allJobsInB).toHaveLength(2);
+    expect(allJobsInB.every((j) => j.status === 'cancelled')).toBe(true);
   });
 
   // --- Tags & task-tag assignment ----------------------------------------------------------------

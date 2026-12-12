@@ -514,6 +514,8 @@ async function getBackendPid(tx: Tx): Promise<number> {
 /** Narrowly scoped test-only hooks for deterministic concurrency tests on `deleteList`. */
 export interface DeleteListTestHooks {
   afterListLock?: (holderPid: number) => Promise<void> | void;
+  /** Invoked after `deleteList` snapshots and locks active tasks, before committing list deletion. */
+  afterActiveTasksLock?: (holderPid: number) => Promise<void> | void;
 }
 
 export async function deleteList(
@@ -554,6 +556,10 @@ export async function deleteList(
       .where(and(eq(tasks.listId, list.id), isNotNull(tasks.parentId), isNull(tasks.deletedAt)))
       .orderBy(asc(tasks.id))
       .for('update');
+
+    if (testHooks?.afterActiveTasksLock) {
+      await testHooks.afterActiveTasksLock(await getBackendPid(tx));
+    }
 
     const nowTs = instantToDbTimestamp(now);
     const nextVersion = list.version + 1;

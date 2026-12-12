@@ -1412,18 +1412,61 @@ export async function deleteTask(
   });
 }
 
+/** Narrowly scoped test-only hooks for deterministic concurrency tests on `restoreTask`. */
+export interface RestoreTaskTestHooks {
+  /** Invoked inside the write transaction immediately after acquiring `lists FOR SHARE`. */
+  afterListLock?: (holderPid: number) => Promise<void> | void;
+}
+
 export async function restoreTask(
   db: Db,
   userId: string,
   taskId: string,
   input: RestoreTaskInput,
   now: Temporal.Instant,
+  testHooks?: RestoreTaskTestHooks,
 ): Promise<TaskDto> {
   return db.transaction(async (tx) => {
+    // Global lock order: users -> lists (FOR SHARE) -> parent task (FOR SHARE)
+    // -> target task (FOR UPDATE) -> deleted subtasks (FOR UPDATE) -> reminder_jobs -> deliveries.
+    const userSettings = await readUserSettingsForShare(tx, userId);
+
+    const membershipCondition = sql`EXISTS (
+      SELECT 1 FROM list_members lm
+      JOIN lists l ON l.id = lm.list_id
+      WHERE lm.list_id = ${tasks.listId}
+        AND lm.user_id = ${userId}
+        AND l.deleted_at IS NULL
+    )`;
+    const [taskMeta] = await tx
+      .select({ listId: tasks.listId, parentId: tasks.parentId })
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), membershipCondition))
+      .limit(1);
+    if (!taskMeta) throw notFound();
+
+    await lockActiveListsForShare(tx, userId, [taskMeta.listId], true);
+    if (testHooks?.afterListLock) {
+      await testHooks.afterListLock(await getBackendPid(tx));
+    }
+
+    let parent: { id: string; deletedAt: Date | null } | undefined;
+    if (taskMeta.parentId !== null) {
+      [parent] = await tx
+        .select({ id: tasks.id, deletedAt: tasks.deletedAt })
+        .from(tasks)
+        .where(eq(tasks.id, taskMeta.parentId))
+        .for('share')
+        .limit(1);
+    }
+
     const task = await lockMemberTask(tx, userId, taskId, {
       includeDeleted: true,
       requireWrite: true,
     });
+    if (task.listId !== taskMeta.listId) {
+      throw conflict('version_conflict', { currentVersion: task.version });
+    }
     if (task.deletedAt === null) {
       throw conflict('cannot_restore');
     }
@@ -1435,18 +1478,11 @@ export async function restoreTask(
     }
 
     if (task.parentId !== null) {
-      const [parent] = await tx
-        .select({ deletedAt: tasks.deletedAt })
-        .from(tasks)
-        .where(eq(tasks.id, task.parentId))
-        .for('share')
-        .limit(1);
       if (!parent || parent.deletedAt !== null) {
         throw conflict('cannot_restore');
       }
     }
 
-    const userSettings = await readUserSettingsForShare(tx, userId);
     const nowTs = instantToDbTimestamp(now);
 
     const deletedSubtasks =
