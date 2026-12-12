@@ -29,11 +29,18 @@ async function open(url: string) {
 worker.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     handleClick(
-      { action: event.action, data: event.notification.data },
+      {
+        action: event.action,
+        data: event.notification.data as { url?: unknown; token?: unknown } | null,
+      },
       {
         fetch: (url, init) => fetch(url, init),
         open,
-        show: (title, options) => worker.registration.showNotification(title, options),
+        show: (title, options) =>
+          worker.registration.showNotification(title, {
+            ...options,
+            tag: event.notification.tag + ':status',
+          }),
         close: () => event.notification.close(),
       },
     ),

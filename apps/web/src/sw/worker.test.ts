@@ -4,18 +4,18 @@ async function installWorker() {
   const events = new EventTarget();
   const client = {
     url: location.origin + '/',
-    focus: vi.fn(async () => {
-      throw new Error('Focus denied');
-    }),
-    navigate: vi.fn(async () => ({})),
+    focus: vi.fn(() => Promise.reject(new Error('Focus denied'))),
+    navigate: vi.fn(() => Promise.resolve({})),
   };
   const clients = {
-    claim: vi.fn(async () => undefined),
-    matchAll: vi.fn(async () => [client]),
-    openWindow: vi.fn(async () => undefined),
+    claim: vi.fn(() => Promise.resolve()),
+    matchAll: vi.fn(() => Promise.resolve([client])),
+    openWindow: vi.fn(() => Promise.resolve()),
   };
-  const showNotification = vi.fn();
-  const skipWaiting = vi.fn(async () => undefined);
+  const showNotification = vi
+    .fn<(title: string, options: NotificationOptions) => Promise<void>>()
+    .mockResolvedValue(undefined);
+  const skipWaiting = vi.fn(() => Promise.resolve());
   const worker = Object.assign(events, {
     skipWaiting,
     location,
@@ -64,4 +64,22 @@ it('extends install and activate until the worker takes control', async () => {
   const activated = await dispatch('activate');
   expect(clients.claim).toHaveBeenCalledTimes(1);
   expect(activated.work).toBe(clients.claim.mock.results[0]!.value);
+});
+
+it('replaces repeated failure notices under the original reminder status tag', async () => {
+  const { dispatch, showNotification } = await installWorker();
+  vi.mocked(fetch).mockRejectedValue(new Error('Offline'));
+  const close = vi.fn();
+  const click = {
+    action: 'complete',
+    notification: { tag: 'reminder:demo', data: { url: '/' }, close },
+  };
+  await dispatch('notificationclick', click);
+  await dispatch('notificationclick', click);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(showNotification.mock.calls.map(([, options]) => options.tag)).toEqual([
+    'reminder:demo:status',
+    'reminder:demo:status',
+  ]);
+  expect(close).toHaveBeenCalledTimes(0);
 });

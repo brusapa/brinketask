@@ -53,8 +53,10 @@ it('maps app and error responses', () => {
 function clickDeps() {
   return {
     fetch: vi.fn<typeof fetch>(),
-    show: vi.fn(async (_title: string, _options: NotificationOptions) => undefined),
-    open: vi.fn(async (_path: unknown) => undefined),
+    show: vi
+      .fn<(title: string, options: NotificationOptions) => Promise<void>>()
+      .mockResolvedValue(undefined),
+    open: vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined),
     close: vi.fn(),
   };
 }
