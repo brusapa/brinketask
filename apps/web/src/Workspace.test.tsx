@@ -11,6 +11,17 @@ const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
 const eventId = '0193b5a0-0000-7000-8000-000000000003';
 const stamp = '2026-01-01T00:00:00Z';
+const inbox = {
+  id: listId,
+  name: 'Inbox',
+  kind: 'inbox',
+  folderId: null,
+  color: null,
+  sortKey: 'a0',
+  version: 1,
+  createdAt: stamp,
+  updatedAt: stamp,
+};
 const task: TaskDto = {
   id: taskId,
   listId,
@@ -115,17 +126,7 @@ async function workspace(
     if (path === '/api/v1/lists')
       return Response.json({
         lists: [
-          {
-            id: listId,
-            name: 'Inbox',
-            kind: 'inbox',
-            folderId: null,
-            color: null,
-            sortKey: 'a0',
-            version: 1,
-            createdAt: stamp,
-            updatedAt: stamp,
-          },
+          inbox,
           ...(withOrganization
             ? [
                 {
@@ -1711,4 +1712,95 @@ it('shows loading during a sort retry and clears the previous load error on succ
   expect(screen.getByLabelText('Complete Review draft')).toBeVisible();
   expect(screen.queryByText('The request failed. Please try again.')).toBeNull();
   expect(reads.slice(5)).toEqual([todayPath, path]);
+});
+
+function deleteFromSidebar(name: string) {
+  const options = screen.getByLabelText('Options for ' + name);
+  fireEvent.click(options);
+  fireEvent.click(within(options.closest('details')!).getByRole('button', { name: 'Delete' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+}
+
+it('reloads Today after deleting a list from the sidebar', async () => {
+  let deleted = false;
+  const reads = await workspace([], undefined, true, (url) => {
+    if (url === todayPath)
+      return todayRows(...(deleted ? [other] : [{ ...task, listId: eventId }, other]));
+    if (url === '/api/v1/lists' && deleted) return Response.json({ lists: [inbox] });
+  });
+  clickButton('Today');
+  await screen.findByText(task.title);
+  mutations.mockImplementationOnce(() => {
+    deleted = true;
+    return Response.json({ id: eventId, version: 2, deletedAt: stamp });
+  });
+  deleteFromSidebar('Roadmap');
+  await waitFor(() => expect(screen.queryByText(task.title)).toBeNull());
+  expect(screen.getByText(other.title)).toBeVisible();
+  expect(reads.slice(5)).toEqual([
+    todayPath,
+    '/api/v1/lists',
+    '/api/v1/folders',
+    '/api/v1/tags',
+    todayPath,
+  ]);
+  expect(mutations.mock.calls).toEqual([['/api/v1/lists/' + eventId, 'DELETE', { version: 1 }]]);
+});
+
+it('switches away from a deleted tag without reading its tasks again', async () => {
+  const path = '/api/v1/tags/' + eventId + '/tasks?sort=date';
+  const tags = Promise.withResolvers<Response>();
+  let deleted = false;
+  const reads = await workspace([], undefined, true, (url) => {
+    if (url === path) return Response.json({ tasks: [{ ...task, parent: null }] });
+    if (url === '/api/v1/tags' && deleted) return tags.promise;
+  });
+  clickButton('Planning');
+  await screen.findByText(task.title);
+  mutations.mockImplementationOnce(() => {
+    deleted = true;
+    return Response.json({ id: eventId, version: 2, deletedAt: stamp });
+  });
+  deleteFromSidebar('Planning');
+  try {
+    await waitFor(() =>
+      expect(reads.slice(5)).toEqual([path, '/api/v1/lists', '/api/v1/folders', '/api/v1/tags']),
+    );
+  } finally {
+    await act(async () => tags.resolve(Response.json({ tags: [] })));
+  }
+  expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeVisible();
+  await screen.findByText('0 open tasks');
+  expect(screen.queryByRole('button', { name: 'Planning' })).toBeNull();
+  expect(reads.slice(5)).toEqual([
+    path,
+    '/api/v1/lists',
+    '/api/v1/folders',
+    '/api/v1/tags',
+    '/api/v1/lists/' + listId + '/tasks',
+  ]);
+  expect(mutations.mock.calls).toEqual([['/api/v1/tags/' + eventId, 'DELETE', { version: 1 }]]);
+});
+
+it('reloads organization and falls back to Inbox when a tag view returns not_found', async () => {
+  const path = '/api/v1/tags/' + eventId + '/tasks?sort=date';
+  let missing = false;
+  const reads = await workspace([], undefined, true, (url) => {
+    if (url === path) {
+      missing = true;
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    if (url === '/api/v1/tags' && missing) return Response.json({ tags: [] });
+  });
+  clickButton('Planning');
+  await screen.findByRole('heading', { name: 'Inbox' });
+  await screen.findByText('0 open tasks');
+  expect(screen.queryByRole('button', { name: 'Planning' })).toBeNull();
+  expect(reads.slice(5)).toEqual([
+    path,
+    '/api/v1/lists',
+    '/api/v1/folders',
+    '/api/v1/tags',
+    '/api/v1/lists/' + listId + '/tasks',
+  ]);
 });

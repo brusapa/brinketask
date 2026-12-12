@@ -156,8 +156,16 @@ export function TaskList({
           setLoadFailed(false);
         }
       })
-      .catch((e) => {
+      .catch(async (e: unknown) => {
         if (!live) return;
+        if (view?.startsWith('tag/') && e instanceof api.ApiError && e.kind === 'not_found') {
+          try {
+            await reloadOrganization();
+          } catch (orgError) {
+            e = orgError;
+          }
+          if (!live) return;
+        }
         if (e instanceof api.ApiError && e.kind === 'unauthenticated') onExpired();
         else {
           setLoadFailed(true);
@@ -171,7 +179,7 @@ export function TaskList({
     return () => {
       live = false;
     };
-  }, [list.id, onExpired, t, attempt, linked, revision, view, sort]);
+  }, [list.id, onExpired, t, attempt, linked, revision, view, sort, reloadOrganization]);
   function replace(task: TaskDto) {
     const visible = (view || task.listId === list.id) && task.status === 'open';
     if (!visible) select((current) => (current === task.id ? undefined : current));

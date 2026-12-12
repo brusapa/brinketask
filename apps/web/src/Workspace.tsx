@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers, Menu } from 'lucide-react';
 import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
@@ -25,6 +25,7 @@ export function Workspace({
 }) {
   const { t } = useTranslation();
   const [org, setOrg] = useState<Organization>();
+  const reloadOrganization = useCallback(async () => setOrg(await loadOrganization()), []);
   const [taskRevision, setTaskRevision] = useState(0);
   const [selection, setActive] = useState<ListDto>();
   const [chosenView, setView] = useState<SmartView>();
@@ -175,7 +176,8 @@ export function Workspace({
         </p>
         {org && (
           <OrganizationNav
-            tagDeleted={() => setTaskRevision((revision) => revision + 1)}
+            reload={reloadOrganization}
+            tasksChanged={() => setTaskRevision((revision) => revision + 1)}
             org={org}
             changed={setOrg}
             expired={onExpired}
@@ -265,7 +267,7 @@ export function Workspace({
               : active.name)
           }
           invalidate={() => setTaskRevision((n) => n + 1)}
-          reloadOrganization={async () => setOrg(await loadOrganization())}
+          reloadOrganization={reloadOrganization}
           revision={taskRevision}
           linked={linked}
           folders={org!.folders}
