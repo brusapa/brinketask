@@ -37,15 +37,11 @@
     "title": "Title",
     "description": "Description",
     "priority": "Priority",
-    "date": "Due date",
     "save": "Save changes",
     "subtasks": "Subtasks",
     "checklist": "Checklist",
-    "repeats": "Repeats",
     "recurrence": "Recurrence",
     "reminders": "Reminders",
-    "minutes": "{count, plural, one {# minute before} other {# minutes before}}",
-    "days": "{count, plural, one {# day before} other {# days before}}",
     "delete": "Delete task"
   },
   "priority": {

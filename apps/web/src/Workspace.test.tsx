@@ -4,7 +4,8 @@ import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
-import type { TaskDto } from '@brinketask/core';
+import { SNOOZE_PRESETS, type TaskDto } from '@brinketask/core';
+import { presets, units } from './useSchedule';
 
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
@@ -419,15 +420,49 @@ it('persists a manual theme across initialization', async () => {
   document.documentElement.classList.remove('dark');
 });
 it('resolves all static and parameterized translation keys used by the shell', async () => {
-  const sources = import.meta.glob('./{App,Workspace,TaskList,Detail,Notices}.tsx', {
-    query: '?raw',
-    import: 'default',
-    eager: true,
-  });
+  const sources = import.meta.glob(
+    './{App,Workspace,TaskList,Detail,Notices,Schedule,Snooze}.tsx',
+    {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    },
+  );
   const keys = Object.values(sources).flatMap((source) =>
-    Array.from(String(source).matchAll(/\bt\('([^']+)'/g), (match) => match[1]!),
+    Array.from(
+      String(source).matchAll(
+        /'(\b(?:app|session|shell|detail|actions|schedule|summary|priority|errors)\.\w+)'/g,
+      ),
+      (match) => match[1]!,
+    ),
   );
   keys.push(
+    ...[
+      ...presets,
+      ...Object.keys(units),
+      'allday',
+      'datetime',
+      'date',
+      'time',
+      'zone',
+      'preset',
+      'frequency',
+      'nth',
+      'weekday',
+      'end',
+      'day',
+      'count',
+      'until',
+      'interval',
+      'never',
+      'stored',
+      'DAILY',
+      'WEEKLY',
+      'MONTHLY',
+      'YEARLY',
+    ].map((k) => 'schedule.' + k),
+    ...['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((k) => 'summary.' + k),
+    ...[...SNOOZE_PRESETS, 'already_handled', 'snoozed'].map((k) => 'actions.' + k),
     ...['system', 'dark', 'light'].map((k) => 'shell.' + k),
     ...['0', '1', '3', '5'].map((k) => 'priority.p' + k),
     ...[
@@ -444,9 +479,16 @@ it('resolves all static and parameterized translation keys used by the shell', a
       'unauthenticated',
       'cannot_restore',
       'cannot_undo',
+      'incompatible_reminder_kind',
+      'too_many_reminders',
+      'invalid_rrule',
+      'recurrence_exhausted',
+      'not_fired',
+      'stale_occurrence',
+      'already_handled',
     ].map((k) => 'errors.' + k),
   );
-  expect(Object.keys(sources)).toHaveLength(5);
+  expect(Object.keys(sources)).toHaveLength(7);
   const i18n = await initI18n();
   expect(keys.filter((key) => !i18n.exists(key))).toEqual([]);
 });
@@ -889,7 +931,7 @@ it.each([200, 404, 503])(
         { status },
       ),
     );
-    clickButton('Review draft Jan 1, 2026');
+    fireEvent.click(screen.getByText(task.title));
     mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
     clickButton('Snooze 10 min');
     if (status === 200) {
@@ -1007,3 +1049,26 @@ it.each([
     await expectPatch({});
   },
 );
+it.each([
+  [null, 'Europe/Madrid'],
+  ['Europe/Madrid', ''],
+] as const)('updates a timed task zone from %s to %s', async (timeZone, next) => {
+  await openEditor({ ...dated, dateKind: 'datetime', dueTime: '09:00', timeZone });
+  changeField('Time zone', next);
+  await expectPatch({ timeZone: next || null });
+});
+it('warns and clears recurrence and reminders together when removing the due date', async () => {
+  await openEditor({ ...repeating, reminders: [reminder] });
+  changeField('Date type', 'none');
+  expect(
+    screen.getByText('Saving without a date removes all reminders and recurrence.'),
+  ).toBeVisible();
+  expect(screen.queryByRole('group', { name: 'Recurrence' })).toBeNull();
+  await expectPatch({ dateKind: 'none', rrule: null, repeatFrom: null, reminders: [] });
+});
+it('hides recurrence for a dated subtask while keeping reminders editable', async () => {
+  await openEditor({ ...dated, parentId: other.id });
+  expect(screen.queryByRole('group', { name: 'Recurrence' })).toBeNull();
+  expect(screen.queryByLabelText('Repeat')).toBeNull();
+  expect(screen.getByRole('group', { name: 'Reminders' })).toBeVisible();
+});
