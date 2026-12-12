@@ -4,7 +4,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
-import type { ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
+import type { TagDto, ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
 import type { SnoozedFirings } from './Snooze';
@@ -21,12 +21,16 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  lists,
+  tags,
   linked,
   onExpired,
   profile,
 }: {
   profile: Me;
   list: ListDto;
+  lists: ListDto[];
+  tags: TagDto[];
   linked?: TaskDto | undefined;
   onExpired: () => void;
 }) {
@@ -49,6 +53,7 @@ export function TaskList({
   const modal = mobile && !!active;
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const main = useRef<HTMLElement>(null);
+  const moveFocus = useRef<string>(undefined);
   const previousTask = useRef<string>(undefined);
   useLayoutEffect(() => {
     const background = main.current?.closest<HTMLElement>('.workspace');
@@ -59,7 +64,10 @@ export function TaskList({
     };
   }, [modal]);
   useLayoutEffect(() => {
-    if (!active && previousTask.current && document.activeElement === document.body) {
+    if (!active && moveFocus.current) {
+      document.getElementById(moveFocus.current)?.focus();
+      moveFocus.current = undefined;
+    } else if (!active && previousTask.current && document.activeElement === document.body) {
       const row = document.getElementById('task-' + previousTask.current);
       (row ?? document.getElementById('quick-add'))?.focus();
     }
@@ -102,7 +110,7 @@ export function TaskList({
       return next.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
     });
   }
-  async function run(action: () => Promise<void>, id?: string) {
+  async function run(action: () => Promise<void>, id?: string, refreshMissing = false) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -110,9 +118,17 @@ export function TaskList({
       await action();
     } catch (e) {
       let error = e;
-      if (e instanceof api.ApiError && e.kind === 'version_conflict' && id) {
+      if (
+        e instanceof api.ApiError &&
+        (e.kind === 'version_conflict' || (refreshMissing && e.kind === 'not_found')) &&
+        id
+      ) {
         try {
           replace(await api.get(id));
+          if (e.kind === 'not_found') {
+            report(e);
+            return;
+          }
         } catch (refreshError) {
           error = refreshError;
         }
@@ -240,7 +256,9 @@ export function TaskList({
   return (
     <>
       <main ref={main} className="task-list">
-        <h1>{list.name}</h1>
+        <h1 id="list-heading" tabIndex={-1}>
+          {list.name}
+        </h1>
         <form
           className="relative mt-5 mb-8"
           onSubmit={(e) => {
@@ -364,6 +382,22 @@ export function TaskList({
       {active && (
         <Detail
           profile={profile}
+          lists={lists}
+          tags={tags}
+          move={(listId) =>
+            void run(
+              async () => {
+                const moved = await api.patch(active.id, { version: active.version, listId });
+                const index = visibleRows.findIndex((row) => row.id === active.id);
+                const next = visibleRows[index + 1];
+                moveFocus.current = next ? 'task-' + next.id : 'list-heading';
+                replace(moved);
+                notify({ text: t('shell.saved'), duration: 3000 });
+              },
+              active.id,
+              true,
+            )
+          }
           skip={() => skip(active)}
           snoozedFirings={snoozedFirings}
           snooze={(id, preset, original) => snooze(active, id, preset, original)}
@@ -374,10 +408,14 @@ export function TaskList({
           close={() => select(undefined)}
           remove={() => remove(active)}
           save={(body) =>
-            void run(async () => {
-              replace(await api.patch(active.id, body));
-              notify({ text: t('shell.saved'), duration: 3000 });
-            }, active.id)
+            void run(
+              async () => {
+                replace(await api.patch(active.id, body));
+                notify({ text: t('shell.saved'), duration: 3000 });
+              },
+              active.id,
+              true,
+            )
           }
         />
       )}

@@ -1,0 +1,410 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { ChevronDown, ChevronRight, Ellipsis, Inbox, List, Plus } from 'lucide-react';
+import {
+  generateKeyBetween,
+  orgNameSchema,
+  type FolderDto,
+  type ListDto,
+  type TagDto,
+} from '@brinketask/core';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { ApiError, newTaskId } from './api/tasks';
+import { folders, projects, tags, loadOrganization, type Organization } from './api/org';
+
+const resources = { folders, lists: projects, tags };
+type Kind = keyof typeof resources;
+type Row = FolderDto | ListDto | TagDto;
+type Editor = { kind: Kind; row?: Row; deleting?: boolean; trigger: HTMLElement };
+const palette = {
+  blue: '#2563eb',
+  green: '#15803d',
+  purple: '#9333ea',
+  orange: '#c2410c',
+} as const;
+
+export function OrganizationNav({
+  org,
+  changed,
+  expired,
+  active,
+  select,
+}: {
+  org: Organization;
+  changed: (value: Organization) => void;
+  expired: () => void;
+  active: string | undefined;
+  select: (list: ListDto) => void;
+}) {
+  const { t } = useTranslation();
+  const [editor, edit] = useState<Editor>();
+  const [collapsed, collapse] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, notify] = useState('');
+  const [fieldError, invalid] = useState('');
+  const [pending, setPending] = useState<{ fingerprint: string; id: string }>();
+  const [drag, setDrag] = useState<string>();
+  function open(value: Editor) {
+    setPending(undefined);
+    invalid('');
+    edit(value);
+  }
+  async function mutate(action: () => Promise<unknown>, rollback?: () => void) {
+    if (busy) return;
+    setBusy(true);
+    notify('');
+    invalid('');
+    try {
+      await action();
+      changed(await loadOrganization());
+      edit(undefined);
+      notify(t('shell.saved'));
+    } catch (e) {
+      rollback?.();
+      if (e instanceof ApiError && e.status === 401) expired();
+      else if (e instanceof ApiError && e.code === 'tag_name_conflict') invalid(t('org.duplicate'));
+      else if (e instanceof ApiError && (e.kind === 'version_conflict' || e.kind === 'not_found')) {
+        edit(undefined);
+        try {
+          changed(await loadOrganization());
+          notify(t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'));
+        } catch (refreshError) {
+          if (refreshError instanceof ApiError && refreshError.status === 401) expired();
+          else notify(t('errors.failed'));
+        }
+      } else if (editor) invalid(t('errors.failed'));
+      else notify(t('errors.failed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function save(form: FormData) {
+    if (!editor) return;
+    const { kind, row, deleting } = editor;
+    if (deleting && row) return void mutate(() => resources[kind].remove(row.id, row.version));
+    const parsed = orgNameSchema.safeParse(form.get('name'));
+    if (!parsed.success) return invalid(t('org.invalid'));
+    const name = parsed.data;
+    const optional = (key: string) => {
+      const value = form.get(key);
+      return typeof value === 'string' && value ? value : null;
+    };
+    const color = optional('color');
+    const folderId = optional('folder');
+    const body = {
+      name,
+      ...(kind !== 'folders' && { color }),
+      ...(kind === 'lists' && { folderId }),
+    };
+    if (row)
+      return void mutate(() => resources[kind].patch(row.id, { ...body, version: row.version }));
+    const fingerprint = JSON.stringify(body);
+    const id = pending?.fingerprint === fingerprint ? pending.id : newTaskId();
+    setPending({ fingerprint, id });
+    void mutate(() =>
+      kind === 'lists'
+        ? projects.create({ id, name, color, folderId })
+        : kind === 'tags'
+          ? tags.create({ id, name, color })
+          : folders.create({ id, name }),
+    );
+  }
+  function reorder(
+    kind: 'lists' | 'folders',
+    siblings: (ListDto | FolderDto)[],
+    from: number,
+    to: number,
+  ) {
+    const row = siblings[from];
+    if (busy || !row || from === to || to < 0 || to >= siblings.length) return;
+    const rest = siblings.filter((item) => item.id !== row.id);
+    void mutate(
+      async () => {
+        const sortKey = generateKeyBetween(
+          rest[to - 1]?.sortKey ?? null,
+          rest[to]?.sortKey ?? null,
+        );
+        const replace = <R extends FolderDto>(items: R[]) =>
+          items
+            .map((item) => (item.id === row.id ? { ...item, sortKey } : item))
+            .sort((a, b) =>
+              a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id.localeCompare(b.id),
+            );
+        changed(
+          kind === 'lists'
+            ? { ...org, lists: replace(org.lists) }
+            : { ...org, folders: replace(org.folders) },
+        );
+        await resources[kind].patch(row.id, { version: row.version, sortKey });
+      },
+      () => changed(org),
+    );
+  }
+  function add(kind: Kind) {
+    return (
+      <Button
+        id={'add-' + kind}
+        variant="ghost"
+        size="icon"
+        aria-label={t(`org.create_${kind}`)}
+        disabled={busy}
+        onClick={(e) => open({ kind, trigger: e.currentTarget })}
+      >
+        <Plus />
+      </Button>
+    );
+  }
+  function item(kind: Kind, row: Row, siblings: (ListDto | FolderDto)[] = []) {
+    const list = 'kind' in row ? row : undefined;
+    const inbox = list?.kind === 'inbox';
+    const folded = collapsed.includes(row.id);
+    const index = siblings.findIndex((item) => item.id === row.id);
+    function action(deleting: boolean, button: HTMLElement) {
+      const details = button.closest('details')!;
+      details.open = false;
+      open({ kind, row, deleting, trigger: details.querySelector('summary')! });
+    }
+    const label = (
+      <>
+        {inbox ? (
+          <Inbox />
+        ) : 'color' in row && row.color ? (
+          <span
+            className="size-3 shrink-0 rounded-full border"
+            style={{ backgroundColor: row.color }}
+          />
+        ) : list ? (
+          <List />
+        ) : null}
+        <span className="truncate">{row.name}</span>
+      </>
+    );
+    return (
+      <div
+        key={row.id}
+        className="flex items-center"
+        draggable={!inbox && kind !== 'tags' && !busy}
+        onDragStart={(e) => {
+          setDrag(row.id);
+          e.dataTransfer.setData('text/plain', row.id);
+        }}
+        onDragEnd={() => {
+          setDrag(undefined);
+        }}
+        onDragOver={(e) => {
+          if (index >= 0 && siblings.some((r) => r.id === drag)) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (kind !== 'tags')
+            reorder(
+              kind,
+              siblings,
+              siblings.findIndex((r) => r.id === drag),
+              index,
+            );
+          setDrag(undefined);
+        }}
+      >
+        {list ? (
+          <Button
+            variant="ghost"
+            className="min-w-0 flex-1 justify-start aria-[current=page]:bg-primary/10"
+            aria-current={active === row.id ? 'page' : undefined}
+            onClick={() => select(list)}
+          >
+            {label}
+          </Button>
+        ) : kind === 'folders' ? (
+          <Button
+            variant="ghost"
+            className="min-w-0 flex-1 justify-start"
+            aria-expanded={!folded}
+            onClick={() =>
+              collapse(folded ? collapsed.filter((id) => id !== row.id) : [...collapsed, row.id])
+            }
+          >
+            {folded ? <ChevronRight /> : <ChevronDown />}
+            {label}
+          </Button>
+        ) : (
+          <span className="flex min-w-0 flex-1 items-center gap-2 px-3">{label}</span>
+        )}
+        {!inbox && (
+          <details className="relative">
+            <summary
+              className="grid size-8 cursor-pointer place-items-center rounded"
+              aria-label={t('org.options', { name: row.name })}
+            >
+              <Ellipsis />
+            </summary>
+            <div className="absolute right-0 z-10 grid w-max rounded border bg-popover p-1 shadow">
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={(e) => action(false, e.currentTarget)}
+              >
+                {t('org.edit')}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={(e) => action(true, e.currentTarget)}
+              >
+                {t('org.delete')}
+              </Button>
+              {kind !== 'tags' &&
+                ([-1, 1] as const).map((delta) => (
+                  <Button
+                    variant="ghost"
+                    key={delta}
+                    disabled={busy || !siblings[index + delta]}
+                    onClick={(e) => {
+                      const menu = e.currentTarget.closest('details')!;
+                      menu.open = false;
+                      menu.querySelector('summary')?.focus();
+                      reorder(kind, siblings, index, index + delta);
+                    }}
+                  >
+                    {t(delta < 0 ? 'org.up' : 'org.down')}
+                  </Button>
+                ))}
+            </div>
+          </details>
+        )}
+      </div>
+    );
+  }
+  function group(folderId: string | null) {
+    const siblings = org.lists.filter((l) => l.kind !== 'inbox' && l.folderId === folderId);
+    return siblings.map((l) => item('lists', l, siblings));
+  }
+  const row = editor?.row;
+  const color = row && 'color' in row ? row.color : null;
+  return (
+    <nav aria-label={t('shell.lists')}>
+      <div className="flex items-center">
+        <h2 className="flex-1">{t('shell.lists')}</h2>
+        {add('folders')}
+        {add('lists')}
+      </div>
+      {org.lists.filter((l) => l.kind === 'inbox').map((l) => item('lists', l))}
+      {org.folders.map((f) => (
+        <div key={f.id}>
+          {item('folders', f, org.folders)}
+          {!collapsed.includes(f.id) && <div className="ml-3 border-l pl-1">{group(f.id)}</div>}
+        </div>
+      ))}
+      {group(null)}
+      <div className="mt-4 flex items-center">
+        <h2 className="flex-1">{t('org.tags')}</h2>
+        {add('tags')}
+      </div>
+      {org.tags.map((tag) => item('tags', tag))}
+      <p role="status">{notice}</p>
+      <Dialog
+        open={!!editor}
+        onOpenChange={(v) => {
+          if (!v && !busy) edit(undefined);
+        }}
+      >
+        {editor && (
+          <DialogContent
+            aria-describedby={undefined}
+            onCloseAutoFocus={(e) => {
+              e.preventDefault();
+              (editor.trigger.isConnected
+                ? editor.trigger
+                : document.getElementById('add-' + editor.kind)
+              )?.focus();
+            }}
+          >
+            <DialogTitle>
+              {t(
+                editor.deleting
+                  ? `org.delete_${editor.kind}`
+                  : row
+                    ? `org.edit_${editor.kind}`
+                    : `org.create_${editor.kind}`,
+              )}
+            </DialogTitle>
+            <form
+              className="mt-4 grid gap-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                save(new FormData(e.currentTarget));
+              }}
+            >
+              {editor.deleting ? (
+                <p>{t(`org.consequence_${editor.kind}`, { name: row?.name })}</p>
+              ) : (
+                <>
+                  <label>
+                    {t('org.name')}
+                    <Input
+                      name="name"
+                      defaultValue={row?.name}
+                      aria-invalid={!!fieldError}
+                      aria-describedby={fieldError ? 'org-error' : undefined}
+                    />
+                  </label>
+                  {editor.kind !== 'folders' && (
+                    <label>
+                      {t('org.color')}
+                      <NativeSelect name="color" defaultValue={color ?? ''}>
+                        <option value="">{t('priority.p0')}</option>
+                        {color && !Object.values<string>(palette).includes(color) && (
+                          <option value={color}>{color}</option>
+                        )}
+                        {Object.entries(palette).map(([name, value]) => (
+                          <option key={value} value={value}>
+                            {t(`org.${name as keyof typeof palette}`)}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </label>
+                  )}
+                  {editor.kind === 'lists' && (
+                    <label>
+                      {t('org.folder')}
+                      <NativeSelect
+                        name="folder"
+                        defaultValue={row && 'folderId' in row ? (row.folderId ?? '') : ''}
+                      >
+                        <option value="">{t('priority.p0')}</option>
+                        {org.folders.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.name}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </label>
+                  )}
+                </>
+              )}
+              {fieldError && (
+                <p id="org-error" role="alert">
+                  {fieldError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  disabled={busy}
+                  variant="outline"
+                  onClick={() => edit(undefined)}
+                >
+                  {t('actions.cancel')}
+                </Button>
+                <Button disabled={busy}>{t(editor.deleting ? 'org.delete' : 'detail.save')}</Button>
+              </div>
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
+    </nav>
+  );
+}

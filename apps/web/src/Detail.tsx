@@ -10,10 +10,21 @@ import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
 import { useCallback, useLayoutEffect, useRef, type RefCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
-import type { Me, SnoozePreset, TaskDto, TaskPriority, UpdateTaskInput } from '@brinketask/core';
+import type {
+  TagDto,
+  ListDto,
+  Me,
+  SnoozePreset,
+  TaskDto,
+  TaskPriority,
+  UpdateTaskInput,
+} from '@brinketask/core';
 
 export function Detail({
   task,
+  lists,
+  tags,
+  move,
   profile,
   skip,
   snooze,
@@ -26,6 +37,9 @@ export function Detail({
   remove,
 }: {
   task: TaskDto;
+  lists: ListDto[];
+  tags: TagDto[];
+  move: (id: string) => void;
   profile: Me;
   skip: () => void;
   snooze: (id: string, preset: SnoozePreset, original: number) => void;
@@ -47,8 +61,11 @@ export function Detail({
     (form: HTMLFormElement | null) => {
       if (!form) return;
       if (draft.current?.key === formKey) {
+        for (const box of form.querySelectorAll<HTMLInputElement>('input[name="tag"]')) {
+          box.checked = draft.current.fields.getAll('tag').includes(box.value);
+        }
         for (const [name, value] of draft.current.fields) {
-          if (typeof value !== 'string') continue;
+          if (name === 'tag' || typeof value !== 'string') continue;
           const field = form.elements.namedItem(name);
           if (
             field instanceof HTMLInputElement ||
@@ -109,6 +126,10 @@ export function Detail({
             description: field('description'),
             priority: Number(data.get('priority')) as TaskPriority,
           };
+          const tagIds = data.getAll('tag').map(String);
+          const visible = task.tagIds.filter((id) => tags.some((tag) => tag.id === id));
+          if (tagIds.length !== visible.length || tagIds.some((id) => !visible.includes(id)))
+            patch.tagIds = tagIds;
           save(patch);
         }}
       >
@@ -130,11 +151,41 @@ export function Detail({
             ))}
           </NativeSelect>
         </label>
+        {tags.length > 0 && (
+          <fieldset>
+            <legend>{t('org.tags')}</legend>
+            {tags.map((tag) => (
+              <label key={tag.id} className="min-h-6">
+                <span className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    name="tag"
+                    value={tag.id}
+                    defaultChecked={task.tagIds.includes(tag.id)}
+                  />
+                  {tag.name}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
         <Schedule editor={editor} task={task} locale={profile.locale} />
       </form>
       <Button className="mt-4 w-full" type="submit" form="edit-task" aria-disabled={busy}>
         {t('detail.save')}
       </Button>
+      {!task.parentId && (
+        <label className="mt-4 block">
+          {t('org.move')}
+          <NativeSelect disabled={busy} value={task.listId} onChange={(e) => move(e.target.value)}>
+            {lists.map((list) => (
+              <option key={list.id} value={list.id}>
+                {list.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
+      )}
       {task.subtasks.length > 0 && (
         <section>
           <h2>{t('detail.subtasks')}</h2>
