@@ -88,6 +88,10 @@ record_pocket_id_version() {
 ensure_state() {
   check_volume_secrets
   check_pocket_id_version
+  # Fail before any state is created or rewritten: node is needed to generate or restore the VAPID key pair.
+  if [ ! -s "$STATE_DIR/vapid-private-key" ] || [ ! -s "$STATE_DIR/vapid-public-key" ]; then
+    require_commands node
+  fi
   umask 077
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
@@ -120,6 +124,36 @@ ICON_LIBRARY_URL=disabled
 LOG_LEVEL=info
 EOF
 
+  # Web Push VAPID key pair (P-256), generated once and kept in .state/. Existing browser subscriptions are
+  # bound to the public key, so a surviving private key is never replaced: a missing public key is derived from it.
+  local vapid_priv="$STATE_DIR/vapid-private-key" vapid_pub="$STATE_DIR/vapid-public-key"
+  if [ -s "$vapid_priv" ] && [ -s "$vapid_pub" ]; then
+    :
+  elif [ ! -s "$vapid_priv" ] && [ -s "$vapid_pub" ]; then
+    die "$vapid_pub exists without $vapid_priv; restore the private key or delete both files (existing push subscriptions stop working)"
+  else
+    require_commands node
+    (
+      umask 077
+      node -e '
+        const { generateKeyPairSync, createECDH } = require("node:crypto");
+        const fs = require("node:fs");
+        const [priv, pub] = process.argv.slice(1);
+        const b = (s) => Buffer.from(s, "base64url");
+        let d;
+        if (fs.existsSync(priv) && fs.statSync(priv).size > 0) {
+          d = fs.readFileSync(priv, "utf8").trim();
+        } else {
+          d = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ format: "jwk" }).d;
+          fs.writeFileSync(priv, d);
+        }
+        const ecdh = createECDH("prime256v1");
+        ecdh.setPrivateKey(b(d));
+        fs.writeFileSync(pub, ecdh.getPublicKey().toString("base64url"));
+      ' "$vapid_priv" "$vapid_pub"
+    )
+  fi
+
   # OIDC login settings; the client itself is created by seed.sh.
   cat >"$STATE_DIR/app.env" <<EOF
 DATABASE_URL=postgres://brinketask:$postgres_password@localhost:5432/brinketask
@@ -130,6 +164,9 @@ BRINKETASK_OIDC_CLIENT_ID=$OIDC_CLIENT_ID
 BRINKETASK_OIDC_CLIENT_SECRET=$(read_state oidc-client-secret)
 BRINKETASK_OIDC_REDIRECT_URI=$OIDC_REDIRECT_URI
 BRINKETASK_OIDC_ALLOWED_GROUP=$ALLOWED_GROUP
+BRINKETASK_VAPID_PUBLIC_KEY=$(read_state vapid-public-key)
+BRINKETASK_VAPID_PRIVATE_KEY=$(read_state vapid-private-key)
+BRINKETASK_VAPID_SUBJECT=mailto:test@example.com
 EOF
   chmod 600 "$STATE_DIR"/*
 }
