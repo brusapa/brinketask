@@ -9,6 +9,7 @@ const loopback = Object.values(networkInterfaces())
 const id = '0193b5a0-0000-7000-8000-000000000001',
   stamp = '2026-01-01T00:00:00Z';
 const posts = [];
+let deviceLabel = 'Travel laptop';
 const server = http.createServer(async (req, res) => {
   const path = req.url;
   let value;
@@ -36,7 +37,7 @@ const server = http.createServer(async (req, res) => {
       subscriptions: [
         {
           id,
-          deviceLabel: 'Travel laptop',
+          deviceLabel,
           platform: 'webpush',
           userAgent: 'Demo',
           createdAt: stamp,
@@ -98,7 +99,7 @@ const server = http.createServer(async (req, res) => {
     await page.goto(origin + '/settings');
     await page.getByText('Travel laptop', { exact: true }).waitFor();
     await page.waitForFunction(
-      async () => !!(await navigator.serviceWorker.getRegistration())?.active,
+      () => navigator.serviceWorker.controller?.scriptURL === globalThis.location.origin + '/sw.js',
     );
     const worker = context.serviceWorkers()[0];
     assert.equal(worker.url(), origin + '/sw.js');
@@ -151,11 +152,28 @@ const server = http.createServer(async (req, res) => {
     assert.deepEqual(errors, []);
     assert.deepEqual(posts, [['POST', { token: 'synthetic', action: 'complete' }, undefined]]);
     await page.getByLabel('Device name').fill('Desk browser');
-    await page.screenshot({ path: 'design/shots/impl/settings-desktop.png' });
+    await page.getByLabel('Device name').blur();
+    await page.screenshot({
+      animations: 'disabled',
+      path: 'design/shots/impl/settings-desktop.png',
+    });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.screenshot({ path: 'design/shots/impl/settings-mobile.png' });
+    await page.screenshot({
+      animations: 'disabled',
+      path: 'design/shots/impl/settings-mobile.png',
+    });
+    deviceLabel = 'D'.repeat(120);
+    await page.reload();
+    const remove = page.getByRole('button', { name: 'Remove ' + deviceLabel });
+    await remove.waitFor();
+    assert.equal(await remove.textContent(), 'Remove');
+    assert(
+      await page.evaluate(
+        () => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth,
+      ),
+    );
     console.log(
-      'PASS root worker registered, compact actions displayed, one cookie-free Complete POST, desktop and mobile captures.',
+      'PASS root worker registered, compact actions displayed, one cookie-free Complete POST, desktop and mobile captures, no overflow with a 120-character device name at 390 px.',
     );
   } finally {
     await browser?.close();

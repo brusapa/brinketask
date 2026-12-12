@@ -165,13 +165,14 @@ export function Settings({
           {rows.length === 0 && <p>{t('push.empty')}</p>}
           {rows.map((row) => (
             <div className="flex items-center justify-between gap-2" key={row.id}>
-              <span className="break-all">{row.deviceLabel || t('push.unnamed')}</span>
+              <span className="min-w-0 break-all">{row.deviceLabel || t('push.unnamed')}</span>
               <Button
                 variant="ghost"
+                aria-label={t('push.remove', { device: row.deviceLabel || t('push.unnamed') })}
                 disabled={busy}
                 onClick={() => void run(() => remove(row.id))}
               >
-                {t('push.remove', { device: row.deviceLabel || t('push.unnamed') })}
+                {t('push.removeButton')}
               </Button>
             </div>
           ))}

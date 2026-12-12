@@ -148,7 +148,7 @@ export function Workspace({
               variant="ghost"
               className="w-full justify-start aria-[current=page]:bg-primary/10"
               key={list.id}
-              aria-current={!settings && active?.id === list.id ? 'page' : undefined}
+              aria-current={!settings && !missing && active?.id === list.id ? 'page' : undefined}
               onClick={() => {
                 history.replaceState(null, '', '/');
                 setSettings(false);
@@ -166,6 +166,8 @@ export function Workspace({
         <footer>
           <Button
             variant="ghost"
+            className="aria-[current=page]:bg-primary/10"
+            aria-current={settings ? 'page' : undefined}
             onClick={() => {
               history.replaceState(null, '', '/settings');
               setSettings(true);
@@ -200,7 +202,9 @@ export function Workspace({
         />
       ) : missing ? (
         <main className="task-list">
-          <p role="status">{t('push.missing')}</p>
+          <div role="status">
+            <h1>{t('push.missing')}</h1>
+          </div>
         </main>
       ) : error ? (
         <main>

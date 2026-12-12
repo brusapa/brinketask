@@ -171,6 +171,7 @@
     "devices": "Subscribed devices",
     "empty": "No subscribed devices.",
     "remove": "Remove {device}",
+    "removeButton": "Remove",
     "test": "Send test notification",
     "result": "Attempted {attempted}, accepted {accepted}, failed {failed}, gone {gone}.",
     "unnamed": "Unnamed device",

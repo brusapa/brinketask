@@ -80,6 +80,7 @@ it('requests permission, subscribes, tests and disables this browser', async () 
   fireEvent.change(await screen.findByLabelText('Device name'), { target: { value: 'Laptop' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enable notifications' }));
   await screen.findByText('Laptop');
+  expect(screen.getByRole('button', { name: 'Remove Laptop' }).textContent).toBe('Remove');
   expect(requestPermission).toHaveBeenCalledTimes(1);
   expect(manager.subscribe.mock.calls).toEqual([
     [{ userVisibleOnly: true, applicationServerKey: Uint8Array.of(251, 255) }],
