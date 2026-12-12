@@ -9,6 +9,8 @@ import {
   formatRRule,
   validateRepeatFromRule,
   DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  ISO_TO_WEEKDAY,
+  type IsoWeekday,
   type WeekdayCode,
   type RRuleFreq,
   type TaskDto,
@@ -33,12 +35,21 @@ export type Unit = keyof typeof units;
 function initial(task: TaskDto) {
   const stored = task.rrule ? parseRRule(task.rrule, { mode: 'stored' }) : null;
   const reminders = task.reminders.map<{ id: string; amount: string; unit: Unit; time: string }>(
-    (r) => ({
-      id: r.id,
-      amount: String(r.offsetMinutes ?? r.daysBefore ?? 0),
-      unit: 'minutes',
-      time: r.atTime?.slice(0, 5) ?? DEFAULT_ALLDAY_REMINDER_TIME_STR,
-    }),
+    (r) => {
+      const minutes = r.offsetMinutes ?? 0;
+      const unit =
+        minutes > 0 && minutes % units.days === 0
+          ? 'days'
+          : minutes > 0 && minutes % units.hours === 0
+            ? 'hours'
+            : 'minutes';
+      return {
+        id: r.id,
+        amount: String(r.daysBefore ?? minutes / units[unit]),
+        unit,
+        time: r.atTime?.slice(0, 5) ?? DEFAULT_ALLDAY_REMINDER_TIME_STR,
+      };
+    },
   );
   return {
     kind: task.dateKind,
@@ -212,7 +223,22 @@ export function useSchedule(task: TaskDto, locale: string) {
         },
       }));
     },
-    update: (value: Partial<Draft>) => setDraft((prev) => ({ ...prev, ...value })),
+    update: (value: Partial<Draft>) => {
+      setDraft((prev) => {
+        const next = { ...prev, ...value };
+        if (value.preset && next.date) {
+          const due = Temporal.PlainDate.from(next.date);
+          const weekday = ISO_TO_WEEKDAY[due.dayOfWeek as IsoWeekday];
+          if (value.preset === 'weekly') next.days = [weekday];
+          if (value.preset === 'monthly_on_day') next.day = String(due.day);
+          if (value.preset === 'monthly_on_weekday') {
+            next.weekday = weekday;
+            next.nth = due.day + 7 > due.daysInMonth ? '-1' : String(Math.ceil(due.day / 7));
+          }
+        }
+        return next;
+      });
+    },
     result,
     patch,
   };

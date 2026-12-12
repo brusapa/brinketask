@@ -492,9 +492,9 @@ async function expectPatch(fields: Record<string, unknown>) {
 it.each([
   ['daily', 'FREQ=DAILY'],
   ['weekdays', 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR'],
-  ['weekly', 'FREQ=WEEKLY;BYDAY=FR'],
+  ['weekly', 'FREQ=WEEKLY;BYDAY=TH,FR'],
   ['monthly_on_day', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=1'],
-  ['monthly_on_weekday', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYDAY=-1MO'],
+  ['monthly_on_weekday', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYDAY=-1TH'],
   ['yearly', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY'],
   ['custom', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=FR'],
 ])('saves the %s preset', async (preset, rrule) => {
@@ -944,5 +944,39 @@ it.each([false, true])(
     await expectPatch(
       edited ? { reminders: [{ kind: 'allday', daysBefore: 3, atTime: '06:00' }] } : {},
     );
+  },
+);
+it.each([
+  ['2026-03-10', 'TU', '2'],
+  ['2026-03-31', 'TU', '-1'],
+])(
+  'derives weekly and monthly weekday defaults from the draft date %s',
+  async (date, weekday, nth) => {
+    await openEditor();
+    changeField('Due date', date);
+    changeField('Repeat', 'weekly');
+    expect(screen.getByRole('button', { name: 'Tue' })).toHaveAttribute('aria-pressed', 'true');
+    changeField('Repeat', 'monthly_on_weekday');
+    expect(screen.getByLabelText('Weekday')).toHaveValue(weekday);
+    expect(screen.getByLabelText('Position')).toHaveValue(nth);
+  },
+);
+it.each([
+  [1440, 1, 'days'],
+  [120, 2, 'hours'],
+  [90, 90, 'minutes'],
+  [0, 0, 'minutes'],
+] as const)(
+  'loads a %i-minute offset in the largest exact unit',
+  async (offsetMinutes, amount, unit) => {
+    await openEditor({
+      ...dated,
+      dateKind: 'datetime',
+      dueTime: '12:00',
+      reminders: [{ ...reminder, kind: 'offset', daysBefore: null, atTime: null, offsetMinutes }],
+    });
+    expect(screen.getByLabelText('Amount before (0 = at time)')).toHaveValue(amount);
+    expect(screen.getByLabelText('Unit')).toHaveValue(unit);
+    await expectPatch({});
   },
 );
