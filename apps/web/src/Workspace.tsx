@@ -3,12 +3,20 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Inbox, List, Layers, Menu } from 'lucide-react';
-import type { ListDto } from '@brinketask/core';
+import type { ListDto, Me } from '@brinketask/core';
 import * as api from './api/tasks';
 import { currentTheme, setTheme, type Theme } from './theme';
 import { TaskList } from './TaskList';
 
-export function Workspace({ account, onExpired }: { account: ReactNode; onExpired: () => void }) {
+export function Workspace({
+  account,
+  onExpired,
+  profile,
+}: {
+  profile: Me;
+  account: ReactNode;
+  onExpired: () => void;
+}) {
   const { t } = useTranslation();
   const [lists, setLists] = useState<ListDto[]>([]);
   const [active, setActive] = useState<ListDto>();
@@ -103,7 +111,7 @@ export function Workspace({ account, onExpired }: { account: ReactNode; onExpire
           </Button>
         </main>
       ) : active ? (
-        <TaskList key={active.id} list={active} onExpired={onExpired} />
+        <TaskList key={active.id} list={active} profile={profile} onExpired={onExpired} />
       ) : (
         <main>
           <h1>{t('app.name')}</h1>

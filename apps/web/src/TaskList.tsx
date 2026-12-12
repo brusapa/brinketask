@@ -4,8 +4,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
-import type { ListDto, TaskDto } from '@brinketask/core';
+import type { ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
+import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
+import type { SnoozedFirings } from './Snooze';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
 
@@ -17,8 +19,16 @@ function subscribeToWidth(update: () => void) {
 }
 const isMobile = () => window.matchMedia(mobileQuery).matches;
 
-export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => void }) {
-  const { t, i18n } = useTranslation();
+export function TaskList({
+  list,
+  onExpired,
+  profile,
+}: {
+  profile: Me;
+  list: ListDto;
+  onExpired: () => void;
+}) {
+  const { t } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -132,32 +142,79 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
       notify(undefined);
     });
   }
-  function complete(task: TaskDto) {
+  const [prompt, setPrompt] = useState<TaskDto>();
+  const closeFocus = useRef<HTMLElement | null>(null);
+  function showCompletion(
+    task: TaskDto,
+    result: Awaited<ReturnType<typeof api.complete>>,
+    message: 'actions.skipped' | 'shell.completed',
+  ) {
+    replace(result.task);
+    notify({
+      text: t(message),
+      duration: 10000,
+      undo: () =>
+        void run(async () => {
+          notify(undefined);
+          replace(task);
+          try {
+            replace((await api.undo(task.id, result.completion.id)).task);
+          } catch (e) {
+            replace(result.task);
+            throw e;
+          }
+        }, task.id),
+    });
+  }
+  function skip(task: TaskDto) {
+    void run(async () => {
+      showCompletion(task, await api.skip(task.id, task.version), 'actions.skipped');
+    }, task.id);
+  }
+  function complete(task: TaskDto, completeSubtasks?: boolean) {
     void run(async () => {
       const index = visibleRows.findIndex((row) => row.id === task.id);
       const neighbor = visibleRows[index + 1] ?? visibleRows[index - 1];
-      document.getElementById(neighbor ? 'complete-' + neighbor.id : 'quick-add')?.focus();
+      const target = document.getElementById(neighbor ? 'complete-' + neighbor.id : 'quick-add');
+      if (completeSubtasks === undefined) target?.focus();
+      else closeFocus.current = target;
       setCompleting(task.id);
       try {
-        const result = await api.complete(task.id, task.version);
-        replace(result.task);
-        notify({
-          text: t('shell.completed'),
-          duration: 10000,
-          undo: () =>
-            void run(async () => {
-              notify(undefined);
-              replace(task);
-              try {
-                replace((await api.undo(task.id, result.completion.id)).task);
-              } catch (e) {
-                replace(result.task);
-                throw e;
-              }
-            }, task.id),
-        });
+        showCompletion(
+          task,
+          await api.complete(task.id, task.version, completeSubtasks),
+          'shell.completed',
+        );
       } finally {
         setCompleting(undefined);
+      }
+    }, task.id);
+  }
+  const [snoozedFirings, setSnoozedFirings] = useState<SnoozedFirings>({});
+  function snooze(task: TaskDto, reminderId: string, preset: SnoozePreset, original: number) {
+    void run(async () => {
+      try {
+        const result = await api.snooze(task.id, reminderId, preset);
+        const fireAt = Temporal.Instant.from(result.fireAt);
+        setSnoozedFirings((prev) => ({ ...prev, [reminderId]: { original, fireAt } }));
+        notify({ text: t(`actions.${result.status}`), duration: 5000 });
+      } catch (e) {
+        if (!(e instanceof api.ApiError)) throw e;
+        if (
+          e.kind === 'not_fired' ||
+          e.kind === 'stale_occurrence' ||
+          e.kind === 'already_handled'
+        ) {
+          notify({
+            text:
+              e.kind === 'already_handled' ? t('actions.already_handled') : t(`errors.${e.kind}`),
+            duration: 5000,
+          });
+          return;
+        }
+        if (e.kind !== 'not_found') throw e;
+        replace(await api.get(task.id));
+        notify({ text: t('actions.reminderChanged'), duration: 5000 });
       }
     }, task.id);
   }
@@ -219,7 +276,13 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                     checked={false}
                     aria-label={t('shell.complete', { title: row.title })}
                     aria-disabled={busy}
-                    onCheckedChange={() => complete(row)}
+                    onCheckedChange={() => {
+                      if (busy) return;
+                      if (!row.rrule && row.subtasks.some((child) => child.status === 'open')) {
+                        closeFocus.current = document.getElementById('complete-' + row.id);
+                        setPrompt(row);
+                      } else complete(row);
+                    }}
                   />
                   <Button
                     variant="ghost"
@@ -232,7 +295,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                     {row.dueDate && (
                       <small className="shrink-0 text-muted-foreground">
                         <time dateTime={row.dueDate}>
-                          {Temporal.PlainDate.from(row.dueDate).toLocaleString(i18n.language, {
+                          {Temporal.PlainDate.from(row.dueDate).toLocaleString(profile.locale, {
                             dateStyle: 'medium',
                           })}
                         </time>
@@ -259,9 +322,48 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
           <p>{t('session.loading')}</p>
         )}
       </main>
+      <Dialog
+        open={!!prompt}
+        onOpenChange={(open) => {
+          if (!open) setPrompt(undefined);
+        }}
+      >
+        {prompt && (
+          <DialogContent
+            aria-describedby={undefined}
+            onCloseAutoFocus={(e) => {
+              e.preventDefault();
+              closeFocus.current?.focus();
+            }}
+          >
+            <DialogTitle>{t('actions.prompt')}</DialogTitle>
+            <div className="mt-4 flex gap-2">
+              <Button variant="outline" onClick={() => setPrompt(undefined)}>
+                {t('actions.cancel')}
+              </Button>
+              {([false, true] as const).map((answer) => (
+                <Button
+                  key={String(answer)}
+                  variant={answer ? 'default' : 'outline'}
+                  onClick={() => {
+                    setPrompt(undefined);
+                    complete(prompt, answer);
+                  }}
+                >
+                  {t(answer ? 'actions.yes' : 'actions.no')}
+                </Button>
+              ))}
+            </div>
+          </DialogContent>
+        )}
+      </Dialog>
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
+          profile={profile}
+          skip={() => skip(active)}
+          snoozedFirings={snoozedFirings}
+          snooze={(id, preset, original) => snooze(active, id, preset, original)}
           mobile={mobile}
           noticeHostRef={setNoticeHost}
           task={active}

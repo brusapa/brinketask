@@ -4,7 +4,8 @@ import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
-import type { TaskDto } from '@brinketask/core';
+import { SNOOZE_PRESETS, type TaskDto } from '@brinketask/core';
+import { presets, units } from './useSchedule';
 
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
@@ -109,6 +110,7 @@ beforeEach(() => {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }));
+  vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.from(stamp));
   vi.spyOn(Date, 'now').mockReturnValue(1767225600000);
   mutations.mockReset();
 });
@@ -418,15 +420,49 @@ it('persists a manual theme across initialization', async () => {
   document.documentElement.classList.remove('dark');
 });
 it('resolves all static and parameterized translation keys used by the shell', async () => {
-  const sources = import.meta.glob('./{App,Workspace,TaskList,Detail,Notices}.tsx', {
-    query: '?raw',
-    import: 'default',
-    eager: true,
-  });
+  const sources = import.meta.glob(
+    './{App,Workspace,TaskList,Detail,Notices,Schedule,Snooze}.tsx',
+    {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    },
+  );
   const keys = Object.values(sources).flatMap((source) =>
-    Array.from(String(source).matchAll(/\bt\('([^']+)'/g), (match) => match[1]!),
+    Array.from(
+      String(source).matchAll(
+        /'(\b(?:app|session|shell|detail|actions|schedule|summary|priority|errors)\.\w+)'/g,
+      ),
+      (match) => match[1]!,
+    ),
   );
   keys.push(
+    ...[
+      ...presets,
+      ...Object.keys(units),
+      'allday',
+      'datetime',
+      'date',
+      'time',
+      'zone',
+      'preset',
+      'frequency',
+      'nth',
+      'weekday',
+      'end',
+      'day',
+      'count',
+      'until',
+      'interval',
+      'never',
+      'stored',
+      'DAILY',
+      'WEEKLY',
+      'MONTHLY',
+      'YEARLY',
+    ].map((k) => 'schedule.' + k),
+    ...['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((k) => 'summary.' + k),
+    ...[...SNOOZE_PRESETS, 'already_handled', 'snoozed'].map((k) => 'actions.' + k),
     ...['system', 'dark', 'light'].map((k) => 'shell.' + k),
     ...['0', '1', '3', '5'].map((k) => 'priority.p' + k),
     ...[
@@ -443,9 +479,596 @@ it('resolves all static and parameterized translation keys used by the shell', a
       'unauthenticated',
       'cannot_restore',
       'cannot_undo',
+      'incompatible_reminder_kind',
+      'too_many_reminders',
+      'invalid_rrule',
+      'recurrence_exhausted',
+      'not_fired',
+      'stale_occurrence',
+      'already_handled',
     ].map((k) => 'errors.' + k),
   );
-  expect(Object.keys(sources)).toHaveLength(5);
+  expect(Object.keys(sources)).toHaveLength(7);
   const i18n = await initI18n();
   expect(keys.filter((key) => !i18n.exists(key))).toEqual([]);
+});
+
+const dated: TaskDto = { ...task, dateKind: 'allday', dueDate: '2026-01-01' };
+const repeating: TaskDto = {
+  ...dated,
+  rrule: 'FREQ=DAILY',
+  repeatFrom: 'due',
+  seriesStart: dated.dueDate,
+};
+const reminder: TaskDto['reminders'][number] = {
+  id: eventId,
+  taskId,
+  version: 1,
+  createdAt: stamp,
+  updatedAt: stamp,
+  triggerType: 'time',
+  kind: 'allday',
+  offsetMinutes: null,
+  daysBefore: 1,
+  atTime: '06:00',
+};
+const basePatch = { version: 1, title: task.title, priority: 0, description: '' };
+async function openEditor(row = dated) {
+  const reads = await workspace([row]);
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(task.title) }));
+  return reads;
+}
+function changeField(name: string, value: string) {
+  fireEvent.change(screen.getByLabelText(name, { exact: true }), { target: { value } });
+}
+function clickButton(name: string) {
+  fireEvent.click(screen.getByRole('button', { name }));
+}
+async function expectPatch(fields: Record<string, unknown>) {
+  mutations.mockReturnValueOnce(Response.json({ ...dated, version: 2 }));
+  clickButton('Save changes');
+  await waitFor(() =>
+    expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { ...basePatch, ...fields }]]),
+  );
+}
+it.each([
+  ['daily', 'FREQ=DAILY', 'Every day'],
+  [
+    'weekdays',
+    'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+    'Every week on Monday, Tuesday, Wednesday, Thursday, and Friday',
+  ],
+  ['weekly', 'FREQ=WEEKLY;BYDAY=TH,FR', 'Every week on Thursday and Friday'],
+  [
+    'monthly_on_day',
+    'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYMONTHDAY=1',
+    'Every month on the 1st',
+  ],
+  [
+    'monthly_on_weekday',
+    'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=MONTHLY;BYDAY=-1TH',
+    'Every month on the last Thursday',
+  ],
+  ['yearly', 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY', 'Every year on January 1'],
+  ['custom', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=FR', 'Every 2 weeks on Friday'],
+])('saves the %s preset', async (preset, rrule, summary) => {
+  await openEditor();
+  changeField('Repeat', preset);
+  if (preset === 'custom') {
+    changeField('Frequency', 'WEEKLY');
+    changeField('Interval', '2');
+  }
+  if (preset === 'weekly' || preset === 'custom') clickButton('Fri');
+  if (preset === 'monthly_on_weekday') {
+    expect(screen.getByRole('option', { name: '1st' })).toHaveValue('1');
+    expect(screen.getByRole('option', { name: 'Last' })).toHaveValue('-1');
+    changeField('Position', '-1');
+  }
+  if (preset === 'weekdays')
+    expect(screen.queryByRole('option', { name: 'Completion' })).toBeNull();
+  if (preset === 'daily')
+    expect(
+      screen.getByText('Upcoming dates: Jan 1, 2026, Jan 2, 2026, and Jan 3, 2026'),
+    ).toBeVisible();
+  expect(screen.getByText(summary, { exact: true })).toBeVisible();
+  await expectPatch({ rrule, repeatFrom: 'due' });
+});
+it.each([
+  ['count', 'Number of occurrences', '4', 'COUNT=4'],
+  ['until', 'End date', '2026-02-01', 'UNTIL=20260201'],
+])('saves %s and repeat basis', async (end, label, value, suffix) => {
+  await openEditor();
+  changeField('Repeat', 'daily');
+  changeField('Ends', end);
+  changeField(label, value);
+  changeField('Repeat from', 'completion');
+  expect(
+    screen.getByText(
+      end === 'count' ? 'Every day for 4 occurrences' : 'Every day until Feb 1, 2026',
+    ),
+  ).toBeVisible();
+  await expectPatch({ rrule: 'FREQ=DAILY;' + suffix, repeatFrom: 'completion' });
+});
+it('redefines reminders atomically when the date kind changes', async () => {
+  await openEditor({ ...dated, reminders: [reminder] });
+  changeField('Date type', 'datetime');
+  changeField('Due time', '09:00');
+  expect(screen.getByText('Set reminders again for the new date type.')).toBeVisible();
+  for (let i = 0; i < 5; i++) clickButton('Add reminder');
+  expect(screen.getByRole('button', { name: 'Add reminder' })).toBeDisabled();
+  for (let i = 0; i < 4; i++)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove reminder' })[0]!);
+  changeField('Amount before (0 = at time)', '2');
+  changeField('Unit', 'hours');
+  await expectPatch({
+    dateKind: 'datetime',
+    dueTime: '09:00',
+    reminders: [{ kind: 'offset', offsetMinutes: 120 }],
+  });
+});
+it('saves the default all-day reminder', async () => {
+  await openEditor();
+  clickButton('Add reminder');
+  await expectPatch({ reminders: [{ kind: 'allday', daysBefore: 0, atTime: '06:00' }] });
+});
+it.each(['Yes', 'No', 'Cancel'])('handles the %s subtask choice', async (answer) => {
+  await workspace([{ ...task, subtasks: [{ ...other, parentId: task.id }] }, other]);
+  const trigger = screen.getByRole('checkbox', { name: 'Complete Review draft' });
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole('dialog', { name: 'Complete subtasks too?' });
+  expect(dialog).toHaveAttribute('data-slot', 'dialog-content');
+  expect(screen.getByRole('button', { name: 'No' })).toHaveAttribute('data-variant', 'outline');
+  mutations.mockReturnValueOnce(
+    Response.json({
+      task: { ...task, status: 'completed', version: 2 },
+      completion: event,
+      seriesEnded: false,
+    }),
+  );
+  clickButton(answer);
+  if (answer === 'Cancel') {
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(mutations.mock.calls).toEqual([]);
+  } else {
+    await screen.findByText('Task completed');
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/complete', 'POST', { version: 1, completeSubtasks: answer === 'Yes' }],
+    ]);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText('Complete Second draft')),
+    );
+  }
+});
+it.each(['complete', 'skip'])(
+  'submits only the recurring version for %s and supports undo',
+  async (action) => {
+    await openEditor({ ...repeating, subtasks: [{ ...other, parentId: task.id }] });
+    mutations
+      .mockReturnValueOnce(
+        Response.json({
+          task: { ...repeating, version: 2 },
+          completion: { ...event, kind: action === 'skip' ? 'skipped' : 'completed' },
+          seriesEnded: false,
+        }),
+      )
+      .mockReturnValueOnce(
+        Response.json({ task: repeating, reversion: { ...event, kind: 'reverted' } }),
+      );
+    if (action === 'skip') clickButton('Skip occurrence');
+    else fireEvent.click(screen.getByLabelText('Complete Review draft'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() =>
+      expect(mutations.mock.calls).toEqual([
+        [taskPath + '/' + action, 'POST', { version: 1 }],
+        [taskPath + '/undo', 'POST', { completionId: eventId }],
+      ]),
+    );
+  },
+);
+it('retains focus while snoozing and offers the next firing at its returned time', async () => {
+  let now = Temporal.Instant.from(stamp);
+  vi.spyOn(Temporal.Now, 'instant').mockImplementation(() => now);
+  await openEditor({ ...dated, reminders: [reminder] });
+  const pending = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(pending.promise);
+  const button = screen.getByRole('button', { name: 'Snooze 10 min' });
+  button.focus();
+  fireEvent.click(button);
+  expect(button).toHaveFocus();
+  expect(button).toBeEnabled();
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(button);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const next = now.add({ minutes: 10 });
+    await act(async () => {
+      pending.resolve(
+        Response.json({
+          status: 'snoozed',
+          jobId: listId,
+          snoozedFromJobId: eventId,
+          fireAt: next.toString(),
+        }),
+      );
+      await pending.promise;
+    });
+    expect(screen.queryByRole('button', { name: 'Snooze 10 min' })).toBeNull();
+    clickButton('Close details');
+    fireEvent.click(screen.getByText(task.title));
+    expect(screen.queryByRole('button', { name: 'Snooze 10 min' })).toBeNull();
+    now = next;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600000);
+    });
+    expect(screen.getByRole('button', { name: 'Snooze 10 min' })).toBeVisible();
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/reminders/' + eventId + '/snooze', 'POST', { preset: '10m' }],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each([
+  ['10m', 'Snooze 10 min', 200, 'snoozed', 'Reminder snoozed'],
+  ['1h', 'Snooze 1 h', 200, 'already_handled', 'This reminder has already been handled.'],
+  ['1h', 'Snooze 1 h', 409, 'already_handled', 'This reminder has already been handled.'],
+  ['tomorrow', 'Snooze until tomorrow', 409, 'not_fired', 'This reminder is still scheduled.'],
+  ['10m', 'Snooze 10 min', 409, 'stale_occurrence', 'This task has moved to another occurrence.'],
+] as const)(
+  'handles snooze %s with outcome %s %s %s',
+  async (preset, label, status, outcome, message) => {
+    vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.from(stamp));
+    await openEditor({ ...dated, reminders: [reminder] });
+    mutations.mockReturnValueOnce(
+      Response.json(
+        status === 200
+          ? {
+              status: outcome,
+              jobId: eventId,
+              snoozedFromJobId: taskId,
+              fireAt: '2026-01-01T00:10:00Z',
+            }
+          : { error: outcome },
+        { status },
+      ),
+    );
+    clickButton(label);
+    expect((await screen.findByText(message)).closest('[role=status]')).toBeTruthy();
+    if (status === 200) expect(screen.queryByRole('button', { name: label })).toBeNull();
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/reminders/' + eventId + '/snooze', 'POST', { preset }],
+    ]);
+  },
+);
+it.each(['schedule', 'prompt', 'skip'])('refreshes once after a conflicted %s', async (action) => {
+  const row =
+    action === 'prompt'
+      ? { ...dated, subtasks: [{ ...other, parentId: taskId }] }
+      : { ...repeating, reminders: [reminder] };
+  const reads = await openEditor(row);
+  mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
+  let path = taskPath,
+    method = 'POST',
+    body: Record<string, unknown> = { version: 1 };
+  if (action === 'schedule') {
+    changeField('Repeat', 'weekdays');
+    clickButton('Save changes');
+    method = 'PATCH';
+    body = { ...basePatch, rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', repeatFrom: 'due' };
+  }
+  if (action === 'prompt') {
+    fireEvent.click(screen.getByLabelText('Complete Review draft'));
+    clickButton('Yes');
+    path += '/complete';
+    body.completeSubtasks = true;
+  }
+  if (action === 'skip') {
+    clickButton('Skip occurrence');
+    path += '/skip';
+  }
+  await screen.findByText('This task changed. Review the latest version and try again.');
+  expect(reads.slice(3)).toEqual([taskPath]);
+  expect(mutations.mock.calls).toEqual([[path, method, body]]);
+});
+it.each([
+  ['incompatible_reminder_kind', 'Redefine reminders for the selected date type.'],
+  ['too_many_reminders', 'Choose at most five reminders.'],
+  ['recurrence_exhausted', 'Choose a recurrence with an occurrence on or after the due date.'],
+])('announces %s on a rejected schedule', async (error, message) => {
+  await openEditor();
+  changeField('Repeat', 'daily');
+  mutations.mockReturnValueOnce(Response.json({ error }, { status: 400 }));
+  clickButton('Save changes');
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(message));
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { ...basePatch, rrule: 'FREQ=DAILY', repeatFrom: 'due' }],
+  ]);
+});
+it('announces an exhausted draft before sending it', async () => {
+  await openEditor();
+  changeField('Repeat', 'daily');
+  changeField('Ends', 'until');
+  changeField('End date', '2025-12-01');
+  clickButton('Save changes');
+  expect(
+    screen.getByText('Choose a recurrence with an occurrence on or after the due date.')
+      .parentElement,
+  ).toBe(screen.getByRole('group', { name: 'Recurrence' }));
+  expect(mutations.mock.calls).toEqual([]);
+});
+it('reveals snooze when its scheduled instant arrives', async () => {
+  let instant = Temporal.Instant.from('2025-12-31T05:59:59Z');
+  vi.spyOn(Temporal.Now, 'instant').mockImplementation(() => instant);
+  await workspace([{ ...dated, reminders: [reminder] }]);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    fireEvent.click(screen.getByText(task.title));
+    expect(screen.queryByText('Snooze 10 min')).toBeNull();
+    instant = instant.add({ seconds: 1 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText('Snooze 10 min')).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('changes the end of a stored pattern without dropping its selectors', async () => {
+  const rule = 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=4';
+  await openEditor({ ...repeating, rrule: rule });
+  expect(screen.getByLabelText('Number of occurrences')).toHaveValue(4);
+  expect(
+    screen.getByText('Every year on the 4th Thursday in November for 4 occurrences'),
+  ).toBeVisible();
+  changeField('Number of occurrences', '6');
+  expect(screen.getByText('Changing the rule or repeat basis restarts this series.')).toBeVisible();
+  await expectPatch({ rrule: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=6', repeatFrom: 'due' });
+});
+it('limits custom weekday selection and interval bounds to the frequency', async () => {
+  await openEditor();
+  changeField('Repeat', 'custom');
+  expect(screen.queryByText('Days of the week')).toBeNull();
+  changeField('Frequency', 'WEEKLY');
+  clickButton('Fri');
+  changeField('Frequency', 'MONTHLY');
+  expect(screen.queryByText('Days of the week')).toBeNull();
+  changeField('Frequency', 'WEEKLY');
+  expect(screen.getByRole('button', { name: 'Fri' })).toHaveAttribute('aria-pressed', 'false');
+  clickButton('Mon');
+  changeField('Frequency', 'YEARLY');
+  expect(screen.queryByText('Days of the week')).toBeNull();
+  expect(screen.getByLabelText('Interval')).toHaveAttribute('max', '200');
+  await expectPatch({ rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY', repeatFrom: 'due' });
+});
+it('saves a valid sparse series with only two dates inside the horizon', async () => {
+  await openEditor();
+  changeField('Repeat', 'custom');
+  changeField('Frequency', 'YEARLY');
+  changeField('Interval', '150');
+  const preview = screen.getByText(/Upcoming dates:/);
+  expect(preview).toHaveTextContent('Jan 1, 2026');
+  expect(preview).toHaveTextContent('Jan 1, 2176');
+  expect(preview).not.toHaveTextContent('2326');
+  await expectPatch({
+    rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;INTERVAL=150',
+    repeatFrom: 'due',
+  });
+});
+it('previews completion-based months from each constrained civil day', async () => {
+  await openEditor({
+    ...repeating,
+    dueDate: '2026-01-31',
+    seriesStart: '2026-01-31',
+    rrule: 'FREQ=MONTHLY',
+    repeatFrom: 'completion',
+  });
+  const preview = screen.getByText(/Upcoming dates:/);
+  for (const date of ['Jan 31, 2026', 'Feb 28, 2026', 'Mar 28, 2026'])
+    expect(preview).toHaveTextContent(date);
+});
+it.each([
+  ['FREQ=DAILY;UNTIL=20251231', 0],
+  ['FREQ=DAILY;COUNT=1', 1],
+] as const)('omits the current due date after the bound of %s', async (rrule, occurrenceCount) => {
+  await openEditor({ ...repeating, rrule, occurrenceCount });
+  expect(screen.queryByText(/Upcoming dates:.*Jan 1, 2026/)).toBeNull();
+  await expectPatch({});
+});
+it('explains the civil end date limit inline', async () => {
+  await openEditor();
+  changeField('Repeat', 'daily');
+  changeField('Ends', 'until');
+  changeField('End date', '2201-01-01');
+  expect(screen.getByText('Choose an end date in or before 2200.')).toBeVisible();
+  clickButton('Save changes');
+  expect(mutations.mock.calls).toEqual([]);
+});
+it('explains an out-of-range interval inline and clears it after correction', async () => {
+  await openEditor();
+  changeField('Repeat', 'custom');
+  changeField('Frequency', 'YEARLY');
+  changeField('Interval', '201');
+  const message = screen.getByText('Interval must be a whole number from 1 to 200.');
+  expect(screen.getByRole('group', { name: 'Recurrence' })).toContainElement(message);
+  clickButton('Save changes');
+  expect(mutations.mock.calls).toEqual([]);
+  changeField('Interval', '200');
+  expect(message).toBeEmptyDOMElement();
+});
+it('keeps the row and detail focus throughout a skip and guards busy actions', async () => {
+  await openEditor({ ...repeating, reminders: [reminder] });
+  const result = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(result.promise);
+  const skip = screen.getByRole('button', { name: 'Skip occurrence' });
+  skip.focus();
+  fireEvent.click(skip);
+  expect(screen.getByText('1 open task')).toBeVisible();
+  expect(skip).toHaveFocus();
+  for (const button of [skip, screen.getByRole('button', { name: 'Snooze 1 h' })]) {
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(button);
+  }
+  result.resolve(
+    Response.json({
+      task: { ...repeating, version: 2 },
+      completion: { ...event, kind: 'skipped' },
+      seriesEnded: false,
+    }),
+  );
+  await screen.findByText('Occurrence skipped');
+  expect(skip).toHaveFocus();
+  expect(mutations.mock.calls).toEqual([[taskPath + '/skip', 'POST', { version: 1 }]]);
+});
+it.each([200, 404, 503])(
+  'refreshes the parent after a snooze 404 and handles GET %i',
+  async (status) => {
+    const reads = await workspace([{ ...dated, reminders: [reminder] }], () =>
+      Response.json(
+        status === 200
+          ? { ...dated, title: 'Updated draft', version: 2 }
+          : { error: status === 404 ? 'not_found' : 'failed' },
+        { status },
+      ),
+    );
+    fireEvent.click(screen.getByText(task.title));
+    mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+    clickButton('Snooze 10 min');
+    if (status === 200) {
+      expect(
+        (await screen.findByText('This reminder has changed.')).closest('[role=status]'),
+      ).toBeTruthy();
+      expect(screen.getByLabelText('Title')).toHaveValue('Updated draft');
+      expect(screen.queryByText('Snooze 10 min')).toBeNull();
+    } else if (status === 404) {
+      await screen.findByText('This item is no longer available.');
+      expect(screen.getByText('0 open tasks')).toBeVisible();
+      expect(screen.queryByLabelText('Title')).toBeNull();
+    } else {
+      await screen.findByText('The request failed. Please try again.');
+      expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+    }
+    expect(reads.slice(3)).toEqual([taskPath]);
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/reminders/' + eventId + '/snooze', 'POST', { preset: '10m' }],
+    ]);
+  },
+);
+it.each([
+  ['yearly', 'YEARLY'],
+  ['custom', 'MONTHLY'],
+  ['custom', 'YEARLY'],
+])('serializes a plain completion interval for %s %s', async (preset, frequency) => {
+  await openEditor();
+  changeField('Repeat', preset);
+  if (preset === 'custom') {
+    changeField('Frequency', frequency);
+    changeField('Interval', '2');
+  }
+  changeField('Ends', 'count');
+  changeField('Number of occurrences', '4');
+  changeField('Repeat from', 'completion');
+  await expectPatch({
+    rrule: 'FREQ=' + frequency + (preset === 'custom' ? ';INTERVAL=2' : '') + ';COUNT=4',
+    repeatFrom: 'completion',
+  });
+});
+it('announces only effective recurrence restarts in a persistent status region', async () => {
+  await openEditor({ ...repeating, rrule: 'FREQ=WEEKLY;BYDAY=MO' });
+  changeField('Repeat', 'daily');
+  const warning = /Changing the rule or repeat basis/;
+  const region = screen.getByText(warning).closest('[role=status]');
+  expect(region).toBeTruthy();
+  changeField('Repeat from', 'completion');
+  changeField('Repeat', 'none');
+  expect(region).toBeEmptyDOMElement();
+  changeField('Repeat', 'custom');
+  changeField('Interval', '0');
+  expect(region).toBeEmptyDOMElement();
+  changeField('Repeat', 'stored');
+  expect(region).toBeEmptyDOMElement();
+  expect(region).toBeInTheDocument();
+  await expectPatch({});
+});
+it('announces date removal and reminder replacement in the same status region', async () => {
+  await openEditor(dated);
+  changeField('Date type', 'none');
+  const region = screen.getByText(/Saving without a date/).closest('[role=status]');
+  expect(region).toBeTruthy();
+  changeField('Date type', 'datetime');
+  expect(region).toHaveTextContent('Set reminders again for the new date type.');
+  changeField('Date type', 'allday');
+  expect(region).toBeEmptyDOMElement();
+  expect(region).toBeInTheDocument();
+});
+it.each([false, true])(
+  'restores reminder values and edit state after switching date type (edited %s)',
+  async (edited) => {
+    await openEditor({ ...dated, reminders: [reminder] });
+    if (edited) changeField('Days before (0 = on the day)', '3');
+    changeField('Date type', 'datetime');
+    expect(screen.queryByText('Reminder 1')).toBeNull();
+    changeField('Date type', 'allday');
+    expect(screen.getByLabelText('Days before (0 = on the day)')).toHaveValue(edited ? 3 : 1);
+    await expectPatch(
+      edited ? { reminders: [{ kind: 'allday', daysBefore: 3, atTime: '06:00' }] } : {},
+    );
+  },
+);
+it.each([
+  ['2026-03-10', 'TU', '2'],
+  ['2026-03-31', 'TU', '-1'],
+])(
+  'derives weekly and monthly weekday defaults from the draft date %s',
+  async (date, weekday, nth) => {
+    await openEditor();
+    changeField('Due date', date);
+    changeField('Repeat', 'weekly');
+    expect(screen.getByRole('button', { name: 'Tue' })).toHaveAttribute('aria-pressed', 'true');
+    changeField('Repeat', 'monthly_on_weekday');
+    expect(screen.getByLabelText('Weekday')).toHaveValue(weekday);
+    expect(screen.getByLabelText('Position')).toHaveValue(nth);
+  },
+);
+it.each([
+  [1440, 1, 'days'],
+  [120, 2, 'hours'],
+  [90, 90, 'minutes'],
+  [0, 0, 'minutes'],
+] as const)(
+  'loads a %i-minute offset in the largest exact unit',
+  async (offsetMinutes, amount, unit) => {
+    await openEditor({
+      ...dated,
+      dateKind: 'datetime',
+      dueTime: '12:00',
+      reminders: [{ ...reminder, kind: 'offset', daysBefore: null, atTime: null, offsetMinutes }],
+    });
+    expect(screen.getByLabelText('Amount before (0 = at time)')).toHaveValue(amount);
+    expect(screen.getByLabelText('Unit')).toHaveValue(unit);
+    await expectPatch({});
+  },
+);
+it.each([
+  [null, 'Europe/Madrid'],
+  ['Europe/Madrid', ''],
+] as const)('updates a timed task zone from %s to %s', async (timeZone, next) => {
+  await openEditor({ ...dated, dateKind: 'datetime', dueTime: '09:00', timeZone });
+  changeField('Time zone', next);
+  await expectPatch({ timeZone: next || null });
+});
+it('warns and clears recurrence and reminders together when removing the due date', async () => {
+  await openEditor({ ...repeating, reminders: [reminder] });
+  changeField('Date type', 'none');
+  expect(
+    screen.getByText('Saving without a date removes all reminders and recurrence.'),
+  ).toBeVisible();
+  expect(screen.queryByRole('group', { name: 'Recurrence' })).toBeNull();
+  await expectPatch({ dateKind: 'none', rrule: null, repeatFrom: null, reminders: [] });
+});
+it('hides recurrence for a dated subtask while keeping reminders editable', async () => {
+  await openEditor({ ...dated, parentId: other.id });
+  expect(screen.queryByRole('group', { name: 'Recurrence' })).toBeNull();
+  expect(screen.queryByLabelText('Repeat')).toBeNull();
+  expect(screen.getByRole('group', { name: 'Reminders' })).toBeVisible();
 });
