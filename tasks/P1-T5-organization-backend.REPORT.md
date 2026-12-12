@@ -170,9 +170,4 @@ Everything's fine 🐶🔥
 
 ```text
 === nix build --no-link .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L ===
-these 2 derivations will be built:
-  /nix/store/82iynqnxrvmidwzgy4xw4xi37qas5x6p-brinketask-nix-format.drv
-  /nix/store/pz9j0hh4gzzaskq5w98qk0y1igw70jyh-brinketask-shellcheck.drv
-building '/nix/store/82iynqnxrvmidwzgy4xw4xi37qas5x6p-brinketask-nix-format.drv'...
-building '/nix/store/pz9j0hh4gzzaskq5w98qk0y1igw70jyh-brinketask-shellcheck.drv'...
 ```
