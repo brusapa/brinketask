@@ -177,7 +177,7 @@ testers.runNixOSTest {
     with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 5"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 6"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "

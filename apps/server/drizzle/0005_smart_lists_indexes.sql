@@ -1,0 +1,3 @@
+CREATE INDEX "task_completions_completed_at_id_idx" ON "task_completions" USING btree ("completed_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "task_completions"."kind" = 'completed';--> statement-breakpoint
+CREATE INDEX "tasks_open_list_due_date_idx" ON "tasks" USING btree ("list_id","due_date") WHERE "tasks"."deleted_at" IS NULL AND "tasks"."status" = 'open' AND "tasks"."due_date" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "tasks_completed_list_completed_at_idx" ON "tasks" USING btree ("list_id","completed_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "tasks"."deleted_at" IS NULL AND "tasks"."status" = 'completed' AND "tasks"."completed_at" IS NOT NULL;

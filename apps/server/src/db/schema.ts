@@ -280,6 +280,14 @@ export const tasks = pgTable(
     index('tasks_list_due_date_idx')
       .on(t.listId, t.dueDate)
       .where(sql`${t.deletedAt} IS NULL`),
+    index('tasks_open_list_due_date_idx')
+      .on(t.listId, t.dueDate)
+      .where(sql`${t.deletedAt} IS NULL AND ${t.status} = 'open' AND ${t.dueDate} IS NOT NULL`),
+    index('tasks_completed_list_completed_at_idx')
+      .on(t.listId, t.completedAt.desc(), t.id.desc())
+      .where(
+        sql`${t.deletedAt} IS NULL AND ${t.status} = 'completed' AND ${t.completedAt} IS NOT NULL`,
+      ),
     index('tasks_parent_id_idx')
       .on(t.parentId)
       .where(sql`${t.deletedAt} IS NULL`),
@@ -348,6 +356,9 @@ export const taskCompletions = pgTable(
       .on(t.revertsId)
       .where(sql`${t.revertsId} IS NOT NULL`),
     index('task_completions_completed_by_completed_at_idx').on(t.completedBy, t.completedAt.desc()),
+    index('task_completions_completed_at_id_idx')
+      .on(t.completedAt.desc(), t.id.desc())
+      .where(sql`${t.kind} = 'completed'`),
     index('task_completions_task_occurrence_idx').on(t.taskId, t.occurrenceDate, t.occurrenceTime),
   ],
 );
