@@ -227,3 +227,58 @@ it.each([
     ...reads,
   ]);
 });
+
+it.each([
+  [409, 'id_conflict'],
+  [400, 'invalid_name'],
+  [408, 'timeout'],
+] as const)('uses the appropriate create ID after %i %s', async (status, error) => {
+  await mount();
+  fireEvent.click(button('Create folder'));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New folder' } });
+  fetcher.mockResolvedValueOnce(Response.json({ error }, { status }));
+  fireEvent.click(button('Save changes'));
+  await screen.findByRole('alert');
+  const first = JSON.parse(fetcher.mock.calls[0]![1]!.body as string) as { id: string };
+  fetcher.mockResolvedValueOnce(Response.json(row('New folder', 8)));
+  reload();
+  fireEvent.click(button('Save changes'));
+  await screen.findByText('Changes saved');
+  const second = JSON.parse(fetcher.mock.calls[1]![1]!.body as string) as { id: string };
+  expect(second.id).toMatch(/^019b76da-a800-7/);
+  expect(second.id === first.id).toBe(status === 408);
+  expect(calls()).toEqual([
+    ['/api/v1/folders', 'POST', { id: first.id, name: 'New folder' }],
+    ['/api/v1/folders', 'POST', { id: second.id, name: 'New folder' }],
+    ...reads,
+  ]);
+});
+
+it.each([
+  [404, 'not_found'],
+  [409, 'version_conflict'],
+] as const)('waits for the %i reload before restoring dialog focus', async (status, error) => {
+  await mount();
+  action('Reading', 'Edit');
+  const pending = Promise.withResolvers<Response>();
+  fetcher
+    .mockResolvedValueOnce(Response.json({ error }, { status }))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(Response.json({ folders: org.folders }))
+    .mockResolvedValueOnce(Response.json({ tags: org.tags }));
+  fireEvent.click(button('Save changes'));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(button('Save changes')).toBeDisabled();
+  pending.resolve(Response.json({ lists: org.lists.filter((list) => list.name !== 'Reading') }));
+  await waitFor(() => expect(button('Create list')).toHaveFocus());
+  expect(screen.queryByLabelText('Options for Reading')).toBeNull();
+  expect(calls()).toEqual([
+    [
+      '/api/v1/lists/' + id(2),
+      'PATCH',
+      { name: 'Reading', color: null, folderId: null, version: 4 },
+    ],
+    ...reads,
+  ]);
+});

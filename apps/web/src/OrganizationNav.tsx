@@ -104,11 +104,13 @@ export function OrganizationNav({
       edit(undefined);
     } catch (e) {
       rollback?.();
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)
+        setPending(undefined);
       if (e instanceof ApiError && e.status === 401) expired();
       else if (e instanceof ApiError && e.code === 'tag_name_conflict') invalid(t('org.duplicate'));
       else if (e instanceof ApiError && (e.kind === 'version_conflict' || e.kind === 'not_found')) {
-        edit(undefined);
         await reload(t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'));
+        edit(undefined);
       } else if (editor) invalid(t('errors.failed'));
       else notify(t('errors.failed'));
     } finally {
