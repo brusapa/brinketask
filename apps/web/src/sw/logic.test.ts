@@ -57,6 +57,7 @@ function clickDeps() {
       .fn<(title: string, options: NotificationOptions) => Promise<void>>()
       .mockResolvedValue(undefined),
     open: vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined),
+    changed: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     close: vi.fn(),
   };
 }
@@ -89,6 +90,9 @@ it.each([
     ],
   ]);
   expect(deps.open.mock.calls).toEqual(name === 'needs_app' ? [[data.url]] : []);
+  expect(deps.changed).toHaveBeenCalledTimes(
+    ['handled', 'already_handled', 'stale'].includes(name) ? 1 : 0,
+  );
   const body = result ? (name === 'stale' ? en.push.stale : null) : en.push.failure;
   expect(deps.show.mock.calls).toEqual(
     body ? [[en.app.name, { body, data: { url: data.url } }]] : [],
@@ -96,15 +100,19 @@ it.each([
   expect(deps.close).toHaveBeenCalledTimes(result ? 1 : 0);
 });
 
-it('keeps the original notification on a failed body click', async () => {
-  const deps = clickDeps();
-  deps.open.mockRejectedValue(new Error('Navigation failed'));
-  await handleClick({ action: '', data }, deps);
-  expect(deps.open.mock.calls).toEqual([[data.url]]);
-  expect(deps.fetch).toHaveBeenCalledTimes(0);
-  expect(deps.show).toHaveBeenCalledTimes(0);
-  expect(deps.close).toHaveBeenCalledTimes(0);
-});
+it.each([true, false])(
+  'opens a body click without invalidating tasks (opened: %s)',
+  async (opened) => {
+    const deps = clickDeps();
+    if (!opened) deps.open.mockRejectedValue(new Error('Navigation failed'));
+    await handleClick({ action: '', data }, deps);
+    expect(deps.open.mock.calls).toEqual([[data.url]]);
+    expect(deps.fetch).toHaveBeenCalledTimes(0);
+    expect(deps.show).toHaveBeenCalledTimes(0);
+    expect(deps.close).toHaveBeenCalledTimes(opened ? 1 : 0);
+    expect(deps.changed).toHaveBeenCalledTimes(0);
+  },
+);
 it('sanitizes the destination of a stale reminder follow-up', async () => {
   const deps = clickDeps();
   deps.fetch.mockResolvedValue(Response.json({ status: 'stale' }));

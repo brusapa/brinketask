@@ -1,15 +1,16 @@
-import { Button } from '@/components/ui/button';
-import { NativeSelect } from '@/components/ui/native-select';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers, Menu } from 'lucide-react';
 import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
+import { Button } from '@/components/ui/button';
+import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { currentTheme, setTheme, type Theme } from './theme';
 import { OrganizationNav } from './OrganizationNav';
 import { loadOrganization, type Organization } from './api/org';
+import type { SmartView } from './api/views';
+import { Completed } from './Completed';
 import { TaskList } from './TaskList';
-
 import { Settings } from './Settings';
 import * as push from './push';
 
@@ -24,8 +25,34 @@ export function Workspace({
 }) {
   const { t } = useTranslation();
   const [org, setOrg] = useState<Organization>();
+  const reloadOrganization = useCallback(async () => setOrg(await loadOrganization()), []);
   const [taskRevision, setTaskRevision] = useState(0);
   const [selection, setActive] = useState<ListDto>();
+  const [chosenView, setView] = useState<SmartView>();
+  const tag = org?.tags.find((row) => 'tag/' + row.id === chosenView);
+  const view = chosenView?.startsWith('tag/') && !tag ? undefined : chosenView;
+  function navigate() {
+    history.replaceState(null, '', '/');
+    setSettings(false);
+    setMissing(false);
+    setLinked(undefined);
+    setMenu(false);
+  }
+  useEffect(() => {
+    const refresh = () => setTaskRevision((n) => n + 1);
+    const visible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const message = (event: MessageEvent) => {
+      if (event.data === 'notification-action') refresh();
+    };
+    document.addEventListener('visibilitychange', visible);
+    navigator.serviceWorker?.addEventListener('message', message);
+    return () => {
+      document.removeEventListener('visibilitychange', visible);
+      navigator.serviceWorker?.removeEventListener('message', message);
+    };
+  }, []);
   const active =
     org?.lists.find((list) => list.id === selection?.id) ??
     org?.lists.find((list) => list.kind === 'inbox');
@@ -149,18 +176,20 @@ export function Workspace({
         </p>
         {org && (
           <OrganizationNav
-            tagDeleted={() => setTaskRevision((revision) => revision + 1)}
+            reload={reloadOrganization}
+            tasksChanged={() => setTaskRevision((revision) => revision + 1)}
             org={org}
             changed={setOrg}
             expired={onExpired}
-            active={!settings && !missing ? active?.id : undefined}
+            active={!settings && !missing ? (view ?? active?.id) : undefined}
             select={(list) => {
-              history.replaceState(null, '', '/');
-              setSettings(false);
-              setMissing(false);
-              setLinked(undefined);
+              navigate();
+              setView(undefined);
               setActive(list);
-              setMenu(false);
+            }}
+            selectView={(target) => {
+              navigate();
+              setView(target);
             }}
           />
         )}
@@ -215,10 +244,30 @@ export function Workspace({
             {t('shell.retry')}
           </Button>
         </main>
+      ) : view === 'completed' ? (
+        <Completed
+          revision={taskRevision}
+          profile={profile}
+          expired={onExpired}
+          open={(task) => {
+            navigate();
+            setView(undefined);
+            setActive(org?.lists.find((list) => list.id === task.listId));
+            setLinked(task);
+          }}
+        />
       ) : active ? (
         <TaskList
-          key={active.id}
-          reloadOrganization={async () => setOrg(await loadOrganization())}
+          key={view ?? active.id}
+          view={view}
+          heading={
+            tag?.name ??
+            (view === 'today' || view === 'tomorrow' || view === 'next7'
+              ? t(`views.${view}`)
+              : active.name)
+          }
+          invalidate={() => setTaskRevision((n) => n + 1)}
+          reloadOrganization={reloadOrganization}
           revision={taskRevision}
           linked={linked}
           folders={org!.folders}

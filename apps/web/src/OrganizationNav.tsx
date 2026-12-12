@@ -22,7 +22,8 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { ApiError, newTaskId } from './api/tasks';
-import { folders, projects, tags, loadOrganization, type Organization } from './api/org';
+import { folders, projects, tags, type Organization } from './api/org';
+import type { SmartView } from './api/views';
 
 const resources = { folders, lists: projects, tags };
 type Kind = keyof typeof resources;
@@ -55,13 +56,17 @@ function useReorderFocus(org: Organization) {
 export function OrganizationNav({
   org,
   changed,
-  tagDeleted,
+  selectView,
+  reload,
+  tasksChanged,
   expired,
   active,
   select,
 }: {
   org: Organization;
-  tagDeleted: () => void;
+  selectView: (view: SmartView) => void;
+  reload: () => Promise<void>;
+  tasksChanged: () => void;
   changed: (value: Organization) => void;
   expired: () => void;
   active: string | undefined;
@@ -71,7 +76,7 @@ export function OrganizationNav({
   const [editor, edit] = useState<Editor>();
   const [collapsed, collapse] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [needsReload, setNeedsReload] = useState(false);
+  const [needsReload, setNeedsReload] = useState<false | 'tasks' | 'organization'>(false);
   const [notice, notify] = useState('');
   const [fieldError, invalid] = useState('');
   const [pending, setPending] = useState<{ fingerprint: string; id: string }>();
@@ -91,15 +96,17 @@ export function OrganizationNav({
     invalid('');
     edit(value);
   }
-  async function reload(message: string) {
+  async function refresh(message: string, affectsTasks = false) {
+    const refreshTasks = affectsTasks || needsReload === 'tasks';
     try {
-      changed(await loadOrganization());
+      await reload();
+      if (refreshTasks) tasksChanged();
       setNeedsReload(false);
       notify(message);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) expired();
       else {
-        setNeedsReload(true);
+        setNeedsReload(refreshTasks ? 'tasks' : 'organization');
         notify(t('errors.failed'));
       }
     }
@@ -109,9 +116,11 @@ export function OrganizationNav({
     setBusy(true);
     notify('');
     invalid('');
+    const affectsTasks =
+      !!editor?.row && (editor.kind === 'lists' || (editor.kind === 'tags' && editor.deleting));
     try {
       await action();
-      await reload(t('shell.saved'));
+      await refresh(t('shell.saved'), affectsTasks);
       edit(undefined);
     } catch (e) {
       rollback?.();
@@ -120,7 +129,10 @@ export function OrganizationNav({
       if (e instanceof ApiError && e.status === 401) expired();
       else if (e instanceof ApiError && e.code === 'tag_name_conflict') invalid(t('org.duplicate'));
       else if (e instanceof ApiError && (e.kind === 'version_conflict' || e.kind === 'not_found')) {
-        await reload(t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'));
+        await refresh(
+          t(e.kind === 'version_conflict' ? 'org.conflict' : 'errors.not_found'),
+          affectsTasks,
+        );
         edit(undefined);
       } else if (editor) invalid(t('errors.failed'));
       else notify(t('errors.failed'));
@@ -131,11 +143,7 @@ export function OrganizationNav({
   function save(form: FormData) {
     if (!editor) return;
     const { kind, row, deleting } = editor;
-    if (deleting && row)
-      return void mutate(async () => {
-        await resources[kind].remove(row.id, row.version);
-        if (kind === 'tags') tagDeleted();
-      });
+    if (deleting && row) return void mutate(() => resources[kind].remove(row.id, row.version));
     const parsed = orgNameSchema.safeParse(form.get('name'));
     if (!parsed.success) return invalid(t('org.invalid'));
     const name = parsed.data;
@@ -267,16 +275,18 @@ export function OrganizationNav({
           setDrag(undefined);
         }}
       >
-        {list ? (
+        {list || kind === 'tags' ? (
           <Button
             variant="ghost"
             className="min-w-0 flex-1 justify-start aria-[current=page]:bg-primary/10"
-            aria-current={active === row.id ? 'page' : undefined}
-            onClick={() => select(list)}
+            aria-current={
+              active === (kind === 'tags' ? 'tag/' + row.id : row.id) ? 'page' : undefined
+            }
+            onClick={() => (list ? select(list) : selectView(`tag/${row.id}`))}
           >
             {label}
           </Button>
-        ) : kind === 'folders' ? (
+        ) : (
           <Button
             variant="ghost"
             className="min-w-0 flex-1 justify-start"
@@ -288,8 +298,6 @@ export function OrganizationNav({
             {folded ? <ChevronRight /> : <ChevronDown />}
             {label}
           </Button>
-        ) : (
-          <span className="flex min-w-0 flex-1 items-center gap-2 px-3">{label}</span>
         )}
         {!inbox && (
           <details
@@ -362,12 +370,25 @@ export function OrganizationNav({
   const color = row && 'color' in row ? row.color : null;
   return (
     <nav ref={nav} aria-label={t('shell.lists')}>
+      {(['today', 'tomorrow', 'next7', 'completed'] as const).map((view) => (
+        <div key={view}>
+          {view === 'completed' &&
+            org.lists.filter((l) => l.kind === 'inbox').map((l) => item('lists', l))}
+          <Button
+            variant="ghost"
+            className="w-full justify-start aria-[current=page]:bg-primary/10"
+            aria-current={active === view ? 'page' : undefined}
+            onClick={() => selectView(view)}
+          >
+            {t(`views.${view}`)}
+          </Button>
+        </div>
+      ))}
       <div className="flex items-center">
         <h2 className="flex-1">{t('shell.lists')}</h2>
         {add('folders')}
         {add('lists')}
       </div>
-      {org.lists.filter((l) => l.kind === 'inbox').map((l) => item('lists', l))}
       {org.folders.map((f) => (
         <div key={f.id}>
           {item('folders', f, org.folders)}
@@ -388,7 +409,7 @@ export function OrganizationNav({
           onClick={() => {
             notify('');
             setBusy(true);
-            void reload('').finally(() => setBusy(false));
+            void refresh('').finally(() => setBusy(false));
           }}
         >
           {t('shell.retry')}

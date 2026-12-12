@@ -36,6 +36,13 @@ worker.addEventListener('notificationclick', (event) => {
       {
         fetch: (url, init) => fetch(url, init),
         open,
+        changed: async () => {
+          const clients = await worker.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true,
+          });
+          for (const client of clients) client.postMessage('notification-action');
+        },
         show: (title, options) =>
           worker.registration.showNotification(title, {
             ...options,

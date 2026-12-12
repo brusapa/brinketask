@@ -4,7 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OrganizationNav } from './OrganizationNav';
 import { initI18n } from './i18n';
-import type { Organization } from './api/org';
+import { loadOrganization, type Organization } from './api/org';
 
 const id = (n: number) => '0193b5a0-0000-7000-8000-' + String(n).padStart(12, '0');
 const row = (name: string, n: number) => ({
@@ -26,6 +26,7 @@ const org: Organization = {
   tags: [{ ...row('Next', 7), color: null }],
 };
 const fetcher = vi.fn<typeof fetch>();
+const tasksChanged = vi.fn();
 function Harness({
   initial,
   observe,
@@ -34,16 +35,19 @@ function Harness({
   observe: (next: Organization) => void;
 }) {
   const [data, changed] = useState(initial);
+  function update(next: Organization) {
+    observe(next);
+    changed(next);
+  }
   return (
     <OrganizationNav
-      tagDeleted={vi.fn()}
+      tasksChanged={tasksChanged}
+      reload={async () => update(await loadOrganization())}
       org={data}
-      changed={(next) => {
-        observe(next);
-        changed(next);
-      }}
+      changed={update}
       expired={vi.fn()}
       active={id(0)}
+      selectView={vi.fn()}
       select={vi.fn()}
     />
   );
@@ -63,6 +67,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   fetcher.mockReset();
+  tasksChanged.mockClear();
 });
 const button = (name: string) => screen.getByRole('button', { name });
 function action(name: string, label: string) {
@@ -146,6 +151,13 @@ it.each(['folders', 'lists', 'tags'] as const)(
         ...reads,
       );
       expect(calls()).toEqual(expected);
+      expect(tasksChanged).toHaveBeenCalledTimes(
+        kind === 'lists' && op !== 'create'
+          ? op === 'edit'
+            ? 1
+            : 2
+          : Number(kind === 'tags' && op === 'delete'),
+      );
     }
     expect(screen.queryByLabelText('Options for Inbox')).toBeNull();
     expect(button('Inbox')).toHaveAttribute('aria-current', 'page');

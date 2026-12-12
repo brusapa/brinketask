@@ -10,7 +10,19 @@ import { presets, units } from './useSchedule';
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
 const eventId = '0193b5a0-0000-7000-8000-000000000003';
+const profileId = '0193b5a0-0000-7000-8000-000000000005';
 const stamp = '2026-01-01T00:00:00Z';
+const inbox = {
+  id: listId,
+  name: 'Inbox',
+  kind: 'inbox',
+  folderId: null,
+  color: null,
+  sortKey: 'a0',
+  version: 1,
+  createdAt: stamp,
+  updatedAt: stamp,
+};
 const task: TaskDto = {
   id: taskId,
   listId,
@@ -59,7 +71,7 @@ async function workspace(
   rows: TaskDto[] = [task],
   refresh = () => Response.json({ ...task, title: 'Updated draft', version: 2 }),
   withOrganization = false,
-  readOverride?: (path: string) => Response | undefined,
+  readOverride?: (path: string) => Response | Promise<Response> | undefined,
 ) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
@@ -74,7 +86,7 @@ async function workspace(
     if (override) return override;
     if (path === '/api/v1/me')
       return Response.json({
-        id: listId,
+        id: profileId,
         email: null,
         displayName: null,
         timeZone: 'UTC',
@@ -115,17 +127,7 @@ async function workspace(
     if (path === '/api/v1/lists')
       return Response.json({
         lists: [
-          {
-            id: listId,
-            name: 'Inbox',
-            kind: 'inbox',
-            folderId: null,
-            color: null,
-            sortKey: 'a0',
-            version: 1,
-            createdAt: stamp,
-            updatedAt: stamp,
-          },
+          inbox,
           ...(withOrganization
             ? [
                 {
@@ -1154,9 +1156,25 @@ it('hides recurrence for a dated subtask while keeping reminders editable', asyn
   expect(screen.getByRole('group', { name: 'Reminders' })).toBeVisible();
 });
 
-it('selects the task from a notification URL', async () => {
+it('keeps a linked task selected when a refresh moves it out of the open list', async () => {
   history.replaceState(null, '', '/tasks/' + taskId);
-  await workspace([task], () => Response.json(task));
+  const listPath = '/api/v1/lists/' + listId + '/tasks';
+  let completed = false;
+  const reads = await workspace(
+    [task],
+    () =>
+      Response.json(
+        completed ? { ...task, status: 'completed', title: 'Finished draft', version: 2 } : task,
+      ),
+    false,
+    (path) => (completed && path === listPath ? Response.json({ tasks: [] }) : undefined),
+  );
+  const start = reads.length;
+  completed = true;
+  showTab();
+  await screen.findByText('0 open tasks');
+  expect(screen.getByLabelText('Title')).toHaveValue('Finished draft');
+  expect(reads.slice(start)).toEqual([listPath, taskPath]);
 });
 it('shows a neutral result when a linked task is inaccessible', async () => {
   history.replaceState(null, '', '/tasks/' + taskId);
@@ -1377,4 +1395,501 @@ it('keeps the shadcn tag checkbox selection when the detail moves to the mobile 
   await screen.findByText('Changes saved');
   expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { ...basePatch, tagIds: [eventId] }]]);
   expect(reads.slice(5)).toEqual([]);
+});
+
+it('loads scoped smart sections, restores the view sort and refreshes only on visible or worker actions', async () => {
+  const otherProfileSort = 'brinketask.sort.' + eventId + '.today';
+  localStorage.setItem(otherProfileSort, 'priority');
+  const worker = document.createDocumentFragment();
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: worker });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get');
+  const today = '/api/v1/views/today?sort=';
+  const tomorrow = '/api/v1/views/tomorrow?sort=date';
+  const next7 = '/api/v1/views/next7?sort=date';
+  const tag = '/api/v1/tags/' + eventId + '/tasks?sort=date';
+  const child = { ...task, parentId: eventId, parent: { id: eventId, title: 'Project draft' } };
+  const days = Array.from({ length: 7 }, (_, i) => ({
+    date: '2026-01-0' + (i + 1),
+    tasks: i === 1 ? [child] : [],
+  }));
+  try {
+    const reads = await workspace([], undefined, true, (path) => {
+      if (path.startsWith(today)) return Response.json({ today: [], overdue: [child] });
+      if (path === next7) return Response.json({ days });
+      if (path === tomorrow || path === tag) return Response.json({ tasks: [child] });
+    });
+    const start = reads.length;
+    const go = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    go('Today');
+    const overdue = await screen.findByRole('heading', { name: 'Overdue' });
+    expect(within(overdue.closest('section')!).getByText('Subtask of Project draft')).toBeVisible();
+    expect(screen.getAllByRole('heading', { name: 'Today' })).toHaveLength(2);
+    expect(screen.getByLabelText('Sort by')).toHaveValue('date');
+    fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
+    await screen.findByText('Subtask of Project draft');
+    go('Next 7 Days');
+    await screen.findByRole('heading', { name: 'Friday, January 2, 2026' });
+    expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
+    expect(within(screen.getByRole('main')).getAllByRole('status')).toHaveLength(1);
+    go('Tomorrow');
+    await screen.findByText('Subtask of Project draft');
+    go('Planning');
+    await screen.findByText('Subtask of Project draft');
+    go('Today');
+    await screen.findByText('Subtask of Project draft');
+    expect(screen.getByLabelText('Sort by')).toHaveValue('priority');
+    expect(localStorage.getItem('brinketask.sort.' + profileId + '.today')).toBe('priority');
+    visibility.mockReturnValue('hidden');
+    fireEvent(document, new Event('visibilitychange'));
+    fireEvent(worker, new MessageEvent('message', { data: 'other' }));
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByText('Subtask of Project draft');
+    fireEvent(worker, new MessageEvent('message', { data: 'notification-action' }));
+    await screen.findByText('Subtask of Project draft');
+    expect(reads.slice(start)).toEqual([
+      today + 'date',
+      today + 'priority',
+      next7,
+      tomorrow,
+      tag,
+      today + 'priority',
+      today + 'priority',
+      today + 'priority',
+    ]);
+  } finally {
+    Reflect.deleteProperty(navigator, 'serviceWorker');
+  }
+});
+
+it('refreshes only unpaged completion history and restarts after invalid_cursor', async () => {
+  const path = '/api/v1/views/completed';
+  const entry = {
+    id: eventId,
+    completionId: eventId,
+    taskId,
+    listId,
+    listName: 'Inbox',
+    listColor: null,
+    parentId: null,
+    parent: null,
+    title: 'First entry',
+    priority: 0,
+    isRecurring: true,
+    occurrenceDate: '2026-01-01',
+    occurrenceTime: null,
+    completedAt: '2026-01-01T23:30:00Z',
+    completedBy: listId,
+    tagIds: [],
+  };
+  const refresh = Promise.withResolvers<Response>();
+  let refreshing = false;
+  const reads = await workspace([], undefined, false, (url) => {
+    if (url === '/api/v1/me') return madridProfile();
+    if (url === path)
+      return refreshing ? refresh.promise : Response.json({ items: [entry], nextCursor: 'page+2' });
+    if (url === path + '?cursor=page%2B2')
+      return Response.json({
+        items: [{ ...entry, id: taskId, title: 'Older entry' }],
+        nextCursor: 'expired',
+      });
+    if (url === path + '?cursor=expired')
+      return Response.json({ error: 'invalid_cursor' }, { status: 400 });
+  });
+  const start = reads.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
+  const first = await screen.findByRole('button', { name: 'First entry' });
+  expect(screen.getByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', entry.completedAt);
+  first.focus();
+  refreshing = true;
+  showTab();
+  try {
+    expect(first).toHaveFocus();
+  } finally {
+    await respond(
+      refresh,
+      Response.json({ items: [{ ...entry, title: 'Updated entry' }], nextCursor: 'page+2' }),
+    );
+    refreshing = false;
+  }
+  expect(first).toHaveTextContent('Updated entry');
+  expect(first).toHaveFocus();
+  expect(screen.queryByLabelText('Sort by')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  const older = await screen.findByRole('button', { name: 'Older entry' });
+  older.focus();
+  showTab();
+  expect(older).toHaveFocus();
+  expect(reads.slice(start)).toEqual([path, path, path + '?cursor=page%2B2']);
+  expect(screen.getAllByText('Recurring')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  await screen.findByText('Completion history changed. Showing the first page.');
+  expect(screen.queryByText('Older entry')).toBeNull();
+  expect(reads.slice(start)).toEqual([
+    path,
+    path,
+    path + '?cursor=page%2B2',
+    path + '?cursor=expired',
+    path,
+  ]);
+});
+it('announces the next recurring occurrence in profile time and undoes that completion', async () => {
+  const recurring = {
+    ...task,
+    rrule: 'FREQ=DAILY',
+    repeatFrom: 'due' as const,
+    dateKind: 'datetime' as const,
+    dueDate: '2026-01-01',
+    dueTime: '09:00',
+    seriesStart: '2026-01-01',
+  };
+  await workspace([recurring]);
+  mutations
+    .mockReturnValueOnce(
+      Response.json({
+        task: { ...recurring, dueDate: '2026-01-02', version: 2 },
+        completion: event,
+        seriesEnded: false,
+      }),
+    )
+    .mockReturnValueOnce(
+      Response.json({
+        task: recurring,
+        reversion: { ...event, kind: 'reverted', revertsId: eventId },
+      }),
+    );
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Complete Review draft' }));
+  const next = await screen.findByText(/Next: Jan 2, 2026.*9:00.*AM/);
+  const notice = within(next.closest('[role=status]')!);
+  expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled();
+  fireEvent.click(notice.getByRole('button', { name: 'Undo' }));
+  await waitFor(() =>
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/complete', 'POST', { version: 1 }],
+      [taskPath + '/undo', 'POST', { completionId: eventId }],
+    ]),
+  );
+});
+
+async function respond(pending: PromiseWithResolvers<Response>, response: Response) {
+  await act(async () => {
+    pending.resolve(response);
+    await pending.promise;
+  });
+}
+
+const todayPath = '/api/v1/views/today?sort=date';
+
+function showTab() {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  fireEvent(document, new Event('visibilitychange'));
+}
+
+function todayRows(...tasks: TaskDto[]) {
+  return Response.json({ overdue: [], today: tasks.map((row) => ({ ...row, parent: null })) });
+}
+
+it('keeps focus on the neighbour while Today refreshes after completion', async () => {
+  const refresh = Promise.withResolvers<Response>();
+  const load = vi
+    .fn<() => Response | Promise<Response>>()
+    .mockReturnValueOnce(todayRows(task, other))
+    .mockReturnValueOnce(refresh.promise);
+  const reads = await workspace([], undefined, false, (path) =>
+    path === todayPath ? load() : undefined,
+  );
+  clickButton('Today');
+  const checkbox = await screen.findByLabelText('Complete Review draft');
+  mutations.mockReturnValueOnce(
+    Response.json({
+      task: { ...task, status: 'completed', version: 2 },
+      completion: event,
+      seriesEnded: false,
+    }),
+  );
+  checkbox.focus();
+  fireEvent.click(checkbox);
+  const neighbour = screen.getByLabelText('Complete Second draft');
+  try {
+    await screen.findByText('Task completed');
+    expect(neighbour).toHaveFocus();
+    expect(neighbour.closest('ul')).toHaveAttribute('aria-busy', 'true');
+    expect(checkbox).not.toBeInTheDocument();
+  } finally {
+    await respond(refresh, todayRows(other));
+  }
+  expect(neighbour).toHaveFocus();
+  expect(neighbour.closest('ul')).toHaveAttribute('aria-busy', 'false');
+  expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled();
+  expect(reads.slice(5)).toEqual([todayPath, todayPath]);
+});
+
+it('keeps a focused list checkbox on a visibility refresh', async () => {
+  const path = '/api/v1/lists/' + listId + '/tasks';
+  let refresh = false;
+  const reads = await workspace([task], undefined, false, (url) =>
+    refresh && url === path ? Response.json({ tasks: [task, other] }) : undefined,
+  );
+  const checkbox = screen.getByLabelText('Complete Review draft');
+  checkbox.focus();
+  refresh = true;
+  showTab();
+  await screen.findByText(other.title);
+  expect(checkbox).toHaveFocus();
+  expect(reads.slice(5)).toEqual([path]);
+});
+
+it('returns focus to the moved task when closing details in Today', async () => {
+  const moved = { ...task, listId: eventId, version: 2 };
+  let saved = false;
+  const reads = await workspace([], undefined, true, (url) =>
+    url === todayPath ? todayRows(saved ? moved : task, other) : undefined,
+  );
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
+  mutations.mockImplementationOnce(() => {
+    saved = true;
+    return Response.json(moved);
+  });
+  changeField('Move to list', eventId);
+  clickButton('Move');
+  await screen.findByText('Changes saved');
+  const row = (await screen.findByText(task.title)).closest('button')!;
+  await waitFor(() => expect(row).toHaveTextContent('Roadmap'));
+  screen.getByLabelText('Title').focus();
+  clickButton('Close details');
+  expect(row).toHaveFocus();
+  expect(reads.slice(5)).toEqual([todayPath, todayPath]);
+});
+
+it('clears selection when the task leaves Today and later returns', async () => {
+  let present = true;
+  const reads = await workspace([], undefined, false, (path) =>
+    path === todayPath ? todayRows(...(present ? [task] : [])) : undefined,
+  );
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
+  expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+  present = false;
+  showTab();
+  await waitFor(() => expect(screen.queryByLabelText('Title')).toBeNull());
+  present = true;
+  showTab();
+  await screen.findByText(task.title);
+  expect(screen.queryByLabelText('Title')).toBeNull();
+  expect(reads.slice(5)).toEqual([todayPath, todayPath, todayPath]);
+});
+
+it('refetches Today after cannot_undo and keeps the advanced occurrence out of the view', async () => {
+  const recurring = {
+    ...dated,
+    rrule: 'FREQ=DAILY',
+    repeatFrom: 'due' as const,
+    seriesStart: dated.dueDate,
+  };
+  const advanced = { ...recurring, dueDate: '2026-01-02', version: 2 };
+  let completed = false;
+  const reads = await workspace([], undefined, false, (path) =>
+    path === todayPath ? todayRows(...(completed ? [other] : [recurring, other])) : undefined,
+  );
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
+  mutations
+    .mockImplementationOnce(() => {
+      completed = true;
+      return Response.json({ task: advanced, completion: event, seriesEnded: false });
+    })
+    .mockReturnValueOnce(Response.json({ error: 'cannot_undo' }, { status: 409 }));
+  fireEvent.click(screen.getByLabelText('Complete Review draft'));
+  const undo = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  expect(screen.queryByLabelText('Title')).toBeNull();
+  fireEvent.click(undo);
+  await waitFor(() => expect(reads.slice(5)).toEqual([todayPath, todayPath, todayPath]));
+  await waitFor(() =>
+    expect(screen.getByLabelText('Complete Second draft')).toHaveAttribute(
+      'aria-disabled',
+      'false',
+    ),
+  );
+  expect(screen.queryByText(task.title)).toBeNull();
+  expect(screen.queryByLabelText('Title')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent('This completion can no longer be undone.');
+  expect(mutations.mock.calls).toEqual([
+    [taskPath + '/complete', 'POST', { version: 1 }],
+    [taskPath + '/undo', 'POST', { completionId: eventId }],
+  ]);
+});
+
+it.each([
+  [409, 'version_conflict', 'This task changed. Review the latest version and try again.'],
+  [404, 'not_found', 'This item is no longer available.'],
+] as const)(
+  'keeps the %s %s alert after Today finishes refreshing',
+  async (status, error, message) => {
+    const load = vi
+      .fn<() => Response>()
+      .mockReturnValueOnce(todayRows(task))
+      .mockReturnValueOnce(todayRows(other));
+    const reads = await workspace([], undefined, false, (path) =>
+      path === todayPath ? load() : undefined,
+    );
+    clickButton('Today');
+    mutations.mockReturnValueOnce(Response.json({ error }, { status }));
+    fireEvent.click(await screen.findByLabelText('Complete Review draft'));
+    await screen.findByLabelText('Complete Second draft');
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(reads.slice(5)).toEqual(
+      status === 409 ? [todayPath, taskPath, todayPath] : [todayPath, todayPath],
+    );
+    expect(mutations.mock.calls).toEqual([[taskPath + '/complete', 'POST', { version: 1 }]]);
+  },
+);
+
+it('shows loading during a sort retry and clears the previous load error on success', async () => {
+  const path = '/api/v1/views/today?sort=priority';
+  const refresh = Promise.withResolvers<Response>();
+  const reads = await workspace([], undefined, false, (url) => {
+    if (url === todayPath) return Response.json({}, { status: 500 });
+    if (url === path) return refresh.promise;
+  });
+  clickButton('Today');
+  await screen.findByText('The request failed. Please try again.');
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible();
+  changeField('Sort by', 'priority');
+  try {
+    expect(screen.getByText('Connecting to the server…')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  } finally {
+    await respond(refresh, todayRows(task));
+  }
+  expect(screen.getByLabelText('Complete Review draft')).toBeVisible();
+  expect(screen.queryByText('The request failed. Please try again.')).toBeNull();
+  expect(reads.slice(5)).toEqual([todayPath, path]);
+});
+
+function deleteFromSidebar(name: string) {
+  const options = screen.getByLabelText('Options for ' + name);
+  fireEvent.click(options);
+  fireEvent.click(within(options.closest('details')!).getByRole('button', { name: 'Delete' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+}
+
+it.each(['deleted', 'already missing'])(
+  'reloads Today when a sidebar list is %s',
+  async (outcome) => {
+    let deleted = false;
+    const reads = await workspace([], undefined, true, (url) => {
+      if (url === todayPath)
+        return todayRows(...(deleted ? [other] : [{ ...task, listId: eventId }, other]));
+      if (url === '/api/v1/lists' && deleted) return Response.json({ lists: [inbox] });
+    });
+    clickButton('Today');
+    await screen.findByText(task.title);
+    mutations.mockImplementationOnce(() => {
+      deleted = true;
+      return outcome === 'deleted'
+        ? Response.json({ id: eventId, version: 2, deletedAt: stamp })
+        : Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    deleteFromSidebar('Roadmap');
+    await waitFor(() => expect(screen.queryByText(task.title)).toBeNull());
+    expect(screen.getByText(other.title)).toBeVisible();
+    expect(reads.slice(5)).toEqual([
+      todayPath,
+      '/api/v1/lists',
+      '/api/v1/folders',
+      '/api/v1/tags',
+      todayPath,
+    ]);
+    expect(mutations.mock.calls).toEqual([['/api/v1/lists/' + eventId, 'DELETE', { version: 1 }]]);
+  },
+);
+
+it('switches away from a deleted tag without reading its tasks again', async () => {
+  const path = '/api/v1/tags/' + eventId + '/tasks?sort=date';
+  const tags = Promise.withResolvers<Response>();
+  let deleted = false;
+  const reads = await workspace([], undefined, true, (url) => {
+    if (url === path) return Response.json({ tasks: [{ ...task, parent: null }] });
+    if (url === '/api/v1/tags' && deleted) return tags.promise;
+  });
+  clickButton('Planning');
+  await screen.findByText(task.title);
+  mutations.mockImplementationOnce(() => {
+    deleted = true;
+    return Response.json({ id: eventId, version: 2, deletedAt: stamp });
+  });
+  deleteFromSidebar('Planning');
+  try {
+    await waitFor(() =>
+      expect(reads.slice(5)).toEqual([path, '/api/v1/lists', '/api/v1/folders', '/api/v1/tags']),
+    );
+  } finally {
+    await respond(tags, Response.json({ tags: [] }));
+  }
+  expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeVisible();
+  await screen.findByText('0 open tasks');
+  expect(screen.queryByRole('button', { name: 'Planning' })).toBeNull();
+  expect(reads.slice(5)).toEqual([
+    path,
+    '/api/v1/lists',
+    '/api/v1/folders',
+    '/api/v1/tags',
+    '/api/v1/lists/' + listId + '/tasks',
+  ]);
+  expect(mutations.mock.calls).toEqual([['/api/v1/tags/' + eventId, 'DELETE', { version: 1 }]]);
+});
+
+it('reloads organization and falls back to Inbox when a tag view returns not_found', async () => {
+  const path = '/api/v1/tags/' + eventId + '/tasks?sort=date';
+  let missing = false;
+  const reads = await workspace([], undefined, true, (url) => {
+    if (url === path) {
+      missing = true;
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    if (url === '/api/v1/tags' && missing) return Response.json({ tags: [] });
+  });
+  clickButton('Planning');
+  await screen.findByRole('heading', { name: 'Inbox' });
+  await screen.findByText('0 open tasks');
+  expect(screen.queryByRole('button', { name: 'Planning' })).toBeNull();
+  expect(reads.slice(5)).toEqual([
+    path,
+    '/api/v1/lists',
+    '/api/v1/folders',
+    '/api/v1/tags',
+    '/api/v1/lists/' + listId + '/tasks',
+  ]);
+});
+
+function madridProfile() {
+  return Response.json({
+    id: listId,
+    email: null,
+    displayName: null,
+    timeZone: 'Europe/Madrid',
+    locale: 'en-GB',
+  });
+}
+
+it('formats pinned and floating times and all-day dates for the profile in Today', async () => {
+  const pinned: TaskDto = {
+    ...dated,
+    dateKind: 'datetime',
+    dueTime: '23:30:00',
+    timeZone: 'UTC',
+    dueAt: '2026-01-01T23:30:00Z',
+  };
+  const floating = { ...pinned, id: other.id, title: other.title, timeZone: null, dueAt: null };
+  await workspace([], undefined, false, (url) => {
+    if (url === '/api/v1/me') return madridProfile();
+    if (url === todayPath)
+      return todayRows(pinned, floating, { ...dated, title: 'All day', id: eventId });
+  });
+  clickButton('Today');
+  expect(await screen.findByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
+  expect(screen.getByText('1 Jan 2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
+  expect(screen.getByText('1 Jan 2026')).toHaveAttribute('datetime', '2026-01-01');
 });

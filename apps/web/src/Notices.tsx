@@ -87,7 +87,7 @@ export function Notices({
           {t('shell.undo')}
         </Button>
       )}
-      {notice.error && (
+      {(notice.error || notice.undo) && (
         <Button
           variant="link"
           className="ml-2 px-2 text-inherit"
