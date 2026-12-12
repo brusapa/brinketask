@@ -1,3 +1,4 @@
+import type { SmartView } from './api/views';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -55,12 +56,14 @@ function useReorderFocus(org: Organization) {
 export function OrganizationNav({
   org,
   changed,
+  selectView,
   tagDeleted,
   expired,
   active,
   select,
 }: {
   org: Organization;
+  selectView: (view: SmartView) => void;
   tagDeleted: () => void;
   changed: (value: Organization) => void;
   expired: () => void;
@@ -267,16 +270,18 @@ export function OrganizationNav({
           setDrag(undefined);
         }}
       >
-        {list ? (
+        {list || kind === 'tags' ? (
           <Button
             variant="ghost"
             className="min-w-0 flex-1 justify-start aria-[current=page]:bg-primary/10"
-            aria-current={active === row.id ? 'page' : undefined}
-            onClick={() => select(list)}
+            aria-current={
+              active === (kind === 'tags' ? 'tag/' + row.id : row.id) ? 'page' : undefined
+            }
+            onClick={() => (list ? select(list) : selectView(`tag/${row.id}`))}
           >
             {label}
           </Button>
-        ) : kind === 'folders' ? (
+        ) : (
           <Button
             variant="ghost"
             className="min-w-0 flex-1 justify-start"
@@ -288,8 +293,6 @@ export function OrganizationNav({
             {folded ? <ChevronRight /> : <ChevronDown />}
             {label}
           </Button>
-        ) : (
-          <span className="flex min-w-0 flex-1 items-center gap-2 px-3">{label}</span>
         )}
         {!inbox && (
           <details
@@ -362,12 +365,26 @@ export function OrganizationNav({
   const color = row && 'color' in row ? row.color : null;
   return (
     <nav ref={nav} aria-label={t('shell.lists')}>
+      {(['today', 'tomorrow', 'next7', 'completed'] as const).map((view) => (
+        <div key={view}>
+          {view === 'completed' &&
+            org.lists.filter((l) => l.kind === 'inbox').map((l) => item('lists', l))}
+          <Button
+            variant="ghost"
+            className="w-full justify-start aria-[current=page]:bg-primary/10"
+            aria-current={active === view ? 'page' : undefined}
+            onClick={() => selectView(view)}
+          >
+            {t(`views.${view}`)}
+          </Button>
+        </div>
+      ))}
       <div className="flex items-center">
         <h2 className="flex-1">{t('shell.lists')}</h2>
         {add('folders')}
         {add('lists')}
       </div>
-      {org.lists.filter((l) => l.kind === 'inbox').map((l) => item('lists', l))}
+
       {org.folders.map((f) => (
         <div key={f.id}>
           {item('folders', f, org.folders)}

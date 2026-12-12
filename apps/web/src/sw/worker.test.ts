@@ -4,6 +4,7 @@ async function installWorker() {
   const events = new EventTarget();
   const client = {
     url: location.origin + '/',
+    postMessage: vi.fn(),
     focus: vi.fn(() => Promise.reject(new Error('Focus denied'))),
     navigate: vi.fn(() => Promise.resolve({})),
   };
@@ -82,4 +83,14 @@ it('replaces repeated failure notices under the original reminder status tag', a
     'reminder:demo:status',
   ]);
   expect(close).toHaveBeenCalledTimes(0);
+});
+
+it('posts one refresh message to each window after a handled action', async () => {
+  const { client, dispatch } = await installWorker();
+  vi.mocked(fetch).mockResolvedValue(Response.json({ status: 'already_handled' }));
+  await dispatch('notificationclick', {
+    action: 'complete',
+    notification: { data: { url: '/' }, close: vi.fn() },
+  });
+  expect(client.postMessage.mock.calls).toEqual([['notification-action']]);
 });

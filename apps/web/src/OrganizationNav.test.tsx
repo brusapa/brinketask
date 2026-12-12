@@ -44,6 +44,7 @@ function Harness({
       }}
       expired={vi.fn()}
       active={id(0)}
+      selectView={vi.fn()}
       select={vi.fn()}
     />
   );

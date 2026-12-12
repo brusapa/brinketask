@@ -1,3 +1,5 @@
+import { Completed } from './Completed';
+import type { SmartView } from './api/views';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -26,6 +28,31 @@ export function Workspace({
   const [org, setOrg] = useState<Organization>();
   const [taskRevision, setTaskRevision] = useState(0);
   const [selection, setActive] = useState<ListDto>();
+  const [chosenView, setView] = useState<SmartView>();
+  const tag = org?.tags.find((row) => 'tag/' + row.id === chosenView);
+  const view = chosenView?.startsWith('tag/') && !tag ? undefined : chosenView;
+  function navigate() {
+    history.replaceState(null, '', '/');
+    setSettings(false);
+    setMissing(false);
+    setLinked(undefined);
+    setMenu(false);
+  }
+  useEffect(() => {
+    const refresh = () => setTaskRevision((n) => n + 1);
+    const visible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const message = (event: MessageEvent) => {
+      if (event.data === 'notification-action') refresh();
+    };
+    document.addEventListener('visibilitychange', visible);
+    navigator.serviceWorker?.addEventListener('message', message);
+    return () => {
+      document.removeEventListener('visibilitychange', visible);
+      navigator.serviceWorker?.removeEventListener('message', message);
+    };
+  }, []);
   const active =
     org?.lists.find((list) => list.id === selection?.id) ??
     org?.lists.find((list) => list.kind === 'inbox');
@@ -153,14 +180,15 @@ export function Workspace({
             org={org}
             changed={setOrg}
             expired={onExpired}
-            active={!settings && !missing ? active?.id : undefined}
+            active={!settings && !missing ? (view ?? active?.id) : undefined}
             select={(list) => {
-              history.replaceState(null, '', '/');
-              setSettings(false);
-              setMissing(false);
-              setLinked(undefined);
+              navigate();
+              setView(undefined);
               setActive(list);
-              setMenu(false);
+            }}
+            selectView={(target) => {
+              navigate();
+              setView(target);
             }}
           />
         )}
@@ -215,9 +243,29 @@ export function Workspace({
             {t('shell.retry')}
           </Button>
         </main>
+      ) : view === 'completed' ? (
+        <Completed
+          key={taskRevision}
+          profile={profile}
+          expired={onExpired}
+          open={(task) => {
+            navigate();
+            setView(undefined);
+            setActive(org?.lists.find((list) => list.id === task.listId));
+            setLinked(task);
+          }}
+        />
       ) : active ? (
         <TaskList
-          key={active.id}
+          key={view ?? active.id}
+          view={view}
+          heading={
+            tag?.name ??
+            (view === 'today' || view === 'tomorrow' || view === 'next7'
+              ? t(`views.${view}`)
+              : active.name)
+          }
+          invalidate={() => setTaskRevision((n) => n + 1)}
           reloadOrganization={async () => setOrg(await loadOrganization())}
           revision={taskRevision}
           linked={linked}

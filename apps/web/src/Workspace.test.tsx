@@ -1378,3 +1378,148 @@ it('keeps the shadcn tag checkbox selection when the detail moves to the mobile 
   expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { ...basePatch, tagIds: [eventId] }]]);
   expect(reads.slice(5)).toEqual([]);
 });
+
+it('loads scoped smart sections, restores the view sort and refreshes only on visible or worker actions', async () => {
+  const worker = document.createDocumentFragment();
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: worker });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get');
+  const today = '/api/v1/views/today?sort=';
+  const tomorrow = '/api/v1/views/tomorrow?sort=date';
+  const next7 = '/api/v1/views/next7?sort=date';
+  const tag = '/api/v1/tags/' + eventId + '/tasks?sort=date';
+  const child = { ...task, parentId: eventId, parent: { id: eventId, title: 'Project draft' } };
+  const days = Array.from({ length: 7 }, (_, i) => ({
+    date: '2026-01-0' + (i + 1),
+    tasks: i === 1 ? [child] : [],
+  }));
+  try {
+    const reads = await workspace([], undefined, true, (path) => {
+      if (path.startsWith(today)) return Response.json({ today: [], overdue: [child] });
+      if (path === next7) return Response.json({ days });
+      if (path === tomorrow || path === tag) return Response.json({ tasks: [child] });
+    });
+    const start = reads.length;
+    const go = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    go('Today');
+    const overdue = await screen.findByRole('heading', { name: 'Overdue' });
+    expect(within(overdue.closest('section')!).getByText('Subtask of Project draft')).toBeVisible();
+    expect(screen.getAllByRole('heading', { name: 'Today' })).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
+    await screen.findByText('Subtask of Project draft');
+    go('Next 7 Days');
+    await screen.findByRole('heading', { name: 'Friday, January 2, 2026' });
+    expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
+    go('Tomorrow');
+    await screen.findByText('Subtask of Project draft');
+    go('Planning');
+    await screen.findByText('Subtask of Project draft');
+    go('Today');
+    await screen.findByText('Subtask of Project draft');
+    expect(screen.getByLabelText('Sort by')).toHaveValue('priority');
+    visibility.mockReturnValue('hidden');
+    fireEvent(document, new Event('visibilitychange'));
+    fireEvent(worker, new MessageEvent('message', { data: 'other' }));
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByText('Subtask of Project draft');
+    fireEvent(worker, new MessageEvent('message', { data: 'notification-action' }));
+    await screen.findByText('Subtask of Project draft');
+    expect(reads.slice(start)).toEqual([
+      today + 'date',
+      today + 'priority',
+      next7,
+      tomorrow,
+      tag,
+      today + 'priority',
+      today + 'priority',
+      today + 'priority',
+    ]);
+  } finally {
+    Reflect.deleteProperty(navigator, 'serviceWorker');
+  }
+});
+
+it('appends completed entries and restarts at page one after invalid_cursor', async () => {
+  const path = '/api/v1/views/completed';
+  const entry = {
+    id: eventId,
+    completionId: eventId,
+    taskId,
+    listId,
+    listName: 'Inbox',
+    listColor: null,
+    parentId: null,
+    parent: null,
+    title: 'First entry',
+    priority: 0,
+    isRecurring: true,
+    occurrenceDate: '2026-01-01',
+    occurrenceTime: null,
+    completedAt: stamp,
+    completedBy: listId,
+    tagIds: [],
+  };
+  const reads = await workspace([], undefined, false, (url) => {
+    if (url === path) return Response.json({ items: [entry], nextCursor: 'page+2' });
+    if (url === path + '?cursor=page%2B2')
+      return Response.json({
+        items: [{ ...entry, id: taskId, title: 'Older entry' }],
+        nextCursor: 'expired',
+      });
+    if (url === path + '?cursor=expired')
+      return Response.json({ error: 'invalid_cursor' }, { status: 400 });
+  });
+  const start = reads.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
+  await screen.findByText('First entry');
+  expect(screen.queryByLabelText('Sort by')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  await screen.findByText('Older entry');
+  expect(screen.getAllByText('Recurring')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  await screen.findByText('Completion history changed. Showing the first page.');
+  expect(screen.queryByText('Older entry')).toBeNull();
+  expect(reads.slice(start)).toEqual([
+    path,
+    path + '?cursor=page%2B2',
+    path + '?cursor=expired',
+    path,
+  ]);
+});
+it('announces the next recurring occurrence in profile time and undoes that completion', async () => {
+  const recurring = {
+    ...task,
+    rrule: 'FREQ=DAILY',
+    repeatFrom: 'due' as const,
+    dateKind: 'datetime' as const,
+    dueDate: '2026-01-01',
+    dueTime: '09:00',
+    seriesStart: '2026-01-01',
+  };
+  await workspace([recurring]);
+  mutations
+    .mockReturnValueOnce(
+      Response.json({
+        task: { ...recurring, dueDate: '2026-01-02', version: 2 },
+        completion: event,
+        seriesEnded: false,
+      }),
+    )
+    .mockReturnValueOnce(
+      Response.json({
+        task: recurring,
+        reversion: { ...event, kind: 'reverted', revertsId: eventId },
+      }),
+    );
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Complete Review draft' }));
+  const next = await screen.findByText(/Next: Jan 2, 2026.*9:00.*AM/);
+  const notice = within(next.closest('[role=status]')!);
+  expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled();
+  fireEvent.click(notice.getByRole('button', { name: 'Undo' }));
+  await waitFor(() =>
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/complete', 'POST', { version: 1 }],
+      [taskPath + '/undo', 'POST', { completionId: eventId }],
+    ]),
+  );
+});

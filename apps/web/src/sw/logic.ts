@@ -52,6 +52,7 @@ type ClickDependencies = {
   fetch: typeof fetch;
   show: (title: string, options: NotificationOptions) => Promise<void>;
   open: (path: string) => Promise<void>;
+  changed?: () => Promise<void>;
   close: () => void;
 };
 
@@ -71,6 +72,7 @@ export async function handleClick({ action, data }: Click, deps: ClickDependenci
     });
     const outcome = actionOutcome(response.ok ? await response.json() : null);
     if (outcome.kind === 'failed') throw new Error();
+    if (outcome.kind !== 'open') await deps.changed?.();
     if (outcome.kind === 'open') await deps.open(safePath(outcome.url, location.origin));
     if (outcome.kind === 'stale')
       await deps.show(en.app.name, { body: en.push.stale, data: { url } });
