@@ -6,7 +6,7 @@ import { sections } from './views';
 afterEach(() => vi.unstubAllGlobals());
 it.each(TASK_SORT_MODES)('sends one request per sortable endpoint for %s', async (sort) => {
   const id = '0193b5a0-0000-7000-8000-000000000001';
-  const fetcher = vi.fn(async (url: string) => {
+  const fetcher = vi.fn((url: string) => {
     const payload = url.includes('/today?')
       ? { overdue: [], today: [] }
       : url.includes('/next7?')
@@ -14,7 +14,7 @@ it.each(TASK_SORT_MODES)('sends one request per sortable endpoint for %s', async
             days: Array.from({ length: 7 }, (_, i) => ({ date: '2026-01-0' + (i + 1), tasks: [] })),
           }
         : { tasks: [] };
-    return Response.json(payload);
+    return Promise.resolve(Response.json(payload));
   });
   vi.stubGlobal('fetch', fetcher);
   await tasks(id, sort);
