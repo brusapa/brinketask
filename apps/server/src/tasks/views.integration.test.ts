@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import {
   completedViewResponseSchema,
   next7ViewResponseSchema,
@@ -12,6 +13,7 @@ import {
   type TagDto,
   type TaskDto,
 } from '@brinketask/core';
+import { pino } from 'pino';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { SESSION_COOKIE } from '../auth/cookies.js';
@@ -991,6 +993,300 @@ describe.skipIf(!databaseUrl)(
       const badTagUuid = await apiRequest(alice, 'GET', '/tags/not-a-uuid/tasks');
       expect(badTagUuid.status).toBe(400);
       expect(await badTagUuid.json()).toEqual({ error: 'invalid_uuid' });
+    });
+
+    it('keeps Completed empty after skipping the last occurrence and clearing rrule, preserves isRecurring on earlier completions, validates cursor timestamp bounds, and ignores explicit sort on Completed', async () => {
+      // 1. Recurring COUNT=1: skip final occurrence, then PATCH rrule: null -> Completed MUST stay empty
+      const singleRec = await createTaskApi(alice, {
+        listId: alice.inboxId,
+        title: 'Single-occurrence recurring task',
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        rrule: 'FREQ=DAILY;COUNT=1',
+        repeatFrom: 'due',
+      });
+      currentInstant = Temporal.Instant.from('2026-06-01T11:00:00Z');
+      const skipOnlyRes = await apiRequest(alice, 'POST', `/tasks/${singleRec.id}/skip`, {
+        version: singleRec.version,
+      });
+      expect(skipOnlyRes.status).toBe(200);
+      const skipOnlyBody = (await skipOnlyRes.json()) as {
+        task: TaskDto;
+        seriesEnded: boolean;
+      };
+      expect(skipOnlyBody.seriesEnded).toBe(true);
+      expect(skipOnlyBody.task.status).toBe('completed');
+
+      const clearSingleRes = await apiRequest(alice, 'PATCH', `/tasks/${singleRec.id}`, {
+        version: skipOnlyBody.task.version,
+        rrule: null,
+      });
+      expect(clearSingleRes.status).toBe(200);
+      const clearedSingle = (await clearSingleRes.json()) as TaskDto;
+      expect(clearedSingle.rrule).toBeNull();
+      expect(clearedSingle.status).toBe('completed');
+
+      const emptyCompleted = completedViewResponseSchema.parse(
+        await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+      );
+      expect(emptyCompleted).toEqual({ items: [], nextCursor: null });
+
+      // 2. Recurring COUNT=2: complete occurrence 1, skip occurrence 2 (final), PATCH rrule: null
+      // -> Completed must contain ONLY occurrence 1, and it must keep isRecurring: true from snapshot
+      const twoRec = await createTaskApi(alice, {
+        listId: alice.inboxId,
+        title: 'Two-occurrence recurring task',
+        priority: 5,
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        rrule: 'FREQ=DAILY;COUNT=2',
+        repeatFrom: 'due',
+      });
+      currentInstant = Temporal.Instant.from('2026-06-01T12:00:00Z');
+      const compFirstRes = await apiRequest(alice, 'POST', `/tasks/${twoRec.id}/complete`, {
+        version: twoRec.version,
+      });
+      expect(compFirstRes.status).toBe(200);
+      const compFirstBody = (await compFirstRes.json()) as {
+        task: TaskDto;
+        completion: { id: string };
+      };
+
+      currentInstant = Temporal.Instant.from('2026-06-02T12:00:00Z');
+      const skipLastRes = await apiRequest(alice, 'POST', `/tasks/${twoRec.id}/skip`, {
+        version: compFirstBody.task.version,
+      });
+      expect(skipLastRes.status).toBe(200);
+      const skipLastBody = (await skipLastRes.json()) as {
+        task: TaskDto;
+        seriesEnded: boolean;
+      };
+      expect(skipLastBody.seriesEnded).toBe(true);
+      expect(skipLastBody.task.status).toBe('completed');
+
+      const clearTwoRes = await apiRequest(alice, 'PATCH', `/tasks/${twoRec.id}`, {
+        version: skipLastBody.task.version,
+        rrule: null,
+      });
+      expect(clearTwoRes.status).toBe(200);
+
+      const afterClear = completedViewResponseSchema.parse(
+        await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+      );
+      expect(afterClear.items).toHaveLength(1);
+      expect(afterClear.items[0]).toMatchObject({
+        id: compFirstBody.completion.id,
+        completionId: compFirstBody.completion.id,
+        taskId: twoRec.id,
+        isRecurring: true,
+        occurrenceDate: '2026-06-01',
+        completedAt: '2026-06-01T12:00:00Z',
+      });
+
+      // 3. Explicit `sort` on Completed is ignored (always chronological completedAt DESC)
+      const newerLowPrio = await createTaskApi(alice, {
+        listId: alice.inboxId,
+        title: 'Newer low priority one-off',
+        priority: 0,
+      });
+      currentInstant = Temporal.Instant.from('2026-06-03T12:00:00Z');
+      const compNewer = (await (
+        await apiRequest(alice, 'POST', `/tasks/${newerLowPrio.id}/complete`, {
+          version: newerLowPrio.version,
+        })
+      ).json()) as { completion: { id: string } };
+
+      const expectedChronoIds = [compNewer.completion.id, compFirstBody.completion.id];
+      for (const query of [
+        '/views/completed',
+        '/views/completed?sort=manual',
+        '/views/completed?sort=priority',
+        '/views/completed?sort=date',
+        '/views/completed?sort=ignored-value',
+      ]) {
+        const res = await apiRequest(alice, 'GET', query);
+        expect(res.status).toBe(200);
+        const body = completedViewResponseSchema.parse(await res.json());
+        expect(body.items.map((i) => i.id)).toEqual(expectedChronoIds);
+      }
+
+      // 4. Cursor timestamp bounds: year 0000 and leap second -> 400 invalid_cursor; 0001..9999 -> 200
+      const makeCursor = (t: string): string =>
+        Buffer.from(JSON.stringify({ v: 1, t, s: 'c', id: uuidv7() }), 'utf8').toString(
+          'base64url',
+        );
+
+      for (const badTimestamp of [
+        '0000-01-01T00:00:00.000000Z',
+        '0000-12-31T23:59:59.999999Z',
+        '2026-06-30T23:59:60.000000Z',
+      ]) {
+        const res = await apiRequest(
+          alice,
+          'GET',
+          `/views/completed?cursor=${encodeURIComponent(makeCursor(badTimestamp))}`,
+        );
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({ error: 'invalid_cursor' });
+      }
+
+      const upperBoundRes = await apiRequest(
+        alice,
+        'GET',
+        `/views/completed?cursor=${encodeURIComponent(makeCursor('9999-12-31T23:59:59.999999Z'))}`,
+      );
+      expect(upperBoundRes.status).toBe(200);
+      expect(
+        completedViewResponseSchema.parse(await upperBoundRes.json()).items.map((i) => i.id),
+      ).toEqual(expectedChronoIds);
+
+      const lowerBoundRes = await apiRequest(
+        alice,
+        'GET',
+        `/views/completed?cursor=${encodeURIComponent(makeCursor('0001-01-01T00:00:00.000000Z'))}`,
+      );
+      expect(lowerBoundRes.status).toBe(200);
+      expect(completedViewResponseSchema.parse(await lowerBoundRes.json())).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+    });
+
+    it('falls back safely without 500 and emits log-safe warnings when a stored task or user time zone is invalid', async () => {
+      const capturedLogs: Record<string, unknown>[] = [];
+      const logStream = new Writable({
+        write(chunk: Buffer | string, _encoding, callback) {
+          const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+          for (const line of text.split('\n')) {
+            if (line.trim() !== '') {
+              capturedLogs.push(JSON.parse(line) as Record<string, unknown>);
+            }
+          }
+          callback();
+        },
+      });
+      const spyLogger = pino({ level: 'warn' }, logStream);
+      app = createApp({
+        logger: spyLogger,
+        staticDir,
+        checkDatabase: () => Promise.resolve(),
+        publicUrl: PUBLIC_URL,
+        auth: {
+          db,
+          oidc: undefined,
+          defaultTimeZone: 'Europe/Madrid',
+          clientIp: () => '192.0.2.20',
+          now: nowDate,
+        },
+        nowInstant,
+      });
+
+      const sharedTag = await createTagApi(alice, 'resilient');
+      const goodToday = await createTaskApi(alice, {
+        listId: alice.inboxId,
+        title: 'Good today task',
+        dateKind: 'allday',
+        dueDate: '2026-06-01',
+        tagIds: [sharedTag.id],
+      });
+      const badZoneTask = await createTaskApi(alice, {
+        listId: alice.inboxId,
+        title: 'Sensitive private task title must never be logged',
+        dateKind: 'datetime',
+        dueDate: '2026-06-01',
+        dueTime: '14:00',
+        timeZone: 'America/New_York', // due_at = 2026-06-01T18:00:00Z = 20:00 Madrid (today)
+        tagIds: [sharedTag.id],
+      });
+      const badZoneTomorrow = await createTaskApi(alice, {
+        listId: alice.inboxId,
+        title: 'Another private title for tomorrow',
+        dateKind: 'datetime',
+        dueDate: '2026-06-02',
+        dueTime: '14:00',
+        timeZone: 'America/New_York', // due_at = 2026-06-02T18:00:00Z = 20:00 Madrid (tomorrow)
+        tagIds: [sharedTag.id],
+      });
+
+      // Simulate stored zones becoming unresolvable (e.g., after a tzdata change)
+      await sql`
+        UPDATE tasks
+        SET time_zone = 'Mars/Olympus'
+        WHERE id IN (${badZoneTask.id}, ${badZoneTomorrow.id})
+      `;
+
+      // None of the views or date-sorted endpoints may 500
+      const todayRes = await apiRequest(alice, 'GET', '/views/today?sort=date');
+      expect(todayRes.status).toBe(200);
+      const todayBody = todayViewResponseSchema.parse(await todayRes.json());
+      expect(todayBody.overdue).toEqual([]);
+      expect(todayBody.today.map((t) => t.id)).toEqual([goodToday.id, badZoneTask.id]);
+
+      const tomorrowRes = await apiRequest(alice, 'GET', '/views/tomorrow?sort=date');
+      expect(tomorrowRes.status).toBe(200);
+      const tomorrowBody = tomorrowViewResponseSchema.parse(await tomorrowRes.json());
+      expect(tomorrowBody.tasks.map((t) => t.id)).toEqual([badZoneTomorrow.id]);
+
+      const next7Res = await apiRequest(alice, 'GET', '/views/next7?sort=date');
+      expect(next7Res.status).toBe(200);
+      const next7Body = next7ViewResponseSchema.parse(await next7Res.json());
+      expect(next7Body.days[0]!.tasks.map((t) => t.id)).toEqual([goodToday.id, badZoneTask.id]);
+      expect(next7Body.days[1]!.tasks.map((t) => t.id)).toEqual([badZoneTomorrow.id]);
+
+      const tagRes = await apiRequest(alice, 'GET', `/tags/${sharedTag.id}/tasks?sort=date`);
+      expect(tagRes.status).toBe(200);
+      const tagBody = tagTasksResponseSchema.parse(await tagRes.json());
+      expect(tagBody.tasks.map((t) => t.id)).toEqual([
+        goodToday.id,
+        badZoneTask.id,
+        badZoneTomorrow.id,
+      ]);
+
+      const listRes = await apiRequest(alice, 'GET', `/lists/${alice.inboxId}/tasks?sort=date`);
+      expect(listRes.status).toBe(200);
+      const listBody = tasksResponseSchema.parse(await listRes.json());
+      expect(listBody.tasks.map((t) => t.id)).toEqual([
+        goodToday.id,
+        badZoneTask.id,
+        badZoneTomorrow.id,
+      ]);
+
+      // Verify log-safe warnings were emitted for bad stored task zones without leaking task titles
+      expect(
+        capturedLogs.some(
+          (entry) =>
+            entry.taskId === badZoneTask.id &&
+            entry.errorCode === 'invalid_time_zone' &&
+            entry.fallback === 'UTC',
+        ),
+      ).toBe(true);
+      const serializedLogs = JSON.stringify(capturedLogs);
+      expect(serializedLogs).not.toContain('Sensitive private task title');
+      expect(serializedLogs).not.toContain('Another private title');
+      expect(serializedLogs).not.toContain('Mars/Olympus');
+
+      // Now corrupt the user's stored profile time zone as well -> falls back to UTC, never 500
+      capturedLogs.length = 0;
+      await sql`UPDATE users SET time_zone = 'Mars/Olympus' WHERE id = ${alice.id}`;
+
+      const utcTodayRes = await apiRequest(alice, 'GET', '/views/today?sort=date');
+      expect(utcTodayRes.status).toBe(200);
+      const utcToday = todayViewResponseSchema.parse(await utcTodayRes.json());
+      expect(utcToday.today.map((t) => t.id)).toEqual([goodToday.id, badZoneTask.id]);
+
+      const utcListRes = await apiRequest(alice, 'GET', `/lists/${alice.inboxId}/tasks?sort=date`);
+      expect(utcListRes.status).toBe(200);
+      expect(tasksResponseSchema.parse(await utcListRes.json()).tasks).toHaveLength(3);
+
+      expect(
+        capturedLogs.some(
+          (entry) =>
+            entry.userId === alice.id &&
+            entry.errorCode === 'invalid_time_zone' &&
+            entry.fallback === 'UTC',
+        ),
+      ).toBe(true);
+      expect(JSON.stringify(capturedLogs)).not.toContain('Mars/Olympus');
     });
   },
 );
