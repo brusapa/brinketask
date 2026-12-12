@@ -28,11 +28,11 @@ Read these before changing code or docs (if documents conflict, `DECISIONS.md` w
 
 | Area | Paths |
 | --- | --- |
-| DB schema & migrations | `apps/server/src/db/schema.ts`, `apps/server/drizzle/0000_baseline.sql`..`0004_organization.sql`, `apps/server/src/db/migrate.ts`, `apps/server/drizzle.config.ts` |
-| Shared schemas & domain | `packages/core/src/schemas.ts`, `task-schemas.ts`, `org-schemas.ts`, `push-schemas.ts`, `me.ts`, `rrule.ts`, `recurrence.ts`, `dates.ts`, `reminders.ts`, `time-zone.ts`, `zone-links.generated.ts`, `sort-key.ts` |
+| DB schema & migrations | `apps/server/src/db/schema.ts`, `apps/server/drizzle/0000_baseline.sql`..`0005_smart_lists_indexes.sql`, `apps/server/src/db/migrate.ts`, `apps/server/drizzle.config.ts` |
+| Shared schemas & domain | `packages/core/src/schemas.ts`, `task-schemas.ts`, `org-schemas.ts`, `push-schemas.ts`, `smart-lists.ts`, `me.ts`, `rrule.ts`, `recurrence.ts`, `dates.ts`, `reminders.ts`, `time-zone.ts`, `zone-links.generated.ts`, `sort-key.ts` |
 | Auth, sessions & HTTP | `apps/server/src/auth/` (`routes.ts`, `oidc.ts`, `sessions.ts`, `login-states.ts`, `users.ts`, `middleware.ts`, `cookies.ts`, `redirect.ts`, `expiry.ts`, `tokens.ts`, `purge.ts`), `apps/server/src/http/` (`origin.ts`, `client-ip.ts`, `secure-url.ts`) |
 | Organization (folders, lists, tags) | `apps/server/src/org/` (`service.ts`, `routes.ts`) |
-| Tasks & reminder jobs | `apps/server/src/tasks/` (`service.ts`, `routes.ts`, `reminder-jobs.ts`, `snapshot.ts`, `clock.ts`, `errors.ts`) |
+| Tasks & reminder jobs | `apps/server/src/tasks/` (`service.ts`, `views.ts`, `routes.ts`, `reminder-jobs.ts`, `snapshot.ts`, `clock.ts`, `errors.ts`) |
 | Scheduler & Web Push | `apps/server/src/scheduler/` (`scheduler.ts`, `health.ts`), `apps/server/src/push/` (`routes.ts`, `subscriptions.ts`, `action-tokens.ts`, `web-push-provider.ts`, `outbound-policy.ts`, `payload.ts`, `provider.ts`) |
 | Server wiring & config | `apps/server/src/app.ts`, `apps/server/src/main.ts`, `apps/server/src/config.ts`, `apps/server/src/secret-variables.json`, `apps/server/src/db/errors.ts`, `apps/server/src/db/client.ts` |
 
