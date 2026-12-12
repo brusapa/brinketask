@@ -196,6 +196,7 @@
     "duplicate": "A tag with this name already exists.",
     "conflict": "This item changed elsewhere. The latest version has been loaded.",
     "move": "Move to list",
+    "confirmMove": "Move",
     "consequence_folders": "Delete “{name}”? Its lists stay without a folder.",
     "consequence_lists": "Delete “{name}”? Its tasks are deleted and their reminders are cancelled.",
     "consequence_tags": "Delete “{name}”? It will be removed from every task.",

@@ -4,7 +4,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
-import type { TagDto, ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
+import type { FolderDto, TagDto, ListDto, Me, SnoozePreset, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
 import type { SnoozedFirings } from './Snooze';
@@ -21,6 +21,7 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  folders,
   lists,
   tags,
   linked,
@@ -29,6 +30,7 @@ export function TaskList({
 }: {
   profile: Me;
   list: ListDto;
+  folders: FolderDto[];
   lists: ListDto[];
   tags: TagDto[];
   linked?: TaskDto | undefined;
@@ -382,15 +384,18 @@ export function TaskList({
       {active && (
         <Detail
           profile={profile}
+          folders={folders}
           lists={lists}
           tags={tags}
           move={(listId) =>
             void run(
               async () => {
                 const moved = await api.patch(active.id, { version: active.version, listId });
-                const index = visibleRows.findIndex((row) => row.id === active.id);
-                const next = visibleRows[index + 1];
-                moveFocus.current = next ? 'task-' + next.id : 'list-heading';
+                if (moved.listId !== list.id) {
+                  const index = visibleRows.findIndex((row) => row.id === active.id);
+                  const next = visibleRows[index + 1];
+                  moveFocus.current = next ? 'task-' + next.id : 'list-heading';
+                }
                 replace(moved);
                 notify({ text: t('shell.saved'), duration: 3000 });
               },

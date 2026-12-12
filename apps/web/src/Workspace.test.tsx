@@ -77,7 +77,21 @@ async function workspace(
         timeZone: 'UTC',
         locale: 'en',
       });
-    if (path === '/api/v1/folders') return Promise.resolve(Response.json({ folders: [] }));
+    if (path === '/api/v1/folders')
+      return Response.json({
+        folders: withOrganization
+          ? [
+              {
+                id: listId,
+                name: 'Projects',
+                sortKey: 'a0',
+                version: 1,
+                createdAt: stamp,
+                updatedAt: stamp,
+              },
+            ]
+          : [],
+      });
     if (path === '/api/v1/tags')
       return Promise.resolve(
         Response.json({
@@ -115,7 +129,7 @@ async function workspace(
                   id: eventId,
                   name: 'Roadmap',
                   kind: 'normal',
-                  folderId: null,
+                  folderId: listId,
                   color: null,
                   sortKey: 'a1',
                   version: 1,
@@ -1167,7 +1181,15 @@ it.each(['move', 'missing destination', 'conflict', 'add tag', 'remove tag', 'un
               { status: operation === 'conflict' ? 409 : 404 },
             ),
       );
-      fireEvent.change(screen.getByLabelText('Move to list'), { target: { value: eventId } });
+      const move = screen.getByRole('button', { name: 'Move', exact: true });
+      expect(move).toBeDisabled();
+      expect(screen.getByRole('group', { name: 'Projects' })).toContainElement(
+        screen.getByRole('option', { name: 'Roadmap' }),
+      );
+      changeField('Move to list', eventId);
+      expect(reads.slice(5)).toEqual([]);
+      expect(mutations).toHaveBeenCalledTimes(0);
+      fireEvent.click(move);
       if (operation === 'move')
         await waitFor(() => expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus());
       else {
@@ -1197,3 +1219,16 @@ it.each(['move', 'missing destination', 'conflict', 'add tag', 'remove tag', 'un
     }
   },
 );
+
+it('keeps ordinary close focus when a move response leaves the task in this list', async () => {
+  await workspace([task], undefined, true);
+  clickButton(task.title);
+  changeField('Move to list', eventId);
+  mutations.mockReturnValueOnce(Response.json(task));
+  fireEvent.click(screen.getByRole('button', { name: 'Move', exact: true }));
+  await screen.findByText('Changes saved');
+  screen.getByLabelText('Title').focus();
+  clickButton('Close details');
+  expect(screen.getByRole('button', { name: task.title })).toHaveFocus();
+  expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
+});

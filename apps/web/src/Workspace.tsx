@@ -217,6 +217,7 @@ export function Workspace({
         <TaskList
           key={active.id}
           linked={linked}
+          folders={org!.folders}
           lists={org!.lists}
           tags={org!.tags}
           list={active}

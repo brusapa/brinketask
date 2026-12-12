@@ -118,6 +118,8 @@ try {
   await create('list', 'Roadmap');
   await button(task.title).click();
   await page.getByLabel('Move to list').selectOption({ label: 'Roadmap' });
+  assert.equal(writes.length, 3);
+  await button('Move').click();
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeFocused();
   await button('Roadmap').click();
   await expect(button(task.title)).toBeVisible();

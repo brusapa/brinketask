@@ -7,10 +7,11 @@ import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
-import { useCallback, useLayoutEffect, useRef, type RefCallback } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type RefCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import type {
+  FolderDto,
   TagDto,
   ListDto,
   Me,
@@ -20,8 +21,59 @@ import type {
   UpdateTaskInput,
 } from '@brinketask/core';
 
+function MoveToList({
+  listId,
+  lists,
+  folders,
+  busy,
+  move,
+}: {
+  listId: string;
+  lists: ListDto[];
+  folders: FolderDto[];
+  busy: boolean;
+  move: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [chosen, choose] = useState(listId);
+  const destination = lists.some((list) => list.id === chosen) ? chosen : listId;
+  const option = (list: ListDto) => (
+    <option key={list.id} value={list.id}>
+      {list.name}
+    </option>
+  );
+  return (
+    <div className="mt-4 flex items-end gap-2">
+      <label className="min-w-0 flex-1">
+        {t('org.move')}
+        <NativeSelect
+          aria-label={t('org.move')}
+          disabled={busy}
+          value={destination}
+          onChange={(e) => choose(e.target.value)}
+        >
+          {lists.filter((list) => !list.folderId).map(option)}
+          {folders.map((folder) => (
+            <optgroup key={folder.id} label={folder.name}>
+              {lists.filter((list) => list.folderId === folder.id).map(option)}
+            </optgroup>
+          ))}
+        </NativeSelect>
+      </label>
+      <Button
+        variant="outline"
+        disabled={busy || destination === listId}
+        onClick={() => move(destination)}
+      >
+        {t('org.confirmMove')}
+      </Button>
+    </div>
+  );
+}
+
 export function Detail({
   task,
+  folders,
   lists,
   tags,
   move,
@@ -37,6 +89,7 @@ export function Detail({
   remove,
 }: {
   task: TaskDto;
+  folders: FolderDto[];
   lists: ListDto[];
   tags: TagDto[];
   move: (id: string) => void;
@@ -175,21 +228,14 @@ export function Detail({
         {t('detail.save')}
       </Button>
       {!task.parentId && (
-        <label className="mt-4 block">
-          {t('org.move')}
-          <NativeSelect
-            aria-label={t('org.move')}
-            disabled={busy}
-            value={task.listId}
-            onChange={(e) => move(e.target.value)}
-          >
-            {lists.map((list) => (
-              <option key={list.id} value={list.id}>
-                {list.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </label>
+        <MoveToList
+          key={task.id + task.listId}
+          listId={task.listId}
+          lists={lists}
+          folders={folders}
+          busy={busy}
+          move={move}
+        />
       )}
       {task.subtasks.length > 0 && (
         <section>
