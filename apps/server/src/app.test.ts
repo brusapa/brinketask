@@ -12,6 +12,7 @@ const logger = createLogger('silent');
 const staticDir = mkdtempSync(join(tmpdir(), 'brinketask-web-'));
 writeFileSync(join(staticDir, 'index.html'), '<!doctype html><title>BrinkeTask</title>');
 writeFileSync(join(staticDir, 'app.js'), 'console.log("app")');
+writeFileSync(join(staticDir, 'sw.js'), '// worker');
 afterAll(() => rmSync(staticDir, { recursive: true, force: true }));
 
 const healthyApp = createApp({ logger, staticDir, checkDatabase: () => Promise.resolve() });
@@ -79,6 +80,14 @@ describe('server routes', () => {
     const response = await healthyApp.request('/api/v1/unknown');
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'not_found' });
+  });
+
+  it('serves the root worker as revalidated JavaScript', async () => {
+    const response = await healthyApp.request('/sw.js');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(response.headers.get('content-type')).toContain('javascript');
+    expect(await response.text()).toBe('// worker');
   });
 
   it('serves static files', async () => {
