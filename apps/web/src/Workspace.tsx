@@ -44,7 +44,7 @@ export function Workspace({
       const { subscriptions } = await push.devices();
       if (live && subscriptions.some((row) => row.id === saved.id))
         await push.subscribe(profile.id, cfg.publicKey, saved.label, reg);
-      else if (live) push.forgetDevice(profile.id);
+      else if (live) await push.discardDevice(profile.id, reg);
     }
     function refresh() {
       void sync().catch((e) => {

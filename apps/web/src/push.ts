@@ -45,6 +45,17 @@ export const defaultLabel = () =>
     .split(' ')
     .findLast((part) => part.includes('/'))
     ?.slice(0, MAX_DEVICE_LABEL_LENGTH) || navigator.userAgent.slice(0, MAX_DEVICE_LABEL_LENGTH);
+async function unsubscribe(manager: PushManager, sub: PushSubscription) {
+  if (!(await sub.unsubscribe()) && (await manager.getSubscription())) throw new Error();
+}
+
+export async function discardDevice(user: string, registration: ServiceWorkerRegistration) {
+  const manager = registration.pushManager;
+  const sub = await manager.getSubscription();
+  if (sub) await unsubscribe(manager, sub);
+  forgetDevice(user);
+}
+
 export async function subscribe(
   user: string,
   key: string,
@@ -52,11 +63,26 @@ export async function subscribe(
   registration: ServiceWorkerRegistration,
 ) {
   const manager = registration.pushManager;
-  const subscription =
-    (await manager.getSubscription()) ??
-    (await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
-  const { keys } = subscription.toJSON();
   const previous = device(user);
+  const applicationServerKey = Uint8Array.from(
+    atob(key.replace(/-/g, '+').replace(/_/g, '/')),
+    (c) => c.charCodeAt(0),
+  );
+  let subscription = await manager.getSubscription();
+  if (subscription) {
+    const buffer = subscription.options.applicationServerKey;
+    const existing = buffer && new Uint8Array(buffer);
+    if (
+      !previous ||
+      existing?.length !== applicationServerKey.length ||
+      !applicationServerKey.every((byte, i) => byte === existing[i])
+    ) {
+      await unsubscribe(manager, subscription);
+      subscription = null;
+    }
+  }
+  subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
+  const { keys } = subscription.toJSON();
   const { subscription: row } = await request(
     '/push/subscriptions',
     {
@@ -94,10 +120,6 @@ async function revoke(id: string) {
 export async function removeDevice(user: string, id: string) {
   if (device(user)?.id === id) {
     await revoke(id);
-    const registration = await navigator.serviceWorker.ready;
-    const sub = await registration.pushManager.getSubscription();
-    if (sub && !(await sub.unsubscribe()) && (await registration.pushManager.getSubscription()))
-      throw new Error();
-    forgetDevice(user);
+    await discardDevice(user, await navigator.serviceWorker.ready);
   } else await revoke(id);
 }
