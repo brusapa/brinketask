@@ -1,0 +1,173 @@
+import { useState } from 'react';
+import {
+  assertHasOccurrence,
+  buildEditorRRule,
+  iterateCivilDates,
+  parseRRule,
+  formatRRule,
+  validateRepeatFromRule,
+  DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  type WeekdayCode,
+  type RRuleFreq,
+  type TaskDto,
+  type UpdateTaskInput,
+  type EditorRRulePreset,
+} from '@brinketask/core';
+
+export const presets = [
+  'none',
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly_on_day',
+  'monthly_on_weekday',
+  'yearly',
+  'custom',
+] as const;
+type Preset = (typeof presets)[number] | 'stored';
+export const units = { minutes: 1, hours: 60, days: 1440 };
+export type Unit = keyof typeof units;
+function initial(task: TaskDto) {
+  const stored = task.rrule ? parseRRule(task.rrule, { mode: 'stored' }) : null;
+  const reminders = task.reminders.map<{ id: string; amount: string; unit: Unit; time: string }>(
+    (r) => ({
+      id: r.id,
+      amount: String(r.offsetMinutes ?? r.daysBefore ?? 0),
+      unit: 'minutes',
+      time: r.atTime?.slice(0, 5) ?? DEFAULT_ALLDAY_REMINDER_TIME_STR,
+    }),
+  );
+  return {
+    kind: task.dateKind,
+    date: task.dueDate ?? '',
+    time: task.dueTime?.slice(0, 5) ?? '',
+    zone: task.timeZone ?? '',
+    preset: (task.rrule ? 'stored' : 'none') as Preset,
+    frequency: 'DAILY' as RRuleFreq,
+    interval: '1',
+    days: [] as WeekdayCode[],
+    day: String(task.dueDate ? Temporal.PlainDate.from(task.dueDate).day : 1),
+    nth: '1',
+    weekday: 'MO' as WeekdayCode,
+    end: stored?.count ? 'count' : stored?.until ? 'until' : 'never',
+    count: String(stored?.count ?? 3),
+    until: stored?.until?.toString() ?? '',
+    from: task.repeatFrom ?? 'due',
+    reminders,
+    remindersEdited: false,
+  };
+}
+export type Draft = ReturnType<typeof initial>;
+function ruleFor(d: Draft, task: TaskDto) {
+  if (d.kind === 'none' || d.preset === 'none') return null;
+  const bounds =
+    d.end === 'count'
+      ? { count: Number(d.count) }
+      : d.end === 'until'
+        ? { until: Temporal.PlainDate.from(d.until) }
+        : {};
+  if (d.preset === 'stored' && task.rrule) {
+    const stored = parseRRule(task.rrule, { mode: 'stored' });
+    if (stored.count === bounds.count && stored.until?.toString() === bounds.until?.toString())
+      return task.rrule;
+    const pattern = { ...stored };
+    delete pattern.count;
+    delete pattern.until;
+    return formatRRule({ ...pattern, ...bounds });
+  }
+  if (d.preset === 'stored') return null;
+  let preset: EditorRRulePreset;
+  switch (d.preset) {
+    case 'custom':
+      preset = {
+        preset: d.preset,
+        freq: d.frequency,
+        interval: Number(d.interval),
+        byDay: d.days.map((weekday) => ({ weekday })),
+      };
+      break;
+    case 'weekly':
+      preset = { preset: d.preset, byDay: d.days };
+      break;
+    case 'monthly_on_day':
+      preset = { preset: d.preset, day: Number(d.day) };
+      break;
+    case 'monthly_on_weekday':
+      preset = { preset: d.preset, byDay: { nth: Number(d.nth), weekday: d.weekday } };
+      break;
+    default:
+      preset = { preset: d.preset };
+  }
+  return buildEditorRRule({ ...preset, ...bounds });
+}
+function evaluate(d: Draft, task: TaskDto, locale: string) {
+  try {
+    const rule = ruleFor(d, task);
+    if (!rule) return { rule, dates: [], completion: false, parsed: null };
+    const parsed = parseRRule(rule, { mode: d.preset === 'stored' ? 'stored' : 'strict' });
+    const due = Temporal.PlainDate.from(d.date);
+    const unchanged = rule === task.rrule && d.from === (task.repeatFrom ?? 'due');
+    const anchor =
+      unchanged && task.seriesStart && d.date >= task.seriesStart
+        ? Temporal.PlainDate.from(task.seriesStart)
+        : due;
+    if (!unchanged || d.date !== task.dueDate) assertHasOccurrence(parsed, anchor);
+    const dates = [due.toLocaleString(locale, { dateStyle: 'medium' })];
+    const limit = Math.min(3, (parsed.count ?? Infinity) - (unchanged ? task.occurrenceCount : 0));
+    if (limit > 1)
+      for (const date of iterateCivilDates(parsed, anchor, {
+        after: due,
+        ...(parsed.until ? { until: parsed.until } : {}),
+      })) {
+        dates.push(date.toLocaleString(locale, { dateStyle: 'medium' }));
+        if (dates.length >= limit) break;
+      }
+    let completion = true;
+    try {
+      validateRepeatFromRule(parsed, 'completion');
+    } catch {
+      completion = false;
+    }
+    return { rule, parsed, dates, completion };
+  } catch {
+    return null;
+  }
+}
+export function useSchedule(task: TaskDto, locale: string) {
+  const key = task.id + ':' + task.version;
+  const [savedKey, setKey] = useState(key);
+  const [draft, setDraft] = useState(() => initial(task));
+  if (key !== savedKey) {
+    setKey(key);
+    setDraft(initial(task));
+  }
+  const result = evaluate(draft, task, locale);
+  function patch(): Partial<UpdateTaskInput> | null {
+    if (!result) return null;
+    const p: Partial<UpdateTaskInput> = {};
+    if (draft.kind !== task.dateKind) p.dateKind = draft.kind;
+    if (draft.kind !== 'none' && draft.date !== task.dueDate) p.dueDate = draft.date;
+    if (draft.kind === 'datetime') {
+      if (draft.time !== task.dueTime?.slice(0, 5)) p.dueTime = draft.time;
+      if ((draft.zone || null) !== task.timeZone) p.timeZone = draft.zone || null;
+    }
+    const from = result.rule ? (result.completion ? draft.from : 'due') : null;
+    if (result.rule !== task.rrule || from !== task.repeatFrom) {
+      p.rrule = result.rule;
+      p.repeatFrom = from;
+    }
+    if (draft.remindersEdited || p.dateKind)
+      p.reminders = draft.reminders.map((r) =>
+        draft.kind === 'datetime'
+          ? { kind: 'offset', offsetMinutes: Number(r.amount) * units[r.unit] }
+          : { kind: 'allday', daysBefore: Number(r.amount), atTime: r.time },
+      );
+    return p;
+  }
+  return {
+    draft,
+    update: (value: Partial<Draft>) => setDraft((prev) => ({ ...prev, ...value })),
+    result,
+    patch,
+  };
+}

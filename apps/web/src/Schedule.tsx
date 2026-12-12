@@ -1,0 +1,286 @@
+import { useTranslation } from 'react-i18next';
+import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
+import { Button } from '@/components/ui/button';
+import {
+  normalizeRegionTimeZone,
+  WEEKDAY_TO_ISO,
+  MAX_REMINDERS_PER_TASK,
+  DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  type WeekdayCode,
+  type TaskDto,
+  type TaskDateKind,
+  type RepeatFrom,
+} from '@brinketask/core';
+import { presets, units, type Unit, type useSchedule } from './useSchedule';
+import { newTaskId } from './api/tasks';
+
+const weekdays = Object.keys(WEEKDAY_TO_ISO) as WeekdayCode[];
+const zones = [
+  ...new Set([
+    'UTC',
+    ...Intl.supportedValuesOf('timeZone')
+      .map(normalizeRegionTimeZone)
+      .filter((zone): zone is string => !!zone),
+  ]),
+].sort();
+export function Schedule({
+  editor,
+  task,
+  locale,
+}: {
+  editor: ReturnType<typeof useSchedule>;
+  task: TaskDto;
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const { draft: d, update, result } = editor;
+  const weekdayLabel = (day: WeekdayCode) =>
+    Temporal.PlainDate.from('2024-01-01')
+      .add({ days: WEEKDAY_TO_ISO[day] - 1 })
+      .toLocaleString(locale, { weekday: 'short' });
+  function select<K extends 'zone' | 'preset' | 'frequency' | 'nth' | 'weekday' | 'end'>(
+    key: K,
+    options: readonly string[],
+    label: (s: string) => string,
+  ) {
+    return (
+      <label>
+        {t(`schedule.${key as 'preset'}`)}
+        <NativeSelect value={d[key]} onChange={(e) => update({ [key]: e.target.value })}>
+          {options.map((o) => (
+            <option key={o} value={o}>
+              {label(o)}
+            </option>
+          ))}
+        </NativeSelect>
+      </label>
+    );
+  }
+  const option = (s: string) => t(`schedule.${s as 'none'}`);
+  function input(
+    key: 'date' | 'time' | 'until' | 'interval' | 'day' | 'count',
+    type: string,
+    max?: number,
+  ) {
+    return (
+      <label>
+        {t(`schedule.${key}`)}
+        <Input
+          name={key}
+          type={type}
+          required
+          min={type === 'number' ? 1 : undefined}
+          max={max}
+          value={d[key]}
+          onChange={(e) => update({ [key]: e.target.value })}
+        />
+      </label>
+    );
+  }
+  return (
+    <>
+      <label>
+        {t('schedule.kind')}
+        <NativeSelect
+          value={d.kind}
+          onChange={(e) =>
+            update({ kind: e.target.value as TaskDateKind, reminders: [], remindersEdited: true })
+          }
+        >
+          {(['none', 'allday', 'datetime'] as const).map((k) => (
+            <option key={k} value={k}>
+              {option(k)}
+            </option>
+          ))}
+        </NativeSelect>
+      </label>
+      {task.dateKind !== d.kind && task.dateKind !== 'none' && (
+        <p>{t(d.kind === 'none' ? 'schedule.removeWarning' : 'schedule.redefine')}</p>
+      )}
+      {d.kind !== 'none' && (
+        <>
+          {input('date', 'date')}
+          {d.kind === 'datetime' && (
+            <>
+              {input('time', 'time')}
+              {select(
+                'zone',
+                ['', ...new Set([...zones, ...(d.zone ? [d.zone] : [])])],
+                (s) => s || t('schedule.floating'),
+              )}
+            </>
+          )}
+          {!task.parentId && (
+            <fieldset>
+              <legend>{t('detail.recurrence')}</legend>
+              {select('preset', task.rrule ? ['stored', ...presets] : presets, option)}
+              {d.preset === 'custom' && (
+                <>
+                  {select('frequency', ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'], option)}
+                  {input('interval', 'number', 999)}
+                </>
+              )}
+              {(d.preset === 'weekly' || d.preset === 'custom') && (
+                <fieldset>
+                  <legend>{t('schedule.daysOfWeek')}</legend>
+                  <div className="flex flex-wrap gap-1">
+                    {weekdays.map((day) => (
+                      <Button
+                        type="button"
+                        size="sm"
+                        key={day}
+                        aria-pressed={d.days.includes(day)}
+                        variant={d.days.includes(day) ? 'default' : 'outline'}
+                        onClick={() =>
+                          update({
+                            days: d.days.includes(day)
+                              ? d.days.filter((v) => v !== day)
+                              : [...d.days, day],
+                          })
+                        }
+                      >
+                        {weekdayLabel(day)}
+                      </Button>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
+              {d.preset === 'monthly_on_day' && input('day', 'number', 31)}
+              {d.preset === 'monthly_on_weekday' && (
+                <>
+                  {select('nth', ['1', '2', '3', '4', '5', '-1'], (s) =>
+                    s === '-1' ? t('schedule.last') : s,
+                  )}
+                  {select('weekday', weekdays, (s) => weekdayLabel(s as WeekdayCode))}
+                </>
+              )}
+              {d.preset !== 'none' && (
+                <>
+                  {select('end', ['never', 'until', 'count'], (s) =>
+                    s === 'count'
+                      ? t('schedule.after')
+                      : s === 'until'
+                        ? t('schedule.onDate')
+                        : option(s),
+                  )}
+                  {d.end === 'count' && input('count', 'number', 10000)}
+                  {d.end === 'until' && input('until', 'date')}
+                  <label>
+                    {t('schedule.from')}
+                    <NativeSelect
+                      value={result?.completion ? d.from : 'due'}
+                      onChange={(e) => update({ from: e.target.value as RepeatFrom })}
+                    >
+                      <option value="due">{t('schedule.due')}</option>
+                      {result?.completion && (
+                        <option value="completion">{t('schedule.completion')}</option>
+                      )}
+                    </NativeSelect>
+                  </label>
+                  {result?.parsed && (
+                    <p>
+                      {t(`summary.${result.parsed.freq}`, { count: result.parsed.interval })}{' '}
+                      {result.parsed.byDay?.map((v) => weekdayLabel(v.weekday)).join(', ')}
+                      <br />
+                      {t('schedule.preview', { dates: result.dates.join(' · ') })}
+                    </p>
+                  )}
+                </>
+              )}
+              {task.rrule && (result?.rule !== task.rrule || task.repeatFrom !== d.from) && (
+                <p>{t('schedule.restart')}</p>
+              )}
+            </fieldset>
+          )}
+          <fieldset>
+            <legend>{t('detail.reminders')}</legend>
+            {d.reminders.map((r, index) => {
+              const change = (fields: Partial<typeof r>) =>
+                update({
+                  reminders: d.reminders.map((item) =>
+                    item.id === r.id ? { ...item, ...fields } : item,
+                  ),
+                  remindersEdited: true,
+                });
+              return (
+                <fieldset key={r.id}>
+                  <legend>{t('schedule.reminder', { index: index + 1 })}</legend>
+                  <label>
+                    {t(d.kind === 'datetime' ? 'schedule.offset' : 'schedule.daysBefore')}
+                    <Input
+                      required
+                      type="number"
+                      min={0}
+                      max={d.kind === 'datetime' ? 525600 / units[r.unit] : 365}
+                      value={r.amount}
+                      onChange={(e) => change({ amount: e.target.value })}
+                    />
+                  </label>
+                  {d.kind === 'datetime' ? (
+                    <label>
+                      {t('schedule.unit')}
+                      <NativeSelect
+                        value={r.unit}
+                        onChange={(e) => change({ unit: e.target.value as Unit })}
+                      >
+                        {Object.keys(units).map((u) => (
+                          <option value={u} key={u}>
+                            {option(u)}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </label>
+                  ) : (
+                    <label>
+                      {t('schedule.atTime')}
+                      <Input
+                        required
+                        type="time"
+                        value={r.time}
+                        onChange={(e) => change({ time: e.target.value })}
+                      />
+                    </label>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() =>
+                      update({
+                        reminders: d.reminders.filter((item) => item.id !== r.id),
+                        remindersEdited: true,
+                      })
+                    }
+                  >
+                    {t('schedule.remove')}
+                  </Button>
+                </fieldset>
+              );
+            })}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={d.reminders.length >= MAX_REMINDERS_PER_TASK}
+              onClick={() =>
+                update({
+                  reminders: [
+                    ...d.reminders,
+                    {
+                      id: newTaskId(),
+                      amount: '0',
+                      unit: 'minutes',
+                      time: DEFAULT_ALLDAY_REMINDER_TIME_STR,
+                    },
+                  ],
+                  remindersEdited: true,
+                })
+              }
+            >
+              {t('schedule.add')}
+            </Button>
+          </fieldset>
+        </>
+      )}
+    </>
+  );
+}

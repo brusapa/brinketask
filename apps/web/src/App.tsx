@@ -45,6 +45,7 @@ export function App() {
     return (
       <Workspace
         onExpired={expire}
+        profile={state.me}
         account={
           <>
             <p className="text-sm" data-testid="signed-in-as">

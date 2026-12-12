@@ -5,6 +5,8 @@ import {
   completeTaskResponseSchema,
   undoTaskResponseSchema,
   deleteTaskResponseSchema,
+  snoozeReminderResponseSchema,
+  type SnoozePreset,
   type UpdateTaskInput,
 } from '@brinketask/core';
 
@@ -21,6 +23,11 @@ export type ErrorKind =
   | 'invalid_date'
   | 'cannot_restore'
   | 'cannot_undo'
+  | 'not_fired'
+  | 'stale_occurrence'
+  | 'incompatible_reminder_kind'
+  | 'too_many_reminders'
+  | 'invalid_rrule'
   | 'failed';
 export class ApiError extends Error {
   constructor(
@@ -61,12 +68,22 @@ async function request<T>(
       status === 409 &&
       (code === 'id_conflict' ||
         code === 'version_conflict' ||
+        code === 'not_fired' ||
+        code === 'stale_occurrence' ||
         code === 'cannot_restore' ||
         code === 'cannot_undo')
     )
       throw new ApiError(code, status);
     if (status === 400) {
       switch (code) {
+        case 'incompatible_reminder_kind':
+        case 'too_many_reminders':
+          throw new ApiError(code, status);
+        case 'invalid_rrule_for_completion_mode':
+        case 'recurrence_exhausted':
+        case 'invalid_recurrence':
+          throw new ApiError('invalid_rrule', status);
+        case 'invalid_rrule':
         case 'invalid_title':
         case 'title_too_long':
         case 'description_too_long':
@@ -93,8 +110,17 @@ export const remove = (id: string, version: number) =>
   request(path(id), deleteTaskResponseSchema, 'DELETE', { version });
 export const restore = (id: string, version: number) =>
   request(path(id) + '/restore', taskResponseSchema, 'POST', { version });
-export const complete = (id: string, version: number) =>
-  request(path(id) + '/complete', completeTaskResponseSchema, 'POST', { version });
+export const complete = (id: string, version: number, completeSubtasks?: boolean) =>
+  request(path(id) + '/complete', completeTaskResponseSchema, 'POST', {
+    version,
+    completeSubtasks,
+  });
+export const skip = (id: string, version: number) =>
+  request(path(id) + '/skip', completeTaskResponseSchema, 'POST', { version });
+export const snooze = (id: string, reminderId: string, preset: SnoozePreset) =>
+  request(path(id) + '/reminders/' + reminderId + '/snooze', snoozeReminderResponseSchema, 'POST', {
+    preset,
+  });
 export const undo = (id: string, completionId: string) =>
   request(path(id) + '/undo', undoTaskResponseSchema, 'POST', { completionId });
 

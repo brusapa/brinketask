@@ -4,8 +4,9 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
-import type { ListDto, TaskDto } from '@brinketask/core';
+import type { ListDto, Me, TaskDto } from '@brinketask/core';
 import * as api from './api/tasks';
+import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
 
@@ -17,8 +18,16 @@ function subscribeToWidth(update: () => void) {
 }
 const isMobile = () => window.matchMedia(mobileQuery).matches;
 
-export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => void }) {
-  const { t, i18n } = useTranslation();
+export function TaskList({
+  list,
+  onExpired,
+  profile,
+}: {
+  profile: Me;
+  list: ListDto;
+  onExpired: () => void;
+}) {
+  const { t } = useTranslation();
   const [rows, setRows] = useState<TaskDto[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -132,17 +141,21 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
       notify(undefined);
     });
   }
-  function complete(task: TaskDto) {
+  const [prompt, setPrompt] = useState<TaskDto>();
+  const trigger = useRef<HTMLElement | null>(null);
+  function complete(task: TaskDto, completeSubtasks?: boolean, skip = false) {
     void run(async () => {
       const index = visibleRows.findIndex((row) => row.id === task.id);
       const neighbor = visibleRows[index + 1] ?? visibleRows[index - 1];
       document.getElementById(neighbor ? 'complete-' + neighbor.id : 'quick-add')?.focus();
       setCompleting(task.id);
       try {
-        const result = await api.complete(task.id, task.version);
+        const result = skip
+          ? await api.skip(task.id, task.version)
+          : await api.complete(task.id, task.version, completeSubtasks);
         replace(result.task);
         notify({
-          text: t('shell.completed'),
+          text: t(skip ? 'actions.skipped' : 'shell.completed'),
           duration: 10000,
           undo: () =>
             void run(async () => {
@@ -219,7 +232,13 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                     checked={false}
                     aria-label={t('shell.complete', { title: row.title })}
                     aria-disabled={busy}
-                    onCheckedChange={() => complete(row)}
+                    onCheckedChange={() => {
+                      if (busy) return;
+                      if (!row.rrule && row.subtasks.some((child) => child.status === 'open')) {
+                        trigger.current = document.getElementById('complete-' + row.id);
+                        setPrompt(row);
+                      } else complete(row);
+                    }}
                   />
                   <Button
                     variant="ghost"
@@ -232,7 +251,7 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
                     {row.dueDate && (
                       <small className="shrink-0 text-muted-foreground">
                         <time dateTime={row.dueDate}>
-                          {Temporal.PlainDate.from(row.dueDate).toLocaleString(i18n.language, {
+                          {Temporal.PlainDate.from(row.dueDate).toLocaleString(profile.locale, {
                             dateStyle: 'medium',
                           })}
                         </time>
@@ -259,9 +278,54 @@ export function TaskList({ list, onExpired }: { list: ListDto; onExpired: () => 
           <p>{t('session.loading')}</p>
         )}
       </main>
+      <Sheet
+        open={!!prompt}
+        onOpenChange={(open) => {
+          if (!open) setPrompt(undefined);
+        }}
+      >
+        {prompt && (
+          <SheetContent
+            aria-describedby={undefined}
+            className="inset-auto top-1/2 left-1/2 w-max max-w-full -translate-1/2 rounded-lg"
+            onCloseAutoFocus={(e) => {
+              e.preventDefault();
+              trigger.current?.focus();
+            }}
+          >
+            <SheetTitle>{t('actions.prompt')}</SheetTitle>
+            <div className="mt-4 flex gap-2">
+              <Button variant="outline" onClick={() => setPrompt(undefined)}>
+                {t('actions.cancel')}
+              </Button>
+              {([false, true] as const).map((answer) => (
+                <Button
+                  key={String(answer)}
+                  onClick={() => {
+                    trigger.current = null;
+                    setPrompt(undefined);
+                    complete(prompt, answer);
+                  }}
+                >
+                  {t(answer ? 'actions.yes' : 'actions.no')}
+                </Button>
+              ))}
+            </div>
+          </SheetContent>
+        )}
+      </Sheet>
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
+          profile={profile}
+          invalid={() => report(new api.ApiError('invalid_rrule', 400))}
+          skip={() => complete(active, undefined, true)}
+          snooze={(id, preset) =>
+            void run(async () => {
+              const result = await api.snooze(active.id, id, preset);
+              notify({ text: t(`actions.${result.status}`), duration: 5000 });
+            }, active.id)
+          }
           mobile={mobile}
           noticeHostRef={setNoticeHost}
           task={active}

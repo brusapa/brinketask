@@ -156,3 +156,12 @@
     }
   }
 }
+
+@layer components {
+  .detail fieldset {
+    @apply grid min-w-0 gap-3 rounded-md border p-3;
+  }
+  .detail legend {
+    @apply px-1 text-sm font-semibold;
+  }
+}

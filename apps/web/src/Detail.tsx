@@ -1,3 +1,6 @@
+import { Schedule } from './Schedule';
+import { useSchedule } from './useSchedule';
+import { Snooze } from './Snooze';
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Input } from '@/components/ui/input';
@@ -7,10 +10,14 @@ import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
 import { useCallback, useLayoutEffect, useRef, type RefCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
-import type { TaskDto, TaskPriority, UpdateTaskInput } from '@brinketask/core';
+import type { Me, SnoozePreset, TaskDto, TaskPriority, UpdateTaskInput } from '@brinketask/core';
 
 export function Detail({
   task,
+  profile,
+  invalid,
+  skip,
+  snooze,
   mobile,
   noticeHostRef,
   busy,
@@ -19,6 +26,10 @@ export function Detail({
   remove,
 }: {
   task: TaskDto;
+  profile: Me;
+  invalid: () => void;
+  skip: () => void;
+  snooze: (id: string, preset: SnoozePreset) => void;
   mobile: boolean;
   noticeHostRef: RefCallback<HTMLDivElement>;
   busy: boolean;
@@ -26,7 +37,8 @@ export function Detail({
   save: (patch: UpdateTaskInput) => void;
   remove: () => void;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const editor = useSchedule(task, profile.locale);
   const heading = useRef<HTMLHeadingElement>(null);
   // Crossing the mobile breakpoint moves the form into or out of a portal.
   const draft = useRef<{ key: string; fields: FormData; focus: string | null }>(null);
@@ -88,18 +100,18 @@ export function Detail({
           };
           const title = field('title').trim();
           if (!title) return;
-          const dueDate = field('dueDate') || null;
+          const schedule = editor.patch();
+          if (!schedule) {
+            invalid();
+            return;
+          }
           const patch: UpdateTaskInput = {
+            ...schedule,
             version: task.version,
             title,
             description: field('description'),
             priority: Number(data.get('priority')) as TaskPriority,
           };
-          if (dueDate !== task.dueDate) {
-            patch.dueDate = dueDate;
-            if (!dueDate) Object.assign(patch, { dateKind: 'none', dueTime: null, timeZone: null });
-            else if (task.dateKind === 'none') patch.dateKind = 'allday';
-          }
           save(patch);
         }}
       >
@@ -121,10 +133,7 @@ export function Detail({
             ))}
           </NativeSelect>
         </label>
-        <label>
-          {t('detail.date')}
-          <Input type="date" name="dueDate" defaultValue={task.dueDate ?? ''} />
-        </label>
+        <Schedule editor={editor} task={task} locale={profile.locale} />
       </form>
       <Button className="mt-4 w-full" type="submit" form="edit-task" aria-disabled={busy}>
         {t('detail.save')}
@@ -151,27 +160,17 @@ export function Detail({
         </section>
       )}
       {task.rrule && (
-        <section>
-          <h2>{t('detail.recurrence')}</h2>
-          <p>{t('detail.repeats')}</p>
-        </section>
+        <Button variant="outline" disabled={busy} onClick={skip}>
+          {t('actions.skip')}
+        </Button>
       )}
-      {task.reminders.length > 0 && (
-        <section>
-          <h2>{t('detail.reminders')}</h2>
-          {task.reminders.map((r) => (
-            <p key={r.id}>
-              {r.kind === 'offset'
-                ? t('detail.minutes', { count: r.offsetMinutes ?? 0 })
-                : t('detail.days', { count: r.daysBefore ?? 0 })}{' '}
-              {r.atTime &&
-                Temporal.PlainTime.from(r.atTime).toLocaleString(i18n.language, {
-                  timeStyle: 'short',
-                })}
-            </p>
-          ))}
-        </section>
-      )}
+      <Snooze
+        task={task}
+        zone={profile.timeZone}
+        locale={profile.locale}
+        busy={busy}
+        snooze={snooze}
+      />
       <Button
         variant="ghost"
         className="mt-5 min-h-6 min-w-6 text-destructive hover:text-destructive"
