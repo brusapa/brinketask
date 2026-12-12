@@ -677,7 +677,10 @@ it('announces an exhausted draft before sending it', async () => {
   changeField('Ends', 'until');
   changeField('End date', '2025-12-01');
   clickButton('Save changes');
-  expect(screen.getByRole('alert')).toHaveTextContent('Choose a recurrence');
+  expect(
+    screen.getByText('Choose a recurrence with an occurrence on or after the due date.')
+      .parentElement,
+  ).toBe(screen.getByRole('group', { name: 'Recurrence' }));
   expect(mutations.mock.calls).toEqual([]);
 });
 it('reveals snooze when its scheduled instant arrives', async () => {
@@ -754,4 +757,25 @@ it.each([
   await openEditor({ ...repeating, rrule, occurrenceCount });
   expect(screen.queryByText(/Upcoming dates:.*Jan 1, 2026/)).toBeNull();
   await expectPatch({});
+});
+it('explains the civil end date limit inline', async () => {
+  await openEditor();
+  changeField('Repeat', 'daily');
+  changeField('Ends', 'until');
+  changeField('End date', '2201-01-01');
+  expect(screen.getByText('Choose an end date in or before 2200.')).toBeVisible();
+  clickButton('Save changes');
+  expect(mutations.mock.calls).toEqual([]);
+});
+it('explains an out-of-range interval inline and clears it after correction', async () => {
+  await openEditor();
+  changeField('Repeat', 'custom');
+  changeField('Frequency', 'YEARLY');
+  changeField('Interval', '201');
+  const message = screen.getByText('Interval must be a whole number from 1 to 200.');
+  expect(screen.getByRole('group', { name: 'Recurrence' })).toContainElement(message);
+  clickButton('Save changes');
+  expect(mutations.mock.calls).toEqual([]);
+  changeField('Interval', '200');
+  expect(message).toBeEmptyDOMElement();
 });

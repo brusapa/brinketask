@@ -7,6 +7,8 @@ import {
   WEEKDAY_TO_ISO,
   MAX_REMINDERS_PER_TASK,
   MAX_RRULE_COUNT,
+  MAX_RRULE_UNTIL_YEAR,
+  isValidIsoPlainDateString,
   MAX_RRULE_INTERVAL_BY_FREQ,
   MAX_REMINDER_OFFSET_MINUTES,
   MAX_REMINDER_DAYS_BEFORE,
@@ -67,6 +69,26 @@ export function Schedule({
     );
   }
   const option = (s: string) => t(`schedule.${s as 'none'}`);
+  function validationMessage() {
+    if (!result.error) return null;
+    if (result.error === 'recurrence_exhausted') return t('errors.recurrence_exhausted');
+    for (const [field, max] of [
+      ['interval', d.preset === 'custom' && MAX_RRULE_INTERVAL_BY_FREQ[d.frequency]],
+      ['day', d.preset === 'monthly_on_day' && 31],
+      ['count', d.end === 'count' && MAX_RRULE_COUNT],
+    ] as const) {
+      const value = Number(d[field]);
+      if (max && (!Number.isInteger(value) || value < 1 || value > max))
+        return t('schedule.numberRange', { field: t(`schedule.${field}`), max });
+    }
+    if (!d.date) return t('errors.invalid_date');
+    if (
+      d.end === 'until' &&
+      (!isValidIsoPlainDateString(d.until) || Number(d.until.slice(0, 4)) > MAX_RRULE_UNTIL_YEAR)
+    )
+      return t('schedule.endRange', { year: String(MAX_RRULE_UNTIL_YEAR) });
+    return t('errors.invalid_rrule');
+  }
   function input(
     key: 'date' | 'time' | 'until' | 'interval' | 'day' | 'count',
     type: string,
@@ -124,6 +146,7 @@ export function Schedule({
             <fieldset>
               <legend>{t('detail.recurrence')}</legend>
               {select('preset', task.rrule ? ['stored', ...presets] : presets, option)}
+              <div aria-live="assertive">{validationMessage()}</div>
               {d.preset === 'custom' && (
                 <>
                   {select('frequency', ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'], option)}

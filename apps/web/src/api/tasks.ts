@@ -27,6 +27,7 @@ export type ErrorKind =
   | 'stale_occurrence'
   | 'incompatible_reminder_kind'
   | 'too_many_reminders'
+  | 'recurrence_exhausted'
   | 'invalid_rrule'
   | 'failed';
 export class ApiError extends Error {
@@ -80,9 +81,9 @@ async function request<T>(
         case 'too_many_reminders':
           throw new ApiError(code, status);
         case 'invalid_rrule_for_completion_mode':
-        case 'recurrence_exhausted':
         case 'invalid_recurrence':
           throw new ApiError('invalid_rrule', status);
+        case 'recurrence_exhausted':
         case 'invalid_rrule':
         case 'invalid_title':
         case 'title_too_long':

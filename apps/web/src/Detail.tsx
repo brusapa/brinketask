@@ -15,7 +15,6 @@ import type { Me, SnoozePreset, TaskDto, TaskPriority, UpdateTaskInput } from '@
 export function Detail({
   task,
   profile,
-  invalid,
   skip,
   snooze,
   mobile,
@@ -27,7 +26,6 @@ export function Detail({
 }: {
   task: TaskDto;
   profile: Me;
-  invalid: () => void;
   skip: () => void;
   snooze: (id: string, preset: SnoozePreset) => void;
   mobile: boolean;
@@ -101,10 +99,7 @@ export function Detail({
           const title = field('title').trim();
           if (!title) return;
           const schedule = editor.patch();
-          if (!schedule) {
-            invalid();
-            return;
-          }
+          if (!schedule) return;
           const patch: UpdateTaskInput = {
             ...schedule,
             version: task.version,

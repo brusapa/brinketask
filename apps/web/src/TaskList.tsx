@@ -318,7 +318,6 @@ export function TaskList({
       {active && (
         <Detail
           profile={profile}
-          invalid={() => report(new api.ApiError('invalid_rrule', 400))}
           skip={() => complete(active, undefined, true)}
           snooze={(id, preset) =>
             void run(async () => {

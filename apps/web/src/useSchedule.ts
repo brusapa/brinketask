@@ -3,6 +3,8 @@ import {
   assertHasOccurrence,
   buildEditorRRule,
   nextOccurrence,
+  RecurrenceExhaustedError,
+  RRuleParseError,
   parseRRule,
   formatRRule,
   validateRepeatFromRule,
@@ -103,7 +105,7 @@ function ruleFor(d: Draft, task: TaskDto) {
 function evaluate(d: Draft, task: TaskDto, locale: string) {
   try {
     const rule = ruleFor(d, task);
-    if (!rule) return { rule, dates: [], completion: false, parsed: null };
+    if (!rule) return { error: null, rule, dates: [], completion: false, parsed: null };
     const parsed = parseRRule(rule, { mode: d.preset === 'stored' ? 'stored' : 'strict' });
     const due = Temporal.PlainDate.from(d.date);
     const unchanged = rule === task.rrule && d.from === (task.repeatFrom ?? 'due');
@@ -143,9 +145,16 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
       date = next.dueDate;
       occurrenceCount = next.occurrenceCount;
     }
-    return { rule, parsed, dates, completion };
-  } catch {
-    return null;
+    return { error: null, rule, parsed, dates, completion };
+  } catch (e) {
+    const error =
+      e instanceof RecurrenceExhaustedError
+        ? 'recurrence_exhausted'
+        : e instanceof RRuleParseError || e instanceof RangeError
+          ? 'invalid_rrule'
+          : null;
+    if (!error) throw e;
+    return { error, rule: null, parsed: null, dates: [], completion: false } as const;
   }
 }
 export function useSchedule(task: TaskDto, locale: string) {
@@ -158,7 +167,7 @@ export function useSchedule(task: TaskDto, locale: string) {
   }
   const result = evaluate(draft, task, locale);
   function patch(): Partial<UpdateTaskInput> | null {
-    if (!result) return null;
+    if (result.error) return null;
     const p: Partial<UpdateTaskInput> = {};
     if (draft.kind !== task.dateKind) p.dateKind = draft.kind;
     if (draft.kind !== 'none' && draft.date !== task.dueDate) p.dueDate = draft.date;
