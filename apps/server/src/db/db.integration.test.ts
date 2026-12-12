@@ -2,10 +2,9 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { upsertUserOnLogin } from '../auth/users.js';
 import { migrationsFolder } from '../config.js';
 import { createLogger } from '../logger.js';
-import { createDatabasePing, createDb, createSql } from './client.js';
+import { createDatabasePing, createSql } from './client.js';
 import { runMigrations } from './migrate.js';
 
 /**
@@ -40,17 +39,17 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     const rows = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
     `;
-    expect(rows[0]?.count).toBe(4);
+    expect(rows[0]?.count).toBe(5);
   });
 
-  it('applies 0003 cleanly on an empty database and on a database at 0002 with existing data', async () => {
+  it('applies 0004 cleanly on an empty database and on a database at 0003 with existing data', async () => {
     const baseUrl = databaseUrl ?? '';
-    const emptyDbName = 'brinketask_test_empty_0003';
-    const upgradeDbName = 'brinketask_test_upgrade_0002_0003';
-    const stageDir = mkdtempSync(join(tmpdir(), 'brinketask-mig-0002-'));
+    const emptyDbName = 'brinketask_test_empty_0004';
+    const upgradeDbName = 'brinketask_test_upgrade_0003_0004';
+    const stageDir = mkdtempSync(join(tmpdir(), 'brinketask-mig-0003-'));
 
     try {
-      // Build a 0000..0002-only migrations folder from the real Drizzle files.
+      // Build a 0000..0003-only migrations folder from the real Drizzle files.
       cpSync(join(migrationsFolder, '0000_baseline.sql'), join(stageDir, '0000_baseline.sql'));
       cpSync(
         join(migrationsFolder, '0001_identity_and_lists.sql'),
@@ -60,12 +59,16 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         join(migrationsFolder, '0002_tasks_and_reminders.sql'),
         join(stageDir, '0002_tasks_and_reminders.sql'),
       );
+      cpSync(
+        join(migrationsFolder, '0003_push_and_notifications.sql'),
+        join(stageDir, '0003_push_and_notifications.sql'),
+      );
       cpSync(join(migrationsFolder, 'meta'), join(stageDir, 'meta'), { recursive: true });
       const journalPath = join(stageDir, 'meta', '_journal.json');
       const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
         entries: Array<{ idx: number }>;
       };
-      journal.entries = journal.entries.filter((entry) => entry.idx <= 2);
+      journal.entries = journal.entries.filter((entry) => entry.idx <= 3);
       writeFileSync(journalPath, JSON.stringify(journal, null, 2));
 
       await sql.unsafe(`DROP DATABASE IF EXISTS "${emptyDbName}"`);
@@ -73,7 +76,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
       await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
       await sql.unsafe(`CREATE DATABASE "${upgradeDbName}"`);
 
-      // 1. Clean empty DB → 0003
+      // 1. Clean empty DB → 0004
       const emptyUrl = databaseUrlFor(baseUrl, emptyDbName);
       await runMigrations(emptyUrl, migrationsFolder, logger);
       const emptySql = createSql(emptyUrl, { max: 1 });
@@ -81,7 +84,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await emptySql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(4);
+        expect(countRow?.count).toBe(5);
         const tables = await emptySql<{ table_name: string }[]>`
           SELECT table_name FROM information_schema.tables
           WHERE table_schema = 'public'
@@ -99,7 +102,9 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           'reminder_jobs',
           'reminders',
           'sessions',
+          'tags',
           'task_completions',
+          'task_tags',
           'tasks',
           'users',
         ]);
@@ -107,33 +112,39 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         await emptySql.end({ timeout: 5 });
       }
 
-      // 2. DB at 0002 with existing user + Inbox + task + reminder + pending job → upgrade to 0003
+      // 2. DB at 0003 with existing user + Inbox + folder + list + task + reminder + pending job → upgrade to 0004
       const upgradeUrl = databaseUrlFor(baseUrl, upgradeDbName);
       await runMigrations(upgradeUrl, stageDir, logger);
       const upgradeSql = createSql(upgradeUrl, { max: 2 });
       try {
-        const upgradeDb = createDb(upgradeSql);
-        const { userId } = await upgradeDb.transaction((tx) =>
-          upsertUserOnLogin(
-            tx,
-            {
-              issuer: 'https://idp.example',
-              subject: 'existing-user',
-              email: 'existing@example.com',
-              displayName: 'Existing User',
-            },
-            { defaultTimeZone: 'Europe/Madrid', now: new Date('2026-06-01T08:00:00Z') },
-          ),
-        );
-        const [inbox] = await upgradeSql<{ id: string }[]>`
-          SELECT id FROM lists WHERE owner_id = ${userId} AND kind = 'inbox'
-        `;
+        const userId = '01950000-0000-7000-8000-000000000010';
+        const inboxId = '01950000-0000-7000-8000-000000000011';
+        const folderId = '01950000-0000-7000-8000-000000000012';
+        const workListId = '01950000-0000-7000-8000-000000000013';
         const taskId = '01950000-0000-7000-8000-000000000001';
         const reminderId = '01950000-0000-7000-8000-000000000002';
         const jobId = '01950000-0000-7000-8000-000000000003';
         await upgradeSql`
+          INSERT INTO users (id, oidc_issuer, oidc_subject, email, display_name, time_zone)
+          VALUES (${userId}, 'https://idp.example', 'existing-user', 'existing@example.com', 'Existing User', 'Europe/Madrid')
+        `;
+        await upgradeSql`
+          INSERT INTO folders (id, owner_id, name, sort_key)
+          VALUES (${folderId}, ${userId}, 'Existing Folder', 'a0')
+        `;
+        await upgradeSql`
+          INSERT INTO lists (id, owner_id, folder_id, name, color, sort_key, kind)
+          VALUES
+            (${inboxId}, ${userId}, NULL, 'Inbox', NULL, 'a0', 'inbox'),
+            (${workListId}, ${userId}, ${folderId}, 'Work', '#3b82f6', 'a1', 'normal')
+        `;
+        await upgradeSql`
+          INSERT INTO list_members (list_id, user_id, role)
+          VALUES (${inboxId}, ${userId}, 'owner'), (${workListId}, ${userId}, 'owner')
+        `;
+        await upgradeSql`
           INSERT INTO tasks (id, list_id, created_by, title, sort_key, date_kind, due_date, due_time)
-          VALUES (${taskId}, ${inbox!.id}, ${userId}, 'Pay rent', 'a0', 'datetime', '2026-06-02', '09:00:00')
+          VALUES (${taskId}, ${inboxId}, ${userId}, 'Pay rent', 'a0', 'datetime', '2026-06-02', '09:00:00')
         `;
         await upgradeSql`
           INSERT INTO reminders (id, task_id, trigger_type, offset_minutes)
@@ -149,16 +160,15 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await upgradeSql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(4);
+        expect(countRow?.count).toBe(5);
         const [existingJob] = await upgradeSql<{ id: string; status: string }[]>`
           SELECT id, status FROM reminder_jobs WHERE id = ${jobId}
         `;
         expect(existingJob).toEqual({ id: jobId, status: 'pending' });
         const [regRow] = await upgradeSql<{ ok: boolean }[]>`
           SELECT (
-            to_regclass('public.push_subscriptions') IS NOT NULL
-            AND to_regclass('public.notification_deliveries') IS NOT NULL
-            AND to_regclass('public.notification_action_tokens') IS NOT NULL
+            to_regclass('public.tags') IS NOT NULL
+            AND to_regclass('public.task_tags') IS NOT NULL
           ) AS ok
         `;
         expect(regRow?.ok).toBe(true);
@@ -167,14 +177,24 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           FROM pg_indexes
           WHERE schemaname = 'public'
             AND indexname IN (
-              'notification_action_tokens_delivery_id_idx',
-              'notification_deliveries_subscription_id_idx'
+              'folders_owner_sort_key_idx',
+              'list_members_user_id_idx',
+              'lists_folder_id_idx',
+              'lists_owner_sort_key_idx',
+              'tags_owner_id_idx',
+              'tags_owner_lower_name_key',
+              'task_tags_tag_id_idx'
             )
           ORDER BY indexname ASC
         `;
         expect(indexes.map((r) => r.indexname)).toEqual([
-          'notification_action_tokens_delivery_id_idx',
-          'notification_deliveries_subscription_id_idx',
+          'folders_owner_sort_key_idx',
+          'list_members_user_id_idx',
+          'lists_folder_id_idx',
+          'lists_owner_sort_key_idx',
+          'tags_owner_id_idx',
+          'tags_owner_lower_name_key',
+          'task_tags_tag_id_idx',
         ]);
       } finally {
         await upgradeSql.end({ timeout: 5 });
