@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1168,6 +1169,67 @@ describe.skipIf(!databaseUrl)('organization REST API (integration)', () => {
     // Confirm deleted folder retry also returns 409 id_conflict
     expect((await apiRequest(alice, 'POST', '/folders', folderPayload)).status).toBe(409);
     expect(createdFolder.id).toBe(folderId);
+  });
+
+  it('replays pre-0004 untagged task fingerprints with 200 and rejects changed tag sets with 409', async () => {
+    const legacyTaskId = uuidv7();
+    const pre0004Canonical = {
+      listId: alice.inboxId,
+      parentId: null,
+      title: 'Created before 0004',
+      description: '',
+      priority: 0,
+      sortKey: null,
+      dateKind: 'none',
+      dueDate: null,
+      dueTime: null,
+      timeZone: null,
+      rrule: null,
+      repeatFrom: null,
+      checklist: [],
+      reminders: [],
+    };
+    const pre0004Fingerprint = createHash('sha256')
+      .update(JSON.stringify(pre0004Canonical))
+      .digest('hex');
+
+    await sql`
+      INSERT INTO tasks (id, list_id, created_by, title, sort_key, create_fingerprint)
+      VALUES (${legacyTaskId}, ${alice.inboxId}, ${alice.id}, 'Created before 0004', 'a0', ${pre0004Fingerprint})
+    `;
+
+    // Original untagged request (tagIds omitted) -> 200 idempotent replay
+    const replayOmitted = await apiRequest(alice, 'POST', '/tasks', {
+      id: legacyTaskId,
+      listId: alice.inboxId,
+      title: 'Created before 0004',
+    });
+    expect(replayOmitted.status).toBe(200);
+    const replayedTask = (await replayOmitted.json()) as TaskDto;
+    expect(replayedTask.id).toBe(legacyTaskId);
+    expect(replayedTask.tagIds).toEqual([]);
+
+    // Equivalent untagged request with explicit empty tagIds: [] -> 200 idempotent replay
+    const replayEmpty = await apiRequest(alice, 'POST', '/tasks', {
+      id: legacyTaskId,
+      listId: alice.inboxId,
+      title: 'Created before 0004',
+      tagIds: [],
+    });
+    expect(replayEmpty.status).toBe(200);
+
+    // Same ID with non-empty tagIds -> 409 id_conflict
+    const tag = (await (
+      await apiRequest(alice, 'POST', '/tags', { name: 'AfterUpgrade' })
+    ).json()) as TagDto;
+    const changedTags = await apiRequest(alice, 'POST', '/tasks', {
+      id: legacyTaskId,
+      listId: alice.inboxId,
+      title: 'Created before 0004',
+      tagIds: [tag.id],
+    });
+    expect(changedTags.status).toBe(409);
+    expect(await changedTags.json()).toEqual({ error: 'id_conflict' });
   });
 
   // --- Complete two-user isolation matrix on every new endpoint ----------------------------------

@@ -541,6 +541,8 @@ async function findVisibleReminderById(
 }
 
 function computeCreateTaskFingerprint(input: CreateTaskInput): string {
+  const sortedTagIds = input.tagIds && input.tagIds.length > 0 ? [...input.tagIds].sort() : null;
+  // Omit `tagIds` when empty/absent to preserve byte-for-byte compatibility with pre-0004 fingerprints.
   const canonical = {
     listId: input.listId ?? null,
     parentId: input.parentId,
@@ -574,7 +576,7 @@ function computeCreateTaskFingerprint(input: CreateTaskInput): string {
             atTime: r.atTime !== null ? normalizeWallClockTime(r.atTime) : null,
           },
     ),
-    tagIds: [...(input.tagIds ?? [])].sort(),
+    ...(sortedTagIds !== null ? { tagIds: sortedTagIds } : {}),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
