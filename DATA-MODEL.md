@@ -87,8 +87,10 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   CHECK `deleted_at IS NOT NULL OR delete_batch_id IS NULL`)
 - `search_vector tsvector` STORED generated column over title + description (GIN index); trigram index on
   title. The checklist is searched with `EXISTS (… ILIKE …)` (no triggers).
-- Indexes (partial WHERE deleted_at IS NULL): (list_id, status, sort_key), (list_id, due_date), (parent_id),
-  (due_at) WHERE due_at is not null.
+- Indexes (partial WHERE deleted_at IS NULL): (list_id, status, sort_key), (list_id, due_date),
+  (list_id, due_date) WHERE status='open' AND due_date IS NOT NULL,
+  (list_id, completed_at DESC, id DESC) WHERE status='completed' AND completed_at IS NOT NULL,
+  (parent_id), (due_at) WHERE due_at is not null.
 - Subtasks cannot have `rrule` (CHECK `parent_id is null or rrule is null`).
 
 **task_completions** (append-only: never updated or deleted)
@@ -101,7 +103,8 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - At most one current (non-reverted) completion/skip per (task_id, occurrence_date, occurrence_time), with
   NULLS NOT DISTINCT semantics; guaranteed in the transaction with `FOR UPDATE` on the task + a concurrency
   test.
-- Completed view: kind='completed' with no associated reversal. Index (completed_by, completed_at DESC).
+- Completed view: kind='completed' with no associated reversal. Indexes (completed_by, completed_at DESC)
+  and partial (completed_at DESC, id DESC) WHERE kind='completed'.
 
 **checklist_items**
 - id, task_id → tasks, `text`, `checked boolean`, `checked_at null`, `sort_key`; index (task_id, sort_key)
