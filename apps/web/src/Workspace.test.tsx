@@ -721,3 +721,37 @@ it('limits custom weekday selection and interval bounds to the frequency', async
   expect(screen.getByLabelText('Interval')).toHaveAttribute('max', '200');
   await expectPatch({ rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY', repeatFrom: 'due' });
 });
+it('saves a valid sparse series with only two dates inside the horizon', async () => {
+  await openEditor();
+  changeField('Repeat', 'custom');
+  changeField('Frequency', 'YEARLY');
+  changeField('Interval', '150');
+  const preview = screen.getByText(/Upcoming dates:/);
+  expect(preview).toHaveTextContent('Jan 1, 2026');
+  expect(preview).toHaveTextContent('Jan 1, 2176');
+  expect(preview).not.toHaveTextContent('2326');
+  await expectPatch({
+    rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;INTERVAL=150',
+    repeatFrom: 'due',
+  });
+});
+it('previews completion-based months from each constrained civil day', async () => {
+  await openEditor({
+    ...repeating,
+    dueDate: '2026-01-31',
+    seriesStart: '2026-01-31',
+    rrule: 'FREQ=MONTHLY',
+    repeatFrom: 'completion',
+  });
+  const preview = screen.getByText(/Upcoming dates:/);
+  for (const date of ['Jan 31, 2026', 'Feb 28, 2026', 'Mar 28, 2026'])
+    expect(preview).toHaveTextContent(date);
+});
+it.each([
+  ['FREQ=DAILY;UNTIL=20251231', 0],
+  ['FREQ=DAILY;COUNT=1', 1],
+] as const)('omits the current due date after the bound of %s', async (rrule, occurrenceCount) => {
+  await openEditor({ ...repeating, rrule, occurrenceCount });
+  expect(screen.queryByText(/Upcoming dates:.*Jan 1, 2026/)).toBeNull();
+  await expectPatch({});
+});

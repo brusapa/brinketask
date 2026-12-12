@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   assertHasOccurrence,
   buildEditorRRule,
-  iterateCivilDates,
+  nextOccurrence,
   parseRRule,
   formatRRule,
   validateRepeatFromRule,
@@ -112,21 +112,36 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
         ? Temporal.PlainDate.from(task.seriesStart)
         : due;
     if (!unchanged || d.date !== task.dueDate) assertHasOccurrence(parsed, anchor);
-    const dates = [due.toLocaleString(locale, { dateStyle: 'medium' })];
-    const limit = Math.min(3, (parsed.count ?? Infinity) - (unchanged ? task.occurrenceCount : 0));
-    if (limit > 1)
-      for (const date of iterateCivilDates(parsed, anchor, {
-        after: due,
-        ...(parsed.until ? { until: parsed.until } : {}),
-      })) {
-        dates.push(date.toLocaleString(locale, { dateStyle: 'medium' }));
-        if (dates.length >= limit) break;
-      }
     let completion = true;
     try {
       validateRepeatFromRule(parsed, 'completion');
     } catch {
       completion = false;
+    }
+    const dates: string[] = [];
+    let occurrenceCount = unchanged ? task.occurrenceCount : 0;
+    let date = due;
+    // Project civil dates assuming each occurrence is completed on its displayed day.
+    while (
+      occurrenceCount < (parsed.count ?? Infinity) &&
+      (!parsed.until || Temporal.PlainDate.compare(date, parsed.until) <= 0)
+    ) {
+      dates.push(date.toLocaleString(locale, { dateStyle: 'medium' }));
+      if (dates.length === 3) break;
+      const next = nextOccurrence(
+        {
+          dateKind: 'allday',
+          dueDate: date,
+          seriesStart: anchor,
+          occurrenceCount,
+          rrule: rule,
+          repeatFrom: completion ? d.from : 'due',
+        },
+        { userTimeZone: 'UTC', completedAt: date.toZonedDateTime('UTC').toInstant() },
+      );
+      if (next.status === 'ended') break;
+      date = next.dueDate;
+      occurrenceCount = next.occurrenceCount;
     }
     return { rule, parsed, dates, completion };
   } catch {
