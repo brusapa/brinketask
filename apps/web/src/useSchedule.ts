@@ -104,9 +104,20 @@ function ruleFor(d: Draft, task: TaskDto) {
 }
 function evaluate(d: Draft, task: TaskDto, locale: string) {
   try {
-    const rule = ruleFor(d, task);
+    let rule = ruleFor(d, task);
     if (!rule) return { error: null, rule, dates: [], completion: false, parsed: null };
-    const parsed = parseRRule(rule, { mode: d.preset === 'stored' ? 'stored' : 'strict' });
+    const mode = d.preset === 'stored' ? 'stored' : 'strict';
+    let parsed = parseRRule(rule, { mode });
+    const completion = !parsed.byDay && !parsed.byMonthDay && !parsed.byMonth;
+    if (completion && d.from === 'completion') {
+      if (parsed.presentParts.some((part) => ['RSCALE', 'SKIP', 'WKST'].includes(part))) {
+        const plain = { ...parsed, skip: 'OMIT' as const, wkst: 'MO' as const };
+        delete plain.rscale;
+        rule = formatRRule(plain);
+        parsed = parseRRule(rule, { mode });
+      }
+      validateRepeatFromRule(parsed, 'completion');
+    }
     const due = Temporal.PlainDate.from(d.date);
     const unchanged = rule === task.rrule && d.from === (task.repeatFrom ?? 'due');
     const anchor =
@@ -114,12 +125,6 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
         ? Temporal.PlainDate.from(task.seriesStart)
         : due;
     if (!unchanged || d.date !== task.dueDate) assertHasOccurrence(parsed, anchor);
-    let completion = true;
-    try {
-      validateRepeatFromRule(parsed, 'completion');
-    } catch {
-      completion = false;
-    }
     const dates: string[] = [];
     let occurrenceCount = unchanged ? task.occurrenceCount : 0;
     let date = due;

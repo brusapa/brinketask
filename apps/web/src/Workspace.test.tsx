@@ -885,3 +885,22 @@ it.each([200, 404, 503])(
     ]);
   },
 );
+it.each([
+  ['yearly', 'YEARLY'],
+  ['custom', 'MONTHLY'],
+  ['custom', 'YEARLY'],
+])('serializes a plain completion interval for %s %s', async (preset, frequency) => {
+  await openEditor();
+  changeField('Repeat', preset);
+  if (preset === 'custom') {
+    changeField('Frequency', frequency);
+    changeField('Interval', '2');
+  }
+  changeField('Ends', 'count');
+  changeField('Number of occurrences', '4');
+  changeField('Repeat from', 'completion');
+  await expectPatch({
+    rrule: 'FREQ=' + frequency + (preset === 'custom' ? ';INTERVAL=2' : '') + ';COUNT=4',
+    repeatFrom: 'completion',
+  });
+});
