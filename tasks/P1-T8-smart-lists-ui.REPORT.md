@@ -107,3 +107,78 @@ brinketask-quality> server stopped
 ```
 
 `git diff --check` and the round-wide whitespace check both exited successfully with no output.
+
+## Fix round 2
+
+- `fix: preserve task action alerts after a successful refresh` marks the notice from a failed task load. A successful load clears that notice. Today keeps the action alert visible after a rejected Undo, a task version conflict, or a completion attempt on a missing task.
+- `fix: refresh smart lists after sidebar mutation conflicts` applies the same task refresh decision on success and on conflict recovery. When another tab has already deleted a list, the sidebar reloads the organization and Today drops the deleted list’s tasks.
+
+### Self-review against docs/CONVENTIONS.md
+
+Ran the regression assertions against the original implementation first. All three Today alerts were empty after the refetch, and the deleted list’s task remained visible after the sidebar received a 404. The tests check the rendered rows, alert text and exact request sequence. The existing successful load-retry test also passed with the fixes.
+
+### Foreground verification
+
+Verbatim output excerpts follow. The negative control against the original code produced:
+
+```text
+ Test Files  1 failed (1)
+      Tests  4 failed | 1 passed | 106 skipped (111)
+```
+
+The focused run with both fixes and the load-retry case produced:
+
+```text
+ Test Files  1 passed (1)
+      Tests  6 passed | 105 skipped (111)
+```
+
+`pnpm typecheck`
+
+```text
+$ pnpm -r typecheck
+packages/core typecheck$ tsc --noEmit
+packages/core typecheck: Done
+apps/server typecheck$ tsc --noEmit
+apps/web typecheck$ tsc --noEmit
+apps/web typecheck: Done
+apps/server typecheck: Done
+```
+
+`pnpm lint`
+
+```text
+$ eslint . && prettier --check .
+Checking formatting...
+All matched files use Prettier code style!
+```
+
+`pnpm --filter @brinketask/web test`
+
+```text
+ Test Files  9 passed (9)
+      Tests  186 passed (186)
+   Start at  22:09:54
+   Duration  12.14s (tests 41%, environment 23%, import 21%, setup 9%, transform 6%)
+```
+
+`pnpm build`
+
+```text
+packages/core build: Done
+apps/server build: Done
+apps/web build: (!) Some chunks are larger than 500 kB after minification. Consider:
+apps/web build: ✓ built in 757ms
+apps/web build: Done
+```
+
+`nix build --no-link .#checks.x86_64-linux.quality -L` exited with code 139 during lint on its first run. The same command passed on retry, including PostgreSQL integration tests.
+
+```text
+brinketask-quality> packages/core test:       Tests  459 passed (459)
+brinketask-quality> apps/web test:       Tests  186 passed (186)
+brinketask-quality> apps/server test:       Tests  363 passed (363)
+brinketask-quality> server stopped
+```
+
+`git diff --check` passed with no output. Reviewed the round’s diff for private data and machine-specific paths.
