@@ -143,16 +143,10 @@ describe.skipIf(!databaseUrl)(
         publicUrl: PUBLIC_URL,
         auth: {
           db,
-          oidc: {
-            issuer: 'https://idp.example',
-            clientId: 'brinketask',
-            clientSecret: 'test-secret',
-            redirectUri: `${PUBLIC_URL}/auth/callback`,
-            allowedGroup: 'brinketask',
-            defaultTimeZone: 'Europe/Madrid',
-          },
+          oidc: undefined,
+          defaultTimeZone: 'Europe/Madrid',
+          clientIp: () => '192.0.2.20',
           now: nowDate,
-          secureCookies: false,
         },
         nowInstant,
       });
