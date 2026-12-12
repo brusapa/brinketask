@@ -10,9 +10,11 @@ export function Settings({
   user,
   onExpired,
   registration,
+  deviceRevision,
 }: {
   user: string;
   onExpired: () => void;
+  deviceRevision?: number;
   registration: Promise<ServiceWorkerRegistration> | undefined;
 }) {
   const { t } = useTranslation();
@@ -26,20 +28,23 @@ export function Settings({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
-  const current = push.device(user)?.id;
+  const [current, setCurrent] = useState(() => push.device(user)?.id);
   useEffect(() => {
     if (!push.supported()) return;
     let live = true;
     async function load() {
       const cfg = await push.config();
       const list = cfg.configured ? (await push.devices()).subscriptions : [];
-      if (live) {
-        setKey(cfg.configured ? cfg.publicKey : null);
-        setRows(list);
-        setError('');
-      }
+      if (!live) return;
+      const saved = push.device(user);
+      const active = list.find((row) => row.id === saved?.id);
+      setCurrent(active?.id);
+      setKey(cfg.configured ? cfg.publicKey : null);
+      setRows(list);
+      setError('');
+      if (cfg.configured && saved && !active) await push.discardDevice(user);
     }
-    void load().catch((e) => {
+    void push.withDeviceLock(load).catch((e) => {
       if (live) {
         if (e instanceof ApiError && e.status === 401) onExpired();
         else if (e instanceof ApiError && e.code === 'push_not_configured') setKey(null);
@@ -52,7 +57,7 @@ export function Settings({
       live = false;
       window.removeEventListener('focus', refresh);
     };
-  }, [onExpired, t, attempt]);
+  }, [user, deviceRevision, onExpired, t, attempt]);
   async function run(operation: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -74,19 +79,37 @@ export function Settings({
         : Notification.permission;
     setPermission(state);
     if (state !== 'granted' || !key) return;
-    const row = await push.subscribe(
-      user,
-      key,
-      label.trim(),
-      await (registration ?? push.register()),
-    );
-    setRows((prev) => [...prev.filter((r) => r.id !== row.id && r.id !== current), row]);
-    setMessage(t('push.saved'));
+    await push.withDeviceLock(async () => {
+      const previous = push.device(user)?.id;
+      const row = await push.subscribe(
+        user,
+        key,
+        label.trim(),
+        await (registration ?? push.register()),
+      );
+      setCurrent(row.id);
+      setRows((prev) => [...prev.filter((r) => r.id !== row.id && r.id !== previous), row]);
+      setMessage(t('push.saved'));
+    });
   }
   async function remove(id: string) {
-    await push.removeDevice(user, id);
+    await push.withDeviceLock(() => push.removeDevice(user, id));
+    setCurrent(push.device(user)?.id);
     setRows((prev) => prev.filter((r) => r.id !== id));
     setMessage(t('push.saved'));
+  }
+  async function sendTest() {
+    const result = await push.testPush();
+    const gone = new Set(
+      result.results.filter((r) => r.outcome === 'gone').map((r) => r.subscriptionId),
+    );
+    setRows((prev) => prev.filter((row) => !gone.has(row.id)));
+    setMessage(t('push.result', result));
+    const saved = push.device(user);
+    if (saved && gone.has(saved.id)) {
+      setCurrent(undefined);
+      await push.discardDevice(user);
+    }
   }
   return (
     <main className="task-list max-w-2xl space-y-6">
@@ -155,9 +178,7 @@ export function Settings({
           <Button
             variant="secondary"
             disabled={busy}
-            onClick={() =>
-              void run(async () => setMessage(t('push.result', await push.testPush())))
-            }
+            onClick={() => void run(() => push.withDeviceLock(sendTest))}
           >
             {t('push.test')}
           </Button>

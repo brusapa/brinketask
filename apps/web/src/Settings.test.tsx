@@ -25,6 +25,9 @@ const manager = {
 const registration = Promise.resolve({
   pushManager: manager,
 } as unknown as ServiceWorkerRegistration);
+const getRegistration = vi.fn<() => Promise<ServiceWorkerRegistration | undefined>>(
+  () => registration,
+);
 const requestPermission = vi.fn(() => Promise.resolve('granted'));
 const config = { configured: true, publicKey: '-_8' };
 const row = {
@@ -54,7 +57,7 @@ beforeEach(() => {
   vi.stubGlobal('PushManager', class {});
   Object.defineProperty(navigator, 'serviceWorker', {
     configurable: true,
-    value: { ready: registration },
+    value: { ready: registration, getRegistration },
   });
   manager.getSubscription.mockResolvedValue(null);
 });
@@ -178,5 +181,77 @@ it.each(['rotated key', 'forgotten device'])(
         userAgent: navigator.userAgent,
       }),
     );
+  },
+);
+it.each([true, false])(
+  'forgets a missing device (worker still registered: %s)',
+  async (registered) => {
+    if (!registered) getRegistration.mockResolvedValue(undefined);
+    localStorage.setItem('push-device-' + user, JSON.stringify({ id, label: 'Laptop' }));
+    manager.getSubscription.mockResolvedValue(subscription);
+    responses(config, { subscriptions: [] });
+    await mount();
+    await screen.findByText('No subscribed devices.');
+    expect(screen.getByText('Enable notifications')).toBeEnabled();
+    expect(screen.queryByText('Disable on this device')).toBeNull();
+    expect(localStorage.getItem('push-device-' + user)).toBeNull();
+    expect(subscription.unsubscribe).toHaveBeenCalledTimes(registered ? 1 : 0);
+    expect(manager.getSubscription).toHaveBeenCalledTimes(registered ? 1 : 0);
+    expect(getRegistration).toHaveBeenCalledTimes(1);
+    expect(manager.subscribe).toHaveBeenCalledTimes(0);
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/v1/push/config', 'GET'],
+      ['/api/v1/push/subscriptions', 'GET'],
+    ]);
+  },
+);
+it.each([true, false])(
+  'removes gone test recipients (this browser gone: %s)',
+  async (currentGone) => {
+    const other = { ...row, id: '0193b5a0-0000-7000-8000-000000000002', deviceLabel: 'Tablet' };
+    const working = { ...row, id: '0193b5a0-0000-7000-8000-000000000003', deviceLabel: 'Desktop' };
+    localStorage.setItem('push-device-' + user, JSON.stringify({ id, label: 'Laptop' }));
+    manager.getSubscription.mockResolvedValue(subscription);
+    responses(
+      config,
+      { subscriptions: [row, other, working] },
+      {
+        attempted: 3,
+        accepted: currentGone ? 1 : 2,
+        failed: 0,
+        gone: currentGone ? 2 : 1,
+        results: [
+          {
+            subscriptionId: id,
+            outcome: currentGone ? 'gone' : 'accepted',
+            statusCode: currentGone ? 410 : 201,
+          },
+          { subscriptionId: other.id, outcome: 'gone', statusCode: 404 },
+          { subscriptionId: working.id, outcome: 'accepted', statusCode: 201 },
+        ],
+      },
+    );
+    await mount();
+    fireEvent.click(await screen.findByText('Send test notification'));
+    await screen.findByText(
+      currentGone
+        ? 'Attempted 3, accepted 1, failed 0, gone 2.'
+        : 'Attempted 3, accepted 2, failed 0, gone 1.',
+    );
+    expect(screen.queryByText('Tablet')).toBeNull();
+    expect(screen.getByText('Desktop')).toBeVisible();
+    expect(Boolean(screen.queryByText('Laptop'))).toBe(!currentGone);
+    expect(
+      screen.getByText(currentGone ? 'Enable notifications' : 'Disable on this device'),
+    ).toBeEnabled();
+    expect(Boolean(localStorage.getItem('push-device-' + user))).toBe(!currentGone);
+    expect(manager.getSubscription).toHaveBeenCalledTimes(currentGone ? 1 : 0);
+    expect(subscription.unsubscribe).toHaveBeenCalledTimes(currentGone ? 1 : 0);
+    expect(manager.subscribe).toHaveBeenCalledTimes(0);
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/v1/push/config', 'GET'],
+      ['/api/v1/push/subscriptions', 'GET'],
+      ['/api/v1/push/test', 'POST'],
+    ]);
   },
 );

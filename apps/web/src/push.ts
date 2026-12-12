@@ -57,11 +57,17 @@ async function unsubscribe(manager: PushManager, sub: PushSubscription) {
   if (!(await sub.unsubscribe()) && (await manager.getSubscription())) throw new Error();
 }
 
-export async function discardDevice(user: string, registration: ServiceWorkerRegistration) {
-  const manager = registration.pushManager;
+async function unsubscribeBrowser(registration?: ServiceWorkerRegistration) {
+  const reg = registration ?? (await navigator.serviceWorker.getRegistration('/'));
+  if (!reg) return;
+  const manager = reg.pushManager;
   const sub = await manager.getSubscription();
   if (sub) await unsubscribe(manager, sub);
+}
+
+export async function discardDevice(user: string, registration?: ServiceWorkerRegistration) {
   forgetDevice(user);
+  await unsubscribeBrowser(registration);
 }
 
 // A load, worker message and Settings action may all refer to the same browser subscription.
@@ -144,8 +150,9 @@ async function revoke(id: string) {
   }
 }
 export async function removeDevice(user: string, id: string) {
+  await revoke(id);
   if (device(user)?.id === id) {
-    await revoke(id);
-    await discardDevice(user, await navigator.serviceWorker.ready);
-  } else await revoke(id);
+    await unsubscribeBrowser();
+    forgetDevice(user);
+  }
 }

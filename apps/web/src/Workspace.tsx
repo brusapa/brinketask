@@ -29,6 +29,7 @@ export function Workspace({
   const [settings, setSettings] = useState(location.pathname === '/settings');
   const [missing, setMissing] = useState(false);
   const [linked, setLinked] = useState<TaskDto>();
+  const [deviceRevision, setDeviceRevision] = useState(0);
   const [registration, setRegistration] = useState<Promise<ServiceWorkerRegistration>>();
   useEffect(() => {
     if (!push.supported()) return;
@@ -48,6 +49,7 @@ export function Workspace({
       else if (Notification.permission === 'granted') {
         await push.subscribe(profile.id, cfg.publicKey, saved.label, reg, force ? undefined : row);
       }
+      if (live && saved.id !== push.device(profile.id)?.id) setDeviceRevision((n) => n + 1);
     }
     function refresh(force = false) {
       void push
@@ -190,7 +192,12 @@ export function Workspace({
         </footer>
       </aside>
       {settings ? (
-        <Settings user={profile.id} registration={registration} onExpired={onExpired} />
+        <Settings
+          deviceRevision={deviceRevision}
+          user={profile.id}
+          registration={registration}
+          onExpired={onExpired}
+        />
       ) : missing ? (
         <main className="task-list">
           <p role="status">{t('push.missing')}</p>
