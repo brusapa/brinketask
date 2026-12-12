@@ -904,3 +904,31 @@ it.each([
     repeatFrom: 'completion',
   });
 });
+it('announces only effective recurrence restarts in a persistent status region', async () => {
+  await openEditor({ ...repeating, rrule: 'FREQ=WEEKLY;BYDAY=MO' });
+  changeField('Repeat', 'daily');
+  const warning = /Changing the rule or repeat basis/;
+  const region = screen.getByText(warning).closest('[role=status]');
+  expect(region).toBeTruthy();
+  changeField('Repeat from', 'completion');
+  changeField('Repeat', 'none');
+  expect(region).toBeEmptyDOMElement();
+  changeField('Repeat', 'custom');
+  changeField('Interval', '0');
+  expect(region).toBeEmptyDOMElement();
+  changeField('Repeat', 'stored');
+  expect(region).toBeEmptyDOMElement();
+  expect(region).toBeInTheDocument();
+  await expectPatch({});
+});
+it('announces date removal and reminder replacement in the same status region', async () => {
+  await openEditor(dated);
+  changeField('Date type', 'none');
+  const region = screen.getByText(/Saving without a date/).closest('[role=status]');
+  expect(region).toBeTruthy();
+  changeField('Date type', 'datetime');
+  expect(region).toHaveTextContent('Set reminders again for the new date type.');
+  changeField('Date type', 'allday');
+  expect(region).toBeEmptyDOMElement();
+  expect(region).toBeInTheDocument();
+});

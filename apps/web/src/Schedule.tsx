@@ -126,9 +126,11 @@ export function Schedule({
           ))}
         </NativeSelect>
       </label>
-      {task.dateKind !== d.kind && task.dateKind !== 'none' && (
-        <p>{t(d.kind === 'none' ? 'schedule.removeWarning' : 'schedule.redefine')}</p>
-      )}
+      <div role="status">
+        {task.dateKind !== d.kind && task.dateKind !== 'none' && (
+          <p>{t(d.kind === 'none' ? 'schedule.removeWarning' : 'schedule.redefine')}</p>
+        )}
+      </div>
       {d.kind !== 'none' && (
         <>
           {input('date', 'date')}
@@ -201,16 +203,16 @@ export function Schedule({
                   <label>
                     {t('schedule.from')}
                     <NativeSelect
-                      value={result?.completion ? d.from : 'due'}
+                      value={result.from ?? 'due'}
                       onChange={(e) => update({ from: e.target.value as RepeatFrom })}
                     >
                       <option value="due">{t('schedule.due')}</option>
-                      {result?.completion && (
+                      {result.completion && (
                         <option value="completion">{t('schedule.completion')}</option>
                       )}
                     </NativeSelect>
                   </label>
-                  {result?.parsed && (
+                  {result.parsed && (
                     <p>
                       {t(`summary.${result.parsed.freq}`, { count: result.parsed.interval })}{' '}
                       {result.parsed.byDay?.map((v) => weekdayLabel(v.weekday)).join(', ')}
@@ -220,9 +222,13 @@ export function Schedule({
                   )}
                 </>
               )}
-              {task.rrule && (result?.rule !== task.rrule || task.repeatFrom !== d.from) && (
-                <p>{t('schedule.restart')}</p>
-              )}
+              <div role="status">
+                {task.rrule &&
+                  result.rule &&
+                  (result.rule !== task.rrule || result.from !== task.repeatFrom) && (
+                    <p>{t('schedule.restart')}</p>
+                  )}
+              </div>
             </fieldset>
           )}
           <fieldset>

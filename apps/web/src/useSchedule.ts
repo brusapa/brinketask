@@ -105,7 +105,7 @@ function ruleFor(d: Draft, task: TaskDto) {
 function evaluate(d: Draft, task: TaskDto, locale: string) {
   try {
     let rule = ruleFor(d, task);
-    if (!rule) return { error: null, rule, dates: [], completion: false, parsed: null };
+    if (!rule) return { error: null, rule, dates: [], completion: false, from: null, parsed: null };
     const mode = d.preset === 'stored' ? 'stored' : 'strict';
     let parsed = parseRRule(rule, { mode });
     const completion = !parsed.byDay && !parsed.byMonthDay && !parsed.byMonth;
@@ -119,7 +119,8 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
       validateRepeatFromRule(parsed, 'completion');
     }
     const due = Temporal.PlainDate.from(d.date);
-    const unchanged = rule === task.rrule && d.from === (task.repeatFrom ?? 'due');
+    const from = completion ? d.from : 'due';
+    const unchanged = rule === task.rrule && from === (task.repeatFrom ?? 'due');
     const anchor =
       unchanged && task.seriesStart && d.date >= task.seriesStart
         ? Temporal.PlainDate.from(task.seriesStart)
@@ -142,7 +143,7 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
           seriesStart: anchor,
           occurrenceCount,
           rrule: rule,
-          repeatFrom: completion ? d.from : 'due',
+          repeatFrom: from,
         },
         { userTimeZone: 'UTC', completedAt: date.toZonedDateTime('UTC').toInstant() },
       );
@@ -150,7 +151,7 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
       date = next.dueDate;
       occurrenceCount = next.occurrenceCount;
     }
-    return { error: null, rule, parsed, dates, completion };
+    return { error: null, rule, parsed, dates, completion, from };
   } catch (e) {
     const error =
       e instanceof RecurrenceExhaustedError
@@ -159,7 +160,7 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
           ? 'invalid_rrule'
           : null;
     if (!error) throw e;
-    return { error, rule: null, parsed: null, dates: [], completion: false } as const;
+    return { error, rule: null, parsed: null, dates: [], completion: false, from: null } as const;
   }
 }
 export function useSchedule(task: TaskDto, locale: string) {
@@ -180,7 +181,7 @@ export function useSchedule(task: TaskDto, locale: string) {
       if (draft.time !== task.dueTime?.slice(0, 5)) p.dueTime = draft.time;
       if ((draft.zone || null) !== task.timeZone) p.timeZone = draft.zone || null;
     }
-    const from = result.rule ? (result.completion ? draft.from : 'due') : null;
+    const { from } = result;
     if (result.rule !== task.rrule || from !== task.repeatFrom) {
       p.rrule = result.rule;
       p.repeatFrom = from;
