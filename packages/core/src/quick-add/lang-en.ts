@@ -105,11 +105,15 @@ function plainDateOrNull(year: number, month: number, day: number): Temporal.Pla
   }
 }
 
+type DatePartMatch =
+  | { readonly kind: 'matched'; readonly value: Temporal.PlainDate; readonly wordCount: number }
+  | { readonly kind: 'unrepresentable'; readonly wordCount: number };
+
 function parseNumericDate(
   raw: string,
   today: Temporal.PlainDate,
   dateOrder: QuickAddDateOrder,
-): Temporal.PlainDate | null {
+): DatePartMatch | null {
   const match = NUMERIC_DATE_RE.exec(raw);
   if (!match) return null;
 
@@ -121,7 +125,10 @@ function parseNumericDate(
   if (match[3] !== undefined) {
     const year = Number.parseInt(match[3], 10);
     if (year < 1 || year > MAX_ISO_YEAR || day > daysInMonth(year, month)) return null;
-    return plainDateOrNull(year, month, day);
+    const date = plainDateOrNull(year, month, day);
+    return date !== null
+      ? { kind: 'matched', value: date, wordCount: 1 }
+      : { kind: 'unrepresentable', wordCount: 1 };
   }
 
   // Day/month without year: resolve to the next valid occurrence (today included).
@@ -130,18 +137,23 @@ function parseNumericDate(
       if (!isLeapYear(year)) continue;
       const candidate = plainDateOrNull(year, 2, 29);
       if (candidate !== null && Temporal.PlainDate.compare(candidate, today) >= 0) {
-        return candidate;
+        return { kind: 'matched', value: candidate, wordCount: 1 };
       }
     }
-    return null;
+    return { kind: 'unrepresentable', wordCount: 1 };
   }
 
   if (day > (DAYS_IN_MONTH[month] ?? 0)) return null;
   const thisYear = plainDateOrNull(today.year, month, day);
-  if (thisYear === null) return null;
-  if (Temporal.PlainDate.compare(thisYear, today) >= 0) return thisYear;
-  if (today.year >= MAX_ISO_YEAR) return null;
-  return plainDateOrNull(today.year + 1, month, day);
+  if (thisYear === null) return { kind: 'unrepresentable', wordCount: 1 };
+  if (Temporal.PlainDate.compare(thisYear, today) >= 0) {
+    return { kind: 'matched', value: thisYear, wordCount: 1 };
+  }
+  if (today.year >= MAX_ISO_YEAR) return { kind: 'unrepresentable', wordCount: 1 };
+  const nextYear = plainDateOrNull(today.year + 1, month, day);
+  return nextYear !== null
+    ? { kind: 'matched', value: nextYear, wordCount: 1 }
+    : { kind: 'unrepresentable', wordCount: 1 };
 }
 
 function startOfNextWeek(
@@ -162,15 +174,17 @@ function matchDateAt(
   index: number,
   today: Temporal.PlainDate,
   ctx: QuickAddDateParseContext,
-): ParsedPart<Temporal.PlainDate> | null {
+): DatePartMatch | null {
   const first = words[index];
   if (!first) return null;
   const lower = first.text.toLowerCase();
 
-  if (lower === 'today') return { value: today, wordCount: 1 };
+  if (lower === 'today') return { kind: 'matched', value: today, wordCount: 1 };
   if (lower === 'tomorrow') {
     const date = addDaysOrNull(today, 1);
-    return date !== null ? { value: date, wordCount: 1 } : null;
+    return date !== null
+      ? { kind: 'matched', value: date, wordCount: 1 }
+      : { kind: 'unrepresentable', wordCount: 1 };
   }
 
   if (lower === 'next') {
@@ -179,15 +193,19 @@ function matchDateAt(
     const secondLower = second.text.toLowerCase();
     if (secondLower === 'week') {
       const date = startOfNextWeek(today, ctx.weekStart);
-      return date !== null ? { value: date, wordCount: 2 } : null;
+      return date !== null
+        ? { kind: 'matched', value: date, wordCount: 2 }
+        : { kind: 'unrepresentable', wordCount: 2 };
     }
     const targetDow = ENGLISH_WEEKDAYS.get(secondLower);
     if (targetDow !== undefined) {
       const nextWeekStart = startOfNextWeek(today, ctx.weekStart);
-      if (nextWeekStart === null) return null;
+      if (nextWeekStart === null) return { kind: 'unrepresentable', wordCount: 2 };
       const offsetInWeek = (targetDow - WEEK_START_TO_ISO[ctx.weekStart] + 7) % 7;
       const date = addDaysOrNull(nextWeekStart, offsetInWeek);
-      return date !== null ? { value: date, wordCount: 2 } : null;
+      return date !== null
+        ? { kind: 'matched', value: date, wordCount: 2 }
+        : { kind: 'unrepresentable', wordCount: 2 };
     }
     return null;
   }
@@ -196,11 +214,12 @@ function matchDateAt(
   if (weekdayDow !== undefined) {
     const delta = (weekdayDow - today.dayOfWeek + 7) % 7 || 7;
     const date = addDaysOrNull(today, delta);
-    return date !== null ? { value: date, wordCount: 1 } : null;
+    return date !== null
+      ? { kind: 'matched', value: date, wordCount: 1 }
+      : { kind: 'unrepresentable', wordCount: 1 };
   }
 
-  const numeric = parseNumericDate(first.text, today, ctx.dateOrder);
-  return numeric !== null ? { value: numeric, wordCount: 1 } : null;
+  return parseNumericDate(first.text, today, ctx.dateOrder);
 }
 
 function matchTimeAt(
@@ -309,9 +328,13 @@ function findFirstDateInSegment(
 
     const datePart = matchDateAt(words, i, today, ctx);
     if (datePart !== null) {
-      const start = words[i]!.start;
       const afterDate = i + datePart.wordCount;
       const timePart = matchTimeAt(words, afterDate);
+      if (datePart.kind === 'unrepresentable') {
+        i = afterDate + (timePart !== null ? timePart.wordCount : 0);
+        continue;
+      }
+      const start = words[i]!.start;
       if (timePart !== null) {
         return {
           start,
@@ -332,6 +355,10 @@ function findFirstDateInSegment(
       const afterTime = i + timePart.wordCount;
       const trailingDate = matchDateAt(words, afterTime, today, ctx);
       if (trailingDate !== null) {
+        if (trailingDate.kind === 'unrepresentable') {
+          i = afterTime + trailingDate.wordCount;
+          continue;
+        }
         return {
           start,
           end: words[afterTime + trailingDate.wordCount - 1]!.end,
