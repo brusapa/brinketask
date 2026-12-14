@@ -1817,3 +1817,74 @@ it('formats pinned and floating times and all-day dates for the profile in Today
   expect(screen.getByText('1 Jan 2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
   expect(screen.getByText('1 Jan 2026')).toHaveAttribute('datetime', '2026-01-01');
 });
+
+it('opens search with slash outside editing fields and restores focus on Escape', async () => {
+  await workspace();
+  const origin = screen.getByRole('button', { name: task.title });
+  for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
+    fireEvent.keyDown(origin, { key: '/', [modifier]: true });
+    expect(screen.queryByRole('searchbox')).toBeNull();
+  }
+  for (const element of ['input', 'textarea', 'div']) {
+    const field = document.createElement(element);
+    if (element === 'div') field.setAttribute('contenteditable', 'true');
+    document.body.append(field);
+    const target = element === 'div' ? field.appendChild(document.createElement('span')) : field;
+    fireEvent.keyDown(target, { key: '/' });
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    field.remove();
+  }
+  origin.focus();
+  fireEvent.keyDown(origin, { key: '/', shiftKey: true });
+  const input = screen.getByRole('searchbox');
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'draft' } });
+  fireEvent.keyDown(input, { key: 'Escape' });
+  await waitFor(() => expect(origin).toHaveFocus());
+  fireEvent.keyDown(origin, { key: '/' });
+  expect(screen.getByRole('searchbox')).toHaveValue('');
+});
+
+it('leaves slash to the open completion dialog', async () => {
+  await workspace([{ ...task, subtasks: [{ ...other, parentId: task.id }] }]);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Complete Review draft' }));
+  const prompt = screen.getByRole('dialog', { name: 'Complete subtasks too?' });
+  const cancel = within(prompt).getByRole('button', { name: 'Cancel' });
+  cancel.focus();
+  fireEvent.keyDown(cancel, { key: '/' });
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  expect(cancel).toHaveFocus();
+});
+
+it('refreshes search after completing and undoing a result', async () => {
+  const searchPath = '/api/v1/search?q=draft';
+  let current = task;
+  const reads = await workspace([task], undefined, false, (path) =>
+    path === searchPath
+      ? Response.json({
+          items: [{ ...current, list: { id: listId, name: inbox.name }, parent: null }],
+          nextCursor: null,
+        })
+      : undefined,
+  );
+  mutations
+    .mockImplementationOnce(() => {
+      current = { ...task, status: 'completed', version: 2 };
+      return Response.json({ task: current, completion: event, seriesEnded: false });
+    })
+    .mockImplementationOnce(() => {
+      current = { ...task, version: 3 };
+      return Response.json({ task: current, reversion: { ...event, kind: 'reverted' } });
+    });
+  fireEvent.click(screen.getByRole('button', { name: 'Search tasks' }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Complete Review draft' }));
+  expect(await screen.findByRole('checkbox', { checked: true })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+  expect(await screen.findByRole('checkbox', { checked: false })).toBeEnabled();
+  expect(reads.filter((path) => path === searchPath)).toHaveLength(3);
+  expect(mutations.mock.calls).toEqual([
+    [taskPath + '/complete', 'POST', { version: 1 }],
+    [taskPath + '/undo', 'POST', { completionId: eventId }],
+  ]);
+});

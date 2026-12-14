@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Layers, Menu } from 'lucide-react';
+import { Layers, Menu, SearchIcon, X } from 'lucide-react';
 import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { currentTheme, setTheme, type Theme } from './theme';
@@ -60,6 +61,43 @@ export function Workspace({
   const [pushError, setPushError] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
+  const [search, setSearch] = useState(false);
+  const searchOrigin = useRef<HTMLElement | null>(null);
+  const openSearch = useCallback(() => {
+    const input = document.getElementById('search-query');
+    if (input) input.focus();
+    else {
+      searchOrigin.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setSearch(true);
+    }
+  }, [setSearch]);
+  useEffect(() => {
+    if (!active) return;
+    function shortcut(event: KeyboardEvent) {
+      if (
+        event.key !== '/' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        (!search && document.querySelector('[role="dialog"][data-state="open"]'))
+      )
+        return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false])'))
+      )
+        return;
+      event.preventDefault();
+      openSearch();
+    }
+    document.addEventListener('keydown', shortcut);
+    return () => document.removeEventListener('keydown', shortcut);
+  }, [active, openSearch, search]);
   const [settings, setSettings] = useState(location.pathname === '/settings');
   const [missing, setMissing] = useState(false);
   const [linked, setLinked] = useState<TaskDto>();
@@ -189,6 +227,12 @@ export function Workspace({
           <Layers aria-hidden="true" />
           {t('app.name')}
         </p>
+        {active && (
+          <Button variant="ghost" aria-keyshortcuts="/" onClick={openSearch}>
+            <SearchIcon aria-hidden="true" />
+            {t('search.heading')}
+          </Button>
+        )}
         {org && (
           <OrganizationNav
             reload={reloadOrganization}
@@ -238,6 +282,54 @@ export function Workspace({
           {account}
         </footer>
       </aside>
+      {org && active && (
+        <Dialog open={search} onOpenChange={setSearch}>
+          <DialogContent
+            aria-describedby={undefined}
+            className="max-h-[90svh] w-4xl overflow-auto"
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              document.getElementById('search-query')?.focus();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              searchOrigin.current?.focus();
+            }}
+            onEscapeKeyDown={(event) => {
+              if (event.target instanceof Element && event.target.closest('.detail'))
+                event.preventDefault();
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <DialogTitle className="text-xl font-semibold">{t('search.heading')}</DialogTitle>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={t('search.close')}
+                onClick={() => setSearch(false)}
+              >
+                <X />
+              </Button>
+            </div>
+            <div className="flex">
+              <TaskList
+                search
+                view={undefined}
+                heading={t('search.heading')}
+                invalidate={() => setTaskRevision((n) => n + 1)}
+                reloadOrganization={reloadOrganization}
+                revision={taskRevision}
+                folders={org.folders}
+                lists={org.lists}
+                tags={org.tags}
+                list={active}
+                profile={profile}
+                onExpired={onExpired}
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       {settings ? (
         <Settings
           deviceRevision={deviceRevision}

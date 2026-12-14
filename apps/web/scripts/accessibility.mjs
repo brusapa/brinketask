@@ -112,6 +112,27 @@ try {
       await audit('Task details');
       await page.keyboard.press('Escape');
       await expect(row).toBeFocused();
+      await page.keyboard.press('/');
+      const search = page.getByRole('searchbox');
+      await expect(search).toBeFocused();
+      await search.fill('draft');
+      const match = page.getByRole('dialog').getByRole('button', { name: /Review draft Roadmap/ });
+      await expect(match).toBeVisible();
+      await audit('Search results');
+      if (process.env.SEARCH_SCREENSHOTS && (width !== 390 || theme === 'light')) {
+        const name = width === 390 ? 'mobile' : 'desktop-' + theme;
+        await page.screenshot({
+          path: join(import.meta.dirname, '../../../design/shots/impl/search-' + name + '.png'),
+        });
+      }
+      await match.focus();
+      await page.keyboard.press('Enter');
+      await expect(button('Add reminder')).toBeVisible();
+      await audit('Search detail');
+      await page.keyboard.press('Escape');
+      await expect(match).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(row).toBeFocused();
       for (const kind of ['folder', 'list', 'tag']) {
         await nav();
         const opener = button('Create ' + kind);

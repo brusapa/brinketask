@@ -21,6 +21,7 @@ import * as api from './api/tasks';
 import { sections, type OpenView } from './api/views';
 import { dueLabel } from './view-format';
 import type { SnoozedFirings } from './Snooze';
+import { Search } from './Search';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
 
@@ -34,6 +35,7 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  search = false,
   view,
   heading,
   invalidate,
@@ -47,6 +49,7 @@ export function TaskList({
   profile,
 }: {
   profile: Me;
+  search?: boolean;
   list: ListDto;
   view: OpenView | undefined;
   heading: string;
@@ -111,15 +114,18 @@ export function TaskList({
       document.getElementById(moveFocus.current)?.focus();
       moveFocus.current = undefined;
     } else if (!active && previousTask.current && document.activeElement === document.body) {
-      const row = document.getElementById('task-' + previousTask.current);
+      const row = document.getElementById(
+        (search ? 'search-task-' : 'task-') + previousTask.current,
+      );
       (
         row ??
+        ((search && document.getElementById('search-query')) || null) ??
         document.getElementById('quick-add') ??
         document.getElementById('list-heading')
       )?.focus();
     }
     previousTask.current = active?.id;
-  }, [active]);
+  }, [active, search]);
   function report(e: unknown) {
     const kind = e instanceof api.ApiError ? e.kind : 'failed';
     if (kind === 'unauthenticated') onExpired();
@@ -127,6 +133,7 @@ export function TaskList({
   }
   useEffect(() => {
     let live = true;
+    if (search) return;
     const request = view
       ? sections(view, sort).then((groups) => {
           if (live) setGroups(groups);
@@ -180,8 +187,12 @@ export function TaskList({
     return () => {
       live = false;
     };
-  }, [list.id, onExpired, t, attempt, linked, revision, view, sort, reloadOrganization]);
+  }, [search, list.id, onExpired, t, attempt, linked, revision, view, sort, reloadOrganization]);
   function replace(task: TaskDto) {
+    if (search) {
+      setLinkedTask((current) => (current?.id === task.id ? task : current));
+      return;
+    }
     const visible = (view || task.listId === list.id) && task.status === 'open';
     if (!visible) select((current) => (current === task.id ? undefined : current));
     setRows((prev) => {
@@ -200,7 +211,7 @@ export function TaskList({
     setBusy(true);
     try {
       await action();
-      if (view || !mounted.current) invalidate();
+      if (search || view || !mounted.current) invalidate();
     } catch (e) {
       let error = e;
       if (
@@ -210,7 +221,7 @@ export function TaskList({
       ) {
         try {
           replace(await api.get(id));
-          if (view || !mounted.current) invalidate();
+          if (search || view || !mounted.current) invalidate();
           if (e.kind === 'not_found') {
             if (refreshMissing === 'organization') {
               try {
@@ -227,7 +238,7 @@ export function TaskList({
         }
       }
       if (error instanceof api.ApiError && error.kind === 'not_found' && id) {
-        if (view) invalidate();
+        if (search || view) invalidate();
         setRows((prev) => prev.filter((r) => r.id !== id));
         select((current) => (current === id ? undefined : current));
       }
@@ -282,11 +293,11 @@ export function TaskList({
       undo: () =>
         void run(async () => {
           notify(undefined);
-          if (!view) replace(task);
+          if (!view && !search) replace(task);
           try {
             replace((await api.undo(task.id, result.completion.id)).task);
           } catch (e) {
-            if (view) invalidate();
+            if (search || view) invalidate();
             else replace(result.task);
             throw e;
           }
@@ -298,12 +309,27 @@ export function TaskList({
       showCompletion(task, await api.skip(task.id, task.version), 'actions.skipped');
     }, task.id);
   }
+  function requestCompletion(row: TaskDto) {
+    if (busy) return;
+    if (!row.rrule && row.subtasks.some((child) => child.status === 'open')) {
+      closeFocus.current = document.getElementById(
+        (search ? 'search-complete-' : 'complete-') + row.id,
+      );
+      setPrompt(row);
+    } else complete(row);
+  }
   function complete(task: TaskDto, completeSubtasks?: boolean) {
     void run(async () => {
       const index = visibleRows.findIndex((row) => row.id === task.id);
       const neighbor = visibleRows[index + 1] ?? visibleRows[index - 1];
       const target = document.getElementById(
-        neighbor ? 'complete-' + neighbor.id : view ? 'list-heading' : 'quick-add',
+        search
+          ? 'search-query'
+          : neighbor
+            ? 'complete-' + neighbor.id
+            : view
+              ? 'list-heading'
+              : 'quick-add',
       );
       if (completeSubtasks === undefined) target?.focus();
       else closeFocus.current = target;
@@ -364,8 +390,22 @@ export function TaskList({
       });
     }, task.id);
   }
-  return (
-    <>
+  function renderList() {
+    if (search)
+      return (
+        <Search
+          profile={profile}
+          revision={revision}
+          busy={busy}
+          expired={onExpired}
+          open={(task) => {
+            setLinkedTask(task);
+            select(task.id);
+          }}
+          complete={requestCompletion}
+        />
+      );
+    return (
       <main ref={main} className="task-list">
         <h1 id="list-heading" tabIndex={-1}>
           {heading}
@@ -463,14 +503,7 @@ export function TaskList({
                             aria-label={t('shell.complete', { title: row.title })}
                             aria-disabled={busy}
                             onCheckedChange={() => {
-                              if (busy) return;
-                              if (
-                                !row.rrule &&
-                                row.subtasks.some((child) => child.status === 'open')
-                              ) {
-                                closeFocus.current = document.getElementById('complete-' + row.id);
-                                setPrompt(row);
-                              } else complete(row);
+                              requestCompletion(row);
                             }}
                           />
                           <Button
@@ -543,6 +576,11 @@ export function TaskList({
           </Button>
         ) : null}
       </main>
+    );
+  }
+  return (
+    <>
+      {renderList()}
       <Dialog
         open={!!prompt}
         onOpenChange={(open) => {
@@ -589,7 +627,7 @@ export function TaskList({
             void run(
               async () => {
                 const moved = await api.patch(active.id, { version: active.version, listId });
-                if (!view && moved.listId !== list.id) {
+                if (!search && !view && moved.listId !== list.id) {
                   const index = visibleRows.findIndex((row) => row.id === active.id);
                   const next = visibleRows[index + 1];
                   moveFocus.current = next ? 'task-' + next.id : 'list-heading';

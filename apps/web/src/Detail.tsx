@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
-import { useCallback, useLayoutEffect, useRef, useState, type RefCallback } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, type RefCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import type {
@@ -105,6 +105,7 @@ export function Detail({
   remove: () => void;
 }) {
   const { t } = useTranslation();
+  const formId = useId();
   const editor = useSchedule(task, profile.locale);
   const heading = useRef<HTMLHeadingElement>(null);
   // Crossing the mobile breakpoint moves the form into or out of a portal.
@@ -158,7 +159,7 @@ export function Detail({
       </header>
       <form
         key={formKey}
-        id="edit-task"
+        id={formId}
         ref={attachForm}
         onSubmit={(e) => {
           e.preventDefault();
@@ -207,10 +208,10 @@ export function Detail({
           <fieldset>
             <legend>{t('org.tags')}</legend>
             {tags.map((tag) => (
-              <label key={tag.id} htmlFor={'task-tag-' + tag.id} className="min-h-6">
+              <label key={tag.id} htmlFor={formId + '-tag-' + tag.id} className="min-h-6">
                 <span className="flex items-center gap-2">
                   <Checkbox
-                    id={'task-tag-' + tag.id}
+                    id={formId + '-tag-' + tag.id}
                     checked={tagDraft.ids.includes(tag.id)}
                     onCheckedChange={(checked) =>
                       setTagDraft({
@@ -229,7 +230,7 @@ export function Detail({
         )}
         <Schedule editor={editor} task={task} locale={profile.locale} />
       </form>
-      <Button className="mt-4 w-full" type="submit" form="edit-task" aria-disabled={busy}>
+      <Button className="mt-4 w-full" type="submit" form={formId} aria-disabled={busy}>
         {t('detail.save')}
       </Button>
       {!task.parentId && (

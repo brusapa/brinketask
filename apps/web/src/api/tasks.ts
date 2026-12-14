@@ -47,9 +47,11 @@ export async function request<T>(
   schema: { parse(value: unknown): T },
   method = 'GET',
   body?: unknown,
+  signal?: AbortSignal,
 ) {
   const response = await fetch('/api/v1' + path, {
     method,
+    ...(signal && { signal }),
     credentials: 'same-origin',
     ...(body === undefined
       ? {}
