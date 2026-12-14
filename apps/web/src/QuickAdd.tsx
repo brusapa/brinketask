@@ -31,20 +31,33 @@ export function QuickAdd({
   const [raw, setRaw] = useState('');
   const [instant, setInstant] = useState(clock);
   const [dismissed, setDismissed] = useState<string[]>([]);
-  function edit(value: string) {
-    setRaw(value);
-    setInstant(clock());
-    setDismissed([]);
-  }
-  const parsed = applyDismissals(
-    parseQuickAdd(raw, {
-      now: instant.toZonedDateTimeISO(profile.timeZone),
+  function parse(value: string, at: Temporal.Instant) {
+    return parseQuickAdd(value, {
+      now: at.toZonedDateTimeISO(profile.timeZone),
       locale: 'en',
       tags,
       lists,
-    }),
-    dismissed,
-  );
+    });
+  }
+  const result = parse(raw, instant);
+  function edit(value: string) {
+    const at = clock();
+    if (dismissed.length) {
+      const next = parse(value, at).tokens;
+      setDismissed(
+        result.tokens
+          .filter(
+            (token) =>
+              dismissed.includes(token.id) &&
+              next.some((candidate) => candidate.id === token.id && candidate.text === token.text),
+          )
+          .map((token) => token.id),
+      );
+    }
+    setRaw(value);
+    setInstant(at);
+  }
+  const parsed = applyDismissals(result, dismissed);
   const date = parsed.date;
   const dueDate = date?.date.toString();
   const dueTime = date?.kind === 'datetime' ? date.time.toString({ smallestUnit: 'minute' }) : null;

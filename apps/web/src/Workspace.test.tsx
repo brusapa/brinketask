@@ -265,15 +265,19 @@ it.each([
 it('creates from resolved chips in the profile zone and preserves unknown shortcuts', async () => {
   vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.from('2026-12-13T23:30Z'));
   await workspace([], undefined, true, (path) =>
-    path.endsWith('/me')
+    path.endsWith('/lists')
       ? Response.json({
-          id: profileId,
-          displayName: null,
-          email: null,
-          timeZone: 'Europe/Madrid',
-          locale: 'en',
+          lists: [inbox, { ...inbox, kind: 'normal', id: profileId, name: 'Roadmap' }],
         })
-      : undefined,
+      : path.endsWith('/me')
+        ? Response.json({
+            id: profileId,
+            displayName: null,
+            email: null,
+            timeZone: 'Europe/Madrid',
+            locale: 'en',
+          })
+        : undefined,
   );
   const input = screen.getByLabelText('Add a task…');
   fireEvent.change(input, {
@@ -287,16 +291,22 @@ it('creates from resolved chips in the profile zone and preserves unknown shortc
   ]) {
     expect(screen.getByRole('button', { name })).toBeVisible();
   }
-  mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  mutations
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.submit(input.closest('form')!);
+  await screen.findByText('The request failed. Please try again.');
   fireEvent.submit(input.closest('form')!);
   await waitFor(() => expect(input).toHaveValue(''));
-  expect(mutations.mock.calls).toEqual([
+  expect(mutations.mock.calls).toHaveLength(2);
+  expect(mutations.mock.calls[0]).toEqual(mutations.mock.calls[1]);
+  expect(mutations.mock.calls.slice(1)).toEqual([
     [
       '/api/v1/tasks',
       'POST',
       {
         id: expect.any(String) as unknown,
-        listId: eventId,
+        listId: profileId,
         title: 'Meet #unknown ^missing',
         tagIds: [eventId],
         priority: 5,
@@ -318,13 +328,15 @@ it('restores dismissed text and scopes date dismissals to each input revision', 
   fireEvent.change(input, { target: { value: 'Meet monday' } });
   fireEvent.click(screen.getByRole('button', { name: 'Remove due date Dec 21, 2026' }));
   expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'Meet monday after lunch' } });
+  expect(screen.queryByRole('button', { name: /Remove due date/ })).toBeNull();
   mutations.mockRejectedValueOnce(new Error('offline'));
   fireEvent.submit(form);
   await screen.findByText('The request failed. Please try again.');
   expect(mutations.mock.calls[0]?.[2]).toEqual({
     id: expect.any(String) as unknown,
     listId,
-    title: 'Meet monday',
+    title: 'Meet monday after lunch',
   });
   fireEvent.change(input, { target: { value: 'Meet friday' } });
   expect(screen.getByRole('button', { name: 'Remove due date Dec 18, 2026' })).toBeVisible();
