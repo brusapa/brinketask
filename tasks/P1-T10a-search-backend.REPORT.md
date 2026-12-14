@@ -173,3 +173,25 @@ All commands were run in `nix develop` (Node 24.22.3, pnpm 12.9.0, PostgreSQL 18
 - `feat(server): implement GET /api/v1/search with FTS, trigram and cursor pagination`
 - `docs(api): document GET /api/v1/search and update subsystem map`
 - `docs(tasks): add P1-T10a search backend implementation report`
+- `docs: add PR28 r1 GPT review`
+- `fix(server): validate full raw search query params strictly`
+- `docs: align DATA-MODEL and api docs with search query union and validation`
+- `docs(tasks): add Fix r1 notes to P1-T10a report`
+
+## Fix r1
+
+Addressed PR #28 round-1 review findings:
+
+1. **Strict HTTP query parsing (`apps/server/src/tasks/routes.ts`, `apps/server/src/tasks/search.integration.test.ts`):**
+   - `parseSearchQuery` now builds the complete raw query object from `URL.searchParams` (preserving unknown keys, empty values, and repeated parameters as arrays) and converts `limit` to a number only when it is a single non-empty decimal string (`/^\d+$/`) before passing the full object to `searchQueryInputSchema`.
+   - Misspelled/unknown params (e.g. `limti=1`) return `400 unknown_field`; empty (`limit=`), non-decimal, out-of-range, or repeated `limit` values return `400 invalid_limit`; empty (`cursor=`) or repeated `cursor` values return `400 invalid_cursor`; repeated `q` returns `400 invalid_query`.
+   - Added HTTP-level integration assertions in `apps/server/src/tasks/search.integration.test.ts` for `unknown_field`, `invalid_limit` (empty, non-numeric, repeated), `invalid_cursor` (empty, repeated), and repeated `q`.
+2. **Binding docs (`DATA-MODEL.md`, `docs/api.md`):**
+   - Updated `DATA-MODEL.md` to document that checklist matches are unioned as candidate task IDs via `checklist_items_text_trgm_idx` with title/description candidates rather than a correlated `OR EXISTS` (which prevents PostgreSQL from combining the three GIN indexes and forces a sequential scan on `tasks`).
+   - Added `unknown_field` and repeated `q` to the `GET /api/v1/search` error list in `docs/api.md`.
+3. **Verification:**
+   - `pnpm typecheck`: Pass (`@brinketask/core`, `@brinketask/server`, `@brinketask/web`).
+   - `pnpm lint` (`eslint . && prettier --check .`): Pass.
+   - `pnpm --filter @brinketask/core test`: Pass (13 files / 464 tests).
+   - `pnpm --filter @brinketask/server exec vitest run src/tasks/search.integration.test.ts` (throwaway PostgreSQL 18.7): Pass (1 file / 7 tests).
+   - `git diff --check`: Pass (clean); self-reviewed against `docs/CONVENTIONS.md`.
