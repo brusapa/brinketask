@@ -281,3 +281,18 @@ export {
   type TomorrowViewResponse,
   type ViewTaskDto,
 } from './smart-lists.js';
+export {
+  DEFAULT_SEARCH_LIMIT,
+  MAX_SEARCH_LIMIT,
+  MAX_SEARCH_QUERY_LENGTH,
+  searchLimitSchema,
+  searchListRefSchema,
+  searchQueryInputSchema,
+  searchQueryTextSchema,
+  searchResponseSchema,
+  searchResultTaskSchema,
+  type SearchListRefDto,
+  type SearchQueryInput,
+  type SearchResponse,
+  type SearchResultTaskDto,
+} from './search-schemas.js';
