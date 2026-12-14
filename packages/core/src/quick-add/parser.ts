@@ -16,34 +16,82 @@ const LANGUAGE_PACKS: Readonly<Record<QuickAddLocale, QuickAddLanguagePack>> = {
 };
 
 const WHITESPACE_CHAR_RE = /^\s$/;
+const COLLATORS = new Map<QuickAddLocale, Intl.Collator>();
 
-function normalizeEntityKey(name: string, locale: QuickAddLocale): string {
-  return name.toLocaleLowerCase(locale).normalize('NFC');
+function getCollator(locale: QuickAddLocale): Intl.Collator {
+  let collator = COLLATORS.get(locale);
+  if (!collator) {
+    collator = new Intl.Collator(locale, { sensitivity: 'accent' });
+    COLLATORS.set(locale, collator);
+  }
+  return collator;
+}
+
+interface IndexedEntity {
+  readonly name: string;
+  readonly entity: QuickAddEntity;
 }
 
 interface EntityLookup {
   readonly exact: Map<string, QuickAddEntity>;
-  readonly normalized: Map<string, QuickAddEntity>;
+  readonly groups: readonly IndexedEntity[];
+  readonly collator: Intl.Collator;
 }
 
 function buildEntityLookup(
   entities: readonly QuickAddEntity[],
   locale: QuickAddLocale,
 ): EntityLookup {
+  const collator = getCollator(locale);
   const exact = new Map<string, QuickAddEntity>();
-  const normalized = new Map<string, QuickAddEntity>();
-  for (const entity of entities) {
+  const entries: {
+    readonly name: string;
+    readonly entity: QuickAddEntity;
+    readonly order: number;
+  }[] = [];
+
+  for (let i = 0; i < entities.length; i += 1) {
+    const entity = entities[i]!;
     const { name } = entity;
     if (name.length === 0) continue;
     if (!exact.has(name)) {
       exact.set(name, entity);
     }
-    const key = normalizeEntityKey(name, locale);
-    if (!normalized.has(key)) {
-      normalized.set(key, entity);
+    entries.push({ name, entity, order: i });
+  }
+
+  entries.sort((a, b) => collator.compare(a.name, b.name) || a.order - b.order);
+
+  const groups: IndexedEntity[] = [];
+  for (const entry of entries) {
+    const prev = groups[groups.length - 1];
+    if (prev === undefined || collator.compare(prev.name, entry.name) !== 0) {
+      groups.push({ name: entry.name, entity: entry.entity });
     }
   }
-  return { exact, normalized };
+
+  return { exact, groups, collator };
+}
+
+function binarySearchGroups(
+  groups: readonly IndexedEntity[],
+  candidate: string,
+  collator: Intl.Collator,
+): QuickAddEntity | null {
+  let low = 0;
+  let high = groups.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const item = groups[mid]!;
+    const cmp = collator.compare(item.name, candidate);
+    if (cmp === 0) return item.entity;
+    if (cmp < 0) {
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return null;
 }
 
 class LazyEntityLookup {
@@ -61,8 +109,7 @@ class LazyEntityLookup {
     }
     return (
       this.lookup.exact.get(candidate) ??
-      this.lookup.normalized.get(normalizeEntityKey(candidate, this.locale)) ??
-      null
+      binarySearchGroups(this.lookup.groups, candidate, this.lookup.collator)
     );
   }
 }
