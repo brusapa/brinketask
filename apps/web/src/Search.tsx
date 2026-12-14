@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   MAX_SEARCH_QUERY_LENGTH,
@@ -25,6 +25,7 @@ type Props = {
 export function Search(props: Props) {
   const { t } = useTranslation();
   const [text, setText] = useState('');
+  const [message, setMessage] = useState('');
   const q = text.trim();
   return (
     <section className="min-w-0 flex-1 p-4">
@@ -37,71 +38,119 @@ export function Search(props: Props) {
           onChange={(e) => setText(e.target.value)}
         />
       </div>
-      {!q || q.length > MAX_SEARCH_QUERY_LENGTH ? (
-        <p role="status">
-          {!q ? t('search.hint') : t('search.long', { limit: MAX_SEARCH_QUERY_LENGTH })}
-        </p>
-      ) : (
-        <Results key={JSON.stringify([q, props.revision])} {...props} q={q} />
+      <p role="status">
+        {!q
+          ? t('search.hint')
+          : q.length > MAX_SEARCH_QUERY_LENGTH
+            ? t('search.long', { limit: MAX_SEARCH_QUERY_LENGTH })
+            : message}
+      </p>
+      {q && q.length <= MAX_SEARCH_QUERY_LENGTH && (
+        <Results key={q} {...props} q={q} announce={setMessage} />
       )}
     </section>
   );
 }
 
-function Results({ q, profile, busy, open, complete, expired }: Props & { q: string }) {
+type PageRequest = {
+  revision: number;
+  cursor?: string;
+  debounce?: boolean;
+  reset?: boolean;
+};
+
+function Results({
+  q,
+  revision,
+  profile,
+  busy,
+  open,
+  complete,
+  expired,
+  announce,
+}: Props & { q: string; announce: (message: string) => void }) {
   const { t } = useTranslation();
-  const [cursor, setCursor] = useState<string>();
-  const [attempt, retry] = useState(0);
+  const [request, setRequest] = useState<PageRequest>({ revision, debounce: true });
   const [page, setPage] = useState<SearchResponse>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-  const [reset, setReset] = useState(false);
+  const loadedPages = useRef(0);
+  const focusedRow = useRef<HTMLButtonElement | null>(null);
+  const [outcome, setOutcome] = useState<{
+    revision: number;
+    request: PageRequest;
+    failed?: boolean;
+  }>();
+  const loading = outcome?.revision !== revision || outcome.request !== request;
+  const error = !loading && outcome.failed;
+  const reset = request.revision === revision && request.reset;
+  const message = loading
+    ? t('session.loading')
+    : error
+      ? t('errors.failed')
+      : page?.items.length === 0
+        ? t('search.empty')
+        : '';
+  useEffect(() => {
+    announce(reset ? [t('search.reset'), message].filter(Boolean).join(' ') : message);
+  }, [announce, message, reset, t]);
+
   useEffect(() => {
     const controller = new AbortController();
     async function read() {
+      const appendCursor = request.revision === revision ? request.cursor : undefined;
+      const count = appendCursor || reset ? 1 : Math.max(1, loadedPages.current);
+      let cursor = appendCursor;
       try {
-        const response = await searchTasks({ q, ...(cursor && { cursor }) }, controller.signal);
-        if (controller.signal.aborted) return;
+        const items: SearchResponse['items'] = [];
+        let pagesRead = 0;
+        do {
+          const response = await searchTasks({ q, cursor }, controller.signal);
+          if (controller.signal.aborted) return;
+          items.push(...response.items);
+          cursor = response.nextCursor ?? undefined;
+          pagesRead++;
+        } while (cursor && pagesRead < count);
+
+        loadedPages.current = appendCursor ? loadedPages.current + 1 : pagesRead;
+        const active = document.activeElement;
+        focusedRow.current =
+          active instanceof HTMLButtonElement && active.id.startsWith('search-task-')
+            ? active
+            : null;
+        const nextCursor = cursor ?? null;
         setPage((previous) => {
-          const items = new Map((cursor ? previous?.items : [])?.map((task) => [task.id, task]));
-          for (const task of response.items) items.set(task.id, task);
-          return { items: [...items.values()], nextCursor: response.nextCursor };
+          const merged = new Map(
+            (appendCursor ? previous?.items : [])?.map((task) => [task.id, task]),
+          );
+          for (const task of items) merged.set(task.id, task);
+          return { items: [...merged.values()], nextCursor };
         });
+        setOutcome({ revision, request });
       } catch (e) {
         if (controller.signal.aborted) return;
         if (e instanceof ApiError && e.status === 401) expired();
-        else if (
-          cursor &&
-          e instanceof ApiError &&
-          e.status === 400 &&
-          e.code === 'invalid_cursor'
-        ) {
-          setPage(undefined);
-          setReset(true);
-          setCursor(undefined);
-          return;
-        } else setError(true);
+        else if (cursor && e instanceof ApiError && e.status === 400 && e.code === 'invalid_cursor')
+          setRequest({ revision, reset: true });
+        else setOutcome({ revision, request, failed: true });
       }
-      setLoading(false);
     }
-    const timer = setTimeout(() => void read(), cursor || attempt ? 0 : 250);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (request.debounce && request.revision === revision)
+      timer = setTimeout(() => void read(), 250);
+    else void read();
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [q, cursor, attempt, expired]);
+  }, [q, revision, request, reset, expired]);
+
+  useLayoutEffect(() => {
+    // Reordering a keyed row can blur its button when the DOM node moves.
+    if (document.activeElement === document.body && focusedRow.current?.isConnected)
+      focusedRow.current.focus();
+    focusedRow.current = null;
+  }, [page]);
   return (
     <>
-      <p role="status">
-        {reset && t('search.reset')}{' '}
-        {loading
-          ? t('session.loading')
-          : error
-            ? t('errors.failed')
-            : page?.items.length === 0
-              ? t('search.empty')
-              : ''}
-      </p>
       {page && page.items.length > 0 && (
         <>
           <h3 className="mt-4 font-medium">{t('search.results')}</h3>
@@ -138,14 +187,7 @@ function Results({ q, profile, busy, open, complete, expired }: Props & { q: str
         </>
       )}
       {error ? (
-        <Button
-          variant="outline"
-          onClick={() => {
-            setError(false);
-            setLoading(true);
-            retry((n) => n + 1);
-          }}
-        >
+        <Button variant="outline" onClick={() => setRequest({ ...request, debounce: false })}>
           {t('shell.retry')}
         </Button>
       ) : (
@@ -153,11 +195,7 @@ function Results({ q, profile, busy, open, complete, expired }: Props & { q: str
           <Button
             variant="outline"
             disabled={loading}
-            onClick={() => {
-              setLoading(true);
-              setReset(false);
-              setCursor(page.nextCursor!);
-            }}
+            onClick={() => setRequest({ revision, cursor: page.nextCursor! })}
           >
             {t('views.more')}
           </Button>
