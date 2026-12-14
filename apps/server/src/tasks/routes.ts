@@ -8,6 +8,7 @@ import {
   meInputSchema,
   reorderChecklistInputSchema,
   restoreTaskInputSchema,
+  searchQueryInputSchema,
   skipTaskInputSchema,
   snoozeReminderInputSchema,
   taskSortModeSchema,
@@ -17,6 +18,7 @@ import {
   updateTaskInputSchema,
   uuidSchema,
   versionSchema,
+  type SearchQueryInput,
   type TaskSortMode,
 } from '@brinketask/core';
 import { Hono, type Context } from 'hono';
@@ -47,6 +49,7 @@ import {
   updateTask,
   updateUserProfile,
 } from './service.js';
+import { searchTasks } from './search.js';
 import {
   listCompletedView,
   listNext7View,
@@ -162,6 +165,37 @@ function parseCompletedQuery(c: Context<AppEnv>): {
   return { cursor, limit: parsedLimit };
 }
 
+function parseSearchQuery(c: Context<AppEnv>): SearchQueryInput {
+  const raw: Record<string, unknown> = {};
+  for (const [key, value] of new URL(c.req.url).searchParams.entries()) {
+    const nextValue = Object.hasOwn(raw, key)
+      ? Array.isArray(raw[key])
+        ? [...(raw[key] as string[]), value]
+        : [raw[key], value]
+      : value;
+    Object.defineProperty(raw, key, {
+      value: nextValue,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  if (!Object.hasOwn(raw, 'q')) {
+    raw.q = '';
+  }
+
+  if (Object.hasOwn(raw, 'limit') && typeof raw.limit === 'string' && /^\d+$/.test(raw.limit)) {
+    raw.limit = Number.parseInt(raw.limit, 10);
+  }
+
+  const parsed = searchQueryInputSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw badRequest(parsed.error.issues[0]?.message ?? 'invalid_search_query');
+  }
+  return parsed.data;
+}
+
 export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
 
@@ -230,6 +264,15 @@ export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<A
     const tagId = parseUuidParam(c.req.param('id'));
     const sort = parseSortQuery(c);
     const result = await listTagTasks(db, userId, tagId, sort, logger);
+    return c.json(result, 200);
+  });
+
+  // --- Search ---
+
+  router.get('/search', async (c) => {
+    const userId = requireUserId(c);
+    const query = parseSearchQuery(c);
+    const result = await searchTasks(db, userId, query);
     return c.json(result, 200);
   });
 

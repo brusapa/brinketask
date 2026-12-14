@@ -177,7 +177,11 @@ testers.runNixOSTest {
     with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 6"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 7"
+        )
+        machine.succeed(
+            "sudo -u postgres psql -d brinketask -tAc "
+            "\"SELECT to_regclass('public.checklist_items_text_trgm_idx') IS NOT NULL\" | grep -qx t"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "

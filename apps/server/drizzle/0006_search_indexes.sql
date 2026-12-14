@@ -1,0 +1,1 @@
+CREATE INDEX "checklist_items_text_trgm_idx" ON "checklist_items" USING gin ("text" gin_trgm_ops) WHERE "checklist_items"."deleted_at" IS NULL;

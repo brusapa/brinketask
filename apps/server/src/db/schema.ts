@@ -325,7 +325,12 @@ export const checklistItems = pgTable(
     sortKey: sortKey('sort_key').notNull(),
     ...domainColumns(),
   },
-  (t) => [index('checklist_items_task_sort_key_idx').on(t.taskId, t.sortKey)],
+  (t) => [
+    index('checklist_items_task_sort_key_idx').on(t.taskId, t.sortKey),
+    index('checklist_items_text_trgm_idx')
+      .using('gin', t.text.op('gin_trgm_ops'))
+      .where(sql`${t.deletedAt} IS NULL`),
+  ],
 );
 
 /** Append-only completion/skip/reversion log (never updated or deleted). */
