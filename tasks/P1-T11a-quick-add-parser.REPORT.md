@@ -113,3 +113,20 @@ all checks passed!
 - [x] **Tests (§11):** Table-driven exact assertions (exact title, `tagIds`, `priority`, `listId`, `date`, token count, UTF-16 offsets) with negative controls, idempotence checks, and deterministic seeded fuzz test.
 - [x] **Docs & hygiene (§12):** `docs/domain/quick-add.md` added; `git diff --check` clean; grep scan confirmed zero secrets, internal IPs, hostnames, usernames, personal emails, absolute paths, or file-scheme links; `research/` and `spikes/` untouched.
 - [x] **N/A sections:** Lock ordering (§1), retries/idempotency (§2), DB transactions (§3), auth/CSRF (§4), server logging (§7), SSRF (§8), shell scripts (§9), and NixOS module secrets (§10) were not modified by this `packages/core`-only task.
+
+## Fix r1
+
+Addressed every finding from `reviews/PR30-r1-gpt.md`:
+
+1. **Linear-time entity lookup (`packages/core/src/quick-add/parser.ts`):** Replaced per-shortcut linear catalog scans with a lazily built per-parse `Map` index (`exact` + `name.toLocaleLowerCase(locale).normalize('NFC')`), preserving exact-case tie-breaking, first-seen ordering, and Unicode accent-sensitive equivalence. Added an instrumented `name`-getter regression test in `packages/core/src/quick-add/parser.test.ts` covering 100 distinct misses and 100 repeated misses against 100-entry tag/list catalogs (asserting exactly `100` reads per catalog, linear in `catalog + misses`).
+2. **Coordinated weekday recurrence guard (`packages/core/src/quick-add/lang-en.ts`):** Extended `recurrenceSkipCount` to swallow coordinated weekday lists (`every monday and friday`, `every monday, wednesday and friday`, Oxford comma / comma-separated lists, and optional trailing `[at] <TIME>`) so the whole phrase stays in `title` without leaking the last weekday into a due date. Added fixed-clock regression tests.
+3. **Dismissal ID scoping (`docs/domain/quick-add.md`):** Documented that callers must clear or reconcile `dismissedIds` whenever raw input changes, with the same-length collision example (`"Meet monday"` -> `"Meet friday"`, both `date:5:11`).
+4. **Idempotence & reparsing source (`docs/domain/quick-add.md`, `packages/core/src/quick-add/parser.test.ts`):** Documented that callers must always reparse `result.input` (not `result.title`), qualified the idempotence guarantee for whitespace normalization inside quoted entities, and added the `Plan #"two  words"` test case alongside the representative idempotence tests.
+5. **Temporal max-date boundary (`packages/core/src/quick-add/lang-en.ts`, `packages/core/src/quick-add/parser.test.ts`):** Wrapped relative-date arithmetic and `dd/mm` construction so `RangeError` at extreme clocks (such as `+275760-09-13T00:00:00Z[UTC]`) is treated as an unmatched expression rather than throwing, and added fixed-clock boundary tests.
+
+### Fix r1 verification
+
+- `nix develop -c sh -c 'pnpm typecheck && pnpm --filter @brinketask/core test'`: passed (`packages/core`, `apps/server`, `apps/web` typecheck 0 errors; `packages/core`: `Test Files  14 passed (14)`, `Tests  588 passed (588)`, including 124 in `src/quick-add/parser.test.ts`).
+- `nix develop -c pnpm lint`: passed (0 ESLint errors/warnings; Prettier clean).
+- Node `v26.12.1` (native `Temporal`) `./node_modules/.bin/vitest run --root packages/core`: passed (`Test Files  14 passed (14)`, `Tests  588 passed (588)`).
+- `git diff --check`: clean.
