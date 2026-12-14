@@ -369,6 +369,33 @@ describe('parseQuickAdd — Unicode entity matching', () => {
     expect(tags.getReads()).toBe(catalogSize);
     expect(lists.getReads()).toBe(catalogSize);
   });
+
+  it('matches Greek sigma and final sigma via collation fallback (#ς <-> σ)', () => {
+    const sigmaTag = parseQuickAdd(
+      'Review #ς',
+      makeCtx({ tags: [{ id: 'tag-sigma', name: 'σ' }] }),
+    );
+    expect(sigmaTag.tagIds).toEqual(['tag-sigma']);
+    expect(sigmaTag.title).toBe('Review');
+
+    const finalSigmaTag = parseQuickAdd(
+      'Review #σ',
+      makeCtx({ tags: [{ id: 'tag-final-sigma', name: 'ς' }] }),
+    );
+    expect(finalSigmaTag.tagIds).toEqual(['tag-final-sigma']);
+    expect(finalSigmaTag.title).toBe('Review');
+
+    // Exact match wins over collation fallback, and first catalog entry wins on non-exact fallback.
+    const bothTags: readonly QuickAddEntity[] = [
+      { id: 'tag-sigma', name: 'σ' },
+      { id: 'tag-final-sigma', name: 'ς' },
+    ];
+    expect(parseQuickAdd('Review #σ', makeCtx({ tags: bothTags })).tagIds).toEqual(['tag-sigma']);
+    expect(parseQuickAdd('Review #ς', makeCtx({ tags: bothTags })).tagIds).toEqual([
+      'tag-final-sigma',
+    ]);
+    expect(parseQuickAdd('Review #Σ', makeCtx({ tags: bothTags })).tagIds).toEqual(['tag-sigma']);
+  });
 });
 
 describe('parseQuickAdd — bounded English date & time grammar', () => {
@@ -922,6 +949,24 @@ describe('parseQuickAdd — bounded English date & time grammar', () => {
       input: 'Submit 31/12',
       now: '+275760-09-13T00:00:00Z[UTC]',
       title: 'Submit 31/12',
+    },
+    {
+      name: 'near max Temporal clock: unrepresentable next friday skips full span without leaking friday',
+      input: 'Plan next friday',
+      now: '+275760-09-10T00:00:00Z[UTC]',
+      title: 'Plan next friday',
+    },
+    {
+      name: 'max Temporal clock: unrepresentable tomorrow 21:00 skips full span without leaking 21:00',
+      input: 'Plan tomorrow 21:00',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Plan tomorrow 21:00',
+    },
+    {
+      name: 'max Temporal clock: unrepresentable at 21:00 tomorrow skips full span without leaking 21:00',
+      input: 'Plan at 21:00 tomorrow',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Plan at 21:00 tomorrow',
     },
     {
       name: 'max Temporal clock: today still resolves cleanly',
