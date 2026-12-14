@@ -84,7 +84,7 @@ Search runs in a single `REPEATABLE READ READ ONLY` snapshot, scopes strictly to
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/search` | Yes | Query params: `?q=<1..200 trimmed chars>&cursor=<opaque>&limit=<1..50>` (default `limit=20`). Validation errors return `400` with stable error codes: `empty_query` (missing/blank `q`), `query_too_long` (> 200 trimmed chars), `invalid_query` (e.g. NUL byte), `invalid_limit`, or `invalid_cursor`. Returns `200 { items: SearchResultTaskDto[], nextCursor: string \| null }` (`Cache-Control: no-store`). Each item extends `ViewTaskDto` (full hydrated task with date fields, `subtasks`, `checklist`, `reminders`, `tagIds`, and `parent: { id, title } \| null`) with `list: { id, name }`. Keyset cursor encodes `(title_tier, fts_rank, updated_at, id)` with microsecond precision and is stable under concurrent inserts. |
+| `GET` | `/api/v1/search` | Yes | Query params: `?q=<1..200 trimmed chars>&cursor=<opaque>&limit=<1..50>` (default `limit=20`). Validation errors return `400` with stable error codes: `empty_query` (missing/blank `q`), `query_too_long` (> 200 trimmed chars), `invalid_query` (e.g. NUL byte or repeated `q`), `invalid_limit`, `invalid_cursor`, or `unknown_field`. Returns `200 { items: SearchResultTaskDto[], nextCursor: string \| null }` (`Cache-Control: no-store`). Each item extends `ViewTaskDto` (full hydrated task with date fields, `subtasks`, `checklist`, `reminders`, `tagIds`, and `parent: { id, title } \| null`) with `list: { id, name }`. Keyset cursor encodes `(title_tier, fts_rank, updated_at, id)` with microsecond precision and is stable under concurrent inserts. |
 
 ### Tasks & Subtasks
 

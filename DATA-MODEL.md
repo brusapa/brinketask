@@ -86,7 +86,9 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   the same operation so restore only resurrects children from that delete; cleared on restore;
   CHECK `deleted_at IS NOT NULL OR delete_batch_id IS NULL`)
 - `search_vector tsvector` STORED generated column over title + description (GIN index); trigram index on
-  title. The checklist is searched with `EXISTS (… ILIKE …)` (no triggers).
+  title. Checklist matches are unioned as candidate task IDs (via `checklist_items_text_trgm_idx`, no triggers)
+  with title/description candidates rather than a correlated `OR EXISTS`, which would otherwise prevent
+  PostgreSQL from combining the three GIN indexes and force a sequential scan on `tasks`.
 - Indexes (partial WHERE deleted_at IS NULL): (list_id, status, sort_key), (list_id, due_date),
   (list_id, due_date) WHERE status='open' AND due_date IS NOT NULL,
   (list_id, completed_at DESC, id DESC) WHERE status='completed' AND completed_at IS NOT NULL,
