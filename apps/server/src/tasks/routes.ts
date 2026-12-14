@@ -166,24 +166,30 @@ function parseCompletedQuery(c: Context<AppEnv>): {
 }
 
 function parseSearchQuery(c: Context<AppEnv>): SearchQueryInput {
-  const rawQ = c.req.query('q') ?? '';
-  const rawCursor = c.req.query('cursor');
-  const cursor = rawCursor !== undefined && rawCursor !== '' ? rawCursor : undefined;
-
-  const rawLimit = c.req.query('limit');
-  let limit: number | undefined;
-  if (rawLimit !== undefined && rawLimit !== '') {
-    if (!/^\d+$/.test(rawLimit)) {
-      throw badRequest('invalid_limit');
-    }
-    limit = Number.parseInt(rawLimit, 10);
+  const raw: Record<string, unknown> = {};
+  for (const [key, value] of new URL(c.req.url).searchParams.entries()) {
+    const nextValue = Object.hasOwn(raw, key)
+      ? Array.isArray(raw[key])
+        ? [...(raw[key] as string[]), value]
+        : [raw[key], value]
+      : value;
+    Object.defineProperty(raw, key, {
+      value: nextValue,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
-  const parsed = searchQueryInputSchema.safeParse({
-    q: rawQ,
-    ...(cursor !== undefined ? { cursor } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-  });
+  if (!Object.hasOwn(raw, 'q')) {
+    raw.q = '';
+  }
+
+  if (Object.hasOwn(raw, 'limit') && typeof raw.limit === 'string' && /^\d+$/.test(raw.limit)) {
+    raw.limit = Number.parseInt(raw.limit, 10);
+  }
+
+  const parsed = searchQueryInputSchema.safeParse(raw);
   if (!parsed.success) {
     throw badRequest(parsed.error.issues[0]?.message ?? 'invalid_search_query');
   }

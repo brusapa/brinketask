@@ -571,13 +571,34 @@ describe.skipIf(!databaseUrl)('search endpoint GET /api/v1/search (integration)'
     expect(nulByte.status).toBe(400);
     expect(await nulByte.json()).toEqual({ error: 'invalid_query' });
 
-    for (const badLimit of ['0', '51', '-1', 'abc', '1.5']) {
-      const res = await apiRequest(alice, 'GET', `/search?q=test&limit=${badLimit}`);
+    for (const badLimit of ['', '0', '51', '-1', 'abc', '1.5', '+5', '1e2']) {
+      const res = await apiRequest(
+        alice,
+        'GET',
+        `/search?q=test&limit=${encodeURIComponent(badLimit)}`,
+      );
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'invalid_limit' });
     }
 
+    const unknownField = await apiRequest(alice, 'GET', '/search?q=test&limti=1');
+    expect(unknownField.status).toBe(400);
+    expect(await unknownField.json()).toEqual({ error: 'unknown_field' });
+
+    const repeatedQ = await apiRequest(alice, 'GET', '/search?q=one&q=two');
+    expect(repeatedQ.status).toBe(400);
+    expect(await repeatedQ.json()).toEqual({ error: 'invalid_query' });
+
+    const repeatedLimit = await apiRequest(alice, 'GET', '/search?q=test&limit=10&limit=20');
+    expect(repeatedLimit.status).toBe(400);
+    expect(await repeatedLimit.json()).toEqual({ error: 'invalid_limit' });
+
+    const repeatedCursor = await apiRequest(alice, 'GET', '/search?q=test&cursor=a&cursor=b');
+    expect(repeatedCursor.status).toBe(400);
+    expect(await repeatedCursor.json()).toEqual({ error: 'invalid_cursor' });
+
     const badCursors = [
+      '',
       'not-valid-base64!',
       Buffer.from('not-json', 'utf8').toString('base64url'),
       Buffer.from(JSON.stringify({ v: 2 }), 'utf8').toString('base64url'),
