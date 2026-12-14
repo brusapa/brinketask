@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ClockAlert, Plus } from 'lucide-react';
+import { ClockAlert } from 'lucide-react';
 import {
   sortTasksForView,
   type FolderDto,
@@ -15,7 +15,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
+import { QuickAdd } from './QuickAdd';
 import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { sections, type OpenView } from './api/views';
@@ -79,8 +79,7 @@ export function TaskList({
   const [selected, select] = useState<string | undefined>(linked?.id);
   const [completing, setCompleting] = useState<string>();
   const visibleRows = rows.filter((row) => row.id !== completing);
-  const [title, setTitle] = useState('');
-  const pendingCreate = useRef<{ id: string; title: string; listId: string } | null>(null);
+  const pendingCreate = useRef<{ id: string; fingerprint: string } | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -248,21 +247,25 @@ export function TaskList({
       setBusy(false);
     }
   }
-  function add() {
-    const trimmed = title.trim();
-    if (!trimmed) return;
+  function add(body: api.CreateDraft, clear: () => void) {
+    if (!loaded || busy) return;
+    if (!body.title) {
+      notify({ text: t('errors.invalid_title'), error: true, duration: 10000 });
+      return;
+    }
     void run(async () => {
-      if (pendingCreate.current?.title !== trimmed)
-        pendingCreate.current = { title: trimmed, id: api.newTaskId(), listId: list.id };
+      const fingerprint = JSON.stringify(body);
+      if (pendingCreate.current?.fingerprint !== fingerprint)
+        pendingCreate.current = { fingerprint, id: api.newTaskId() };
       try {
-        replace(await api.create(pendingCreate.current));
+        replace(await api.create({ ...body, id: pendingCreate.current.id }));
       } catch (e) {
         if (e instanceof api.ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)
           pendingCreate.current = null;
         throw e;
       }
       pendingCreate.current = null;
-      setTitle('');
+      clear();
       notify(undefined);
     });
   }
@@ -432,29 +435,15 @@ export function TaskList({
           </NativeSelect>
         </label>
         {!view && (
-          <form
-            className="relative mt-5 mb-8"
-            onSubmit={(e) => {
-              e.preventDefault();
-              add();
-            }}
-          >
-            <Plus
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-primary"
-              aria-hidden="true"
-            />
-            <Input
-              className="h-10 pl-10"
-              id="quick-add"
-              aria-label={t('shell.add')}
-              placeholder={t('shell.add')}
-              value={title}
-              readOnly={!loaded || busy}
-              aria-busy={busy}
-              maxLength={500}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </form>
+          <QuickAdd
+            listId={list.id}
+            lists={lists}
+            tags={tags}
+            profile={profile}
+            readOnly={!loaded || busy}
+            busy={busy}
+            submit={add}
+          />
         )}
         <p role="status" className={view && loadedRevision !== undefined ? 'sr-only' : undefined}>
           {loadFailed

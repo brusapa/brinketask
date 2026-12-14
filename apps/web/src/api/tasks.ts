@@ -6,6 +6,7 @@ import {
   undoTaskResponseSchema,
   deleteTaskResponseSchema,
   snoozeReminderResponseSchema,
+  type CreateTaskInput,
   type SnoozePreset,
   type TaskSortMode,
   type UpdateTaskInput,
@@ -112,7 +113,10 @@ export const tasks = (id: string, sort: TaskSortMode = 'manual') =>
   );
 const path = (id: string) => '/tasks/' + id;
 export const get = (id: string) => request(path(id), taskResponseSchema);
-export const create = (body: { id: string; listId: string; title: string }) =>
+export type CreateDraft = { title: string; listId: string } & Partial<
+  Pick<CreateTaskInput, 'tagIds' | 'priority' | 'dateKind' | 'dueDate' | 'dueTime' | 'timeZone'>
+>;
+export const create = (body: CreateDraft & { id: string }) =>
   request('/tasks', taskResponseSchema, 'POST', body);
 export const patch = (id: string, body: UpdateTaskInput) =>
   request(path(id), taskResponseSchema, 'PATCH', body);

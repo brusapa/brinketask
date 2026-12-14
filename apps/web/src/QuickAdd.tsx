@@ -1,0 +1,117 @@
+import { useRef, useState } from 'react';
+import { Plus, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { applyDismissals, parseQuickAdd, type Me, type QuickAddEntity } from '@brinketask/core';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import type { CreateDraft } from './api/tasks';
+import { dueLabel } from './view-format';
+
+export function QuickAdd({
+  listId,
+  lists,
+  tags,
+  profile,
+  readOnly,
+  busy,
+  submit,
+  clock = Temporal.Now.instant,
+}: {
+  listId: string;
+  lists: QuickAddEntity[];
+  tags: QuickAddEntity[];
+  profile: Me;
+  readOnly: boolean;
+  busy: boolean;
+  submit: (draft: CreateDraft, clear: () => void) => void;
+  clock?: () => Temporal.Instant;
+}) {
+  const { t } = useTranslation();
+  const input = useRef<HTMLInputElement>(null);
+  const [raw, setRaw] = useState('');
+  const [instant, setInstant] = useState(clock);
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  function edit(value: string) {
+    setRaw(value);
+    setInstant(clock());
+    setDismissed([]);
+  }
+  const parsed = applyDismissals(
+    parseQuickAdd(raw, {
+      now: instant.toZonedDateTimeISO(profile.timeZone),
+      locale: 'en',
+      tags,
+      lists,
+    }),
+    dismissed,
+  );
+  const date = parsed.date;
+  const dueDate = date?.date.toString();
+  const dueTime = date?.kind === 'datetime' ? date.time.toString({ smallestUnit: 'minute' }) : null;
+  return (
+    <form
+      className="relative mt-5 mb-8"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (readOnly) return;
+        submit(
+          {
+            title: parsed.title,
+            listId: parsed.listId ?? listId,
+            ...(parsed.tagIds.length && { tagIds: [...parsed.tagIds].sort() }),
+            ...(parsed.priority && { priority: parsed.priority }),
+            ...(date &&
+              dueDate && { dateKind: date.kind === 'datetime' ? 'datetime' : 'allday', dueDate }),
+            ...(dueTime && { dueTime, timeZone: null }),
+          },
+          () => edit(''),
+        );
+      }}
+    >
+      <Plus
+        className="pointer-events-none absolute top-3 left-3 size-4 text-primary"
+        aria-hidden="true"
+      />
+      <Input
+        ref={input}
+        className="h-10 pl-10"
+        id="quick-add"
+        aria-label={t('shell.add')}
+        placeholder={t('shell.add')}
+        value={raw}
+        readOnly={readOnly}
+        aria-busy={busy}
+        maxLength={500}
+        onChange={(event) => edit(event.target.value)}
+      />
+      <div aria-live="polite" aria-relevant="all" className="flex flex-wrap gap-1">
+        {parsed.tokens.map((token) => {
+          const value =
+            token.type === 'date'
+              ? dueLabel({ dueDate: dueDate ?? null, dueTime, dueAt: null }, profile)
+              : token.type === 'priority'
+                ? t(`priority.p${token.value}`)
+                : token.value.name;
+          return (
+            <Button
+              key={token.id}
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="mt-1 max-w-full"
+              disabled={readOnly}
+              aria-label={t(`quickAdd.${token.type}`, { value })}
+              onClick={() => {
+                input.current?.focus();
+                setDismissed((prev) => [...prev, token.id]);
+              }}
+            >
+              <span className="truncate">{value}</span>
+              <X aria-hidden="true" />
+            </Button>
+          );
+        })}
+      </div>
+    </form>
+  );
+}

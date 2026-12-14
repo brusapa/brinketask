@@ -55,6 +55,12 @@
     "reminders": "Reminders",
     "delete": "Delete task"
   },
+  "quickAdd": {
+    "tag": "Remove tag {value}",
+    "list": "Remove list {value}",
+    "priority": "Remove priority {value}",
+    "date": "Remove due date {value}"
+  },
   "priority": {
     "p0": "None",
     "p1": "Low",
