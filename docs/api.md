@@ -1,6 +1,6 @@
 # BrinkeTask REST API (`/api/v1`)
 
-Versioned JSON REST API served by `@brinketask/server`. Request and response Zod schemas are shared in `@brinketask/core` (`packages/core/src/schemas.ts`, `packages/core/src/task-schemas.ts`, `packages/core/src/org-schemas.ts`, `packages/core/src/push-schemas.ts`, and `packages/core/src/smart-lists.ts`).
+Versioned JSON REST API served by `@brinketask/server`. Request and response Zod schemas are shared in `@brinketask/core` (`packages/core/src/schemas.ts`, `packages/core/src/task-schemas.ts`, `packages/core/src/org-schemas.ts`, `packages/core/src/push-schemas.ts`, `packages/core/src/smart-lists.ts`, and `packages/core/src/search-schemas.ts`).
 
 > **Note on OpenAPI:** Automated `/api/v1/openapi.json` generation from the Zod schemas is tracked as a follow-up; this document is the current endpoint reference.
 
@@ -70,6 +70,21 @@ All smart lists run in a single `REPEATABLE READ READ ONLY` snapshot, scope stri
 | `GET` | `/api/v1/views/tomorrow` | Yes | Returns `{ tasks: ViewTaskDto[] }` containing open tasks classified as `tomorrow` (`today + 1` in `users.time_zone`). Accepts optional `?sort=manual\|date\|priority`. |
 | `GET` | `/api/v1/views/next7` | Yes | Returns `{ days: { date: 'YYYY-MM-DD', tasks: ViewTaskDto[] }[] }` with **7** entries covering `today..today+6` in `users.time_zone` (empty days included with `tasks: []`). Groups open tasks whose profile-zone `civilDay` falls in `[today, today + 6]` (so timed tasks earlier today appear under today's date, while tasks with `civilDay < today` appear only in `/views/today`'s `overdue` list). Accepts optional `?sort=manual\|date\|priority` (applied within each day). |
 | `GET` | `/api/v1/views/completed` | Yes | Query params: `?cursor=<opaque>&limit=<1..100>` (default `limit=50`; invalid values return `400 invalid_cursor` or `400 invalid_limit`). Always ordered chronologically by completion time descending (`completedAt DESC`, tie-broken by source — `task_completions` before fallback `tasks` — then `entryId DESC`) per SPEC §5.7; any explicit `sort` query parameter is ignored. Returns `{ items: CompletedItemDto[], nextCursor: string \| null }`. Includes every non-reverted `task_completions` row with `kind = 'completed'` (one entry per recurring occurrence completion, plus directly completed one-off tasks, deriving `isRecurring` from the completion snapshot when present so clearing a rule later preserves historical `isRecurring`) and completed non-recurring tasks without a matching non-reverted `completed` or `skipped` `task_completions` row (such as subtasks completed via `completeSubtasks: true`), each carrying `taskId`, `listId`, `listName`, `listColor`, `parent`, `title`, `priority`, `isRecurring`, `occurrenceDate`, `occurrenceTime`, `completedAt`, `completedBy`, and `tagIds`. Excludes skips (`kind = 'skipped'`), reverted completions, and soft-deleted tasks/lists. Keyset cursor preserves microsecond timestamp precision (validated to canonical UTC `0001-01-01T00:00:00.000000Z`..`9999-12-31T23:59:59.999999Z`) and is stable under concurrent inserts. |
+
+### Search
+
+Search runs in a single `REPEATABLE READ READ ONLY` snapshot, scopes strictly to the caller's active `list_members` lists (`lists.deleted_at IS NULL`), includes both `open` and `completed` tasks, and excludes soft-deleted tasks, soft-deleted subtasks (or subtasks of soft-deleted parents), soft-deleted checklist items, and tasks belonging to soft-deleted lists.
+
+- **Matching:** A task matches when any of the following holds:
+  1. `tasks.search_vector @@ websearch_to_tsquery('simple', q)` (weighted FTS over `title` weight `A` and `description` weight `B`, backed by GIN index `tasks_search_vector_idx`);
+  2. `tasks.title ILIKE '%<escaped>%' ESCAPE '\'` (trigram-indexed substring match backed by `tasks_title_trgm_idx`);
+  3. At least one non-deleted checklist item on the task satisfies `checklist_items.text ILIKE '%<escaped>%' ESCAPE '\'` (backed by partial trigram GIN index `checklist_items_text_trgm_idx`).
+  `%`, `_`, and `\` in `q` are escaped so they match literally. Under PostgreSQL's `simple` text search configuration and UTF-8 locale, matching is **case-insensitive and accent-preserving** (`CAFÉ` matches `café`, while unaccented `cafe` does not match `café`).
+- **Deterministic ranking:** Ordered by `(title_tier DESC, fts_rank DESC, updated_at DESC, id DESC)`, where `title_tier` is `2` for exact case-insensitive title match, `1` for title prefix match, and `0` otherwise; `fts_rank` is `ROUND(ts_rank(search_vector, websearch_to_tsquery('simple', q)) * 1e6)` (`0` when not an FTS match); `updated_at` preserves microsecond precision; and `id DESC` breaks remaining ties.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/search` | Yes | Query params: `?q=<1..200 trimmed chars>&cursor=<opaque>&limit=<1..50>` (default `limit=20`). Validation errors return `400` with stable error codes: `empty_query` (missing/blank `q`), `query_too_long` (> 200 trimmed chars), `invalid_query` (e.g. NUL byte), `invalid_limit`, or `invalid_cursor`. Returns `200 { items: SearchResultTaskDto[], nextCursor: string \| null }` (`Cache-Control: no-store`). Each item extends `ViewTaskDto` (full hydrated task with date fields, `subtasks`, `checklist`, `reminders`, `tagIds`, and `parent: { id, title } \| null`) with `list: { id, name }`. Keyset cursor encodes `(title_tier, fts_rank, updated_at, id)` with microsecond precision and is stable under concurrent inserts. |
 
 ### Tasks & Subtasks
 
