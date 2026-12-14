@@ -262,6 +262,125 @@ it.each([
   },
 );
 
+it('creates from resolved chips in the profile zone and preserves unknown shortcuts', async () => {
+  vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.from('2026-12-13T23:30Z'));
+  await workspace([], undefined, true, (path) =>
+    path.endsWith('/lists')
+      ? Response.json({
+          lists: [inbox, { ...inbox, kind: 'normal', id: profileId, name: 'Roadmap' }],
+        })
+      : path.endsWith('/me')
+        ? Response.json({
+            id: profileId,
+            displayName: null,
+            email: null,
+            timeZone: 'Europe/Madrid',
+            locale: 'en',
+          })
+        : undefined,
+  );
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.change(input, {
+    target: { value: 'Meet #planning ^roadmap !high today 9am #unknown ^missing' },
+  });
+  for (const name of [
+    'Remove tag Planning',
+    'Remove list Roadmap',
+    'Remove priority High',
+    /Remove due date Dec 14, 2026.*9:00/,
+  ]) {
+    expect(screen.getByRole('button', { name })).toBeVisible();
+  }
+  mutations
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.submit(input.closest('form')!);
+  await screen.findByText('The request failed. Please try again.');
+  fireEvent.submit(input.closest('form')!);
+  await waitFor(() => expect(input).toHaveValue(''));
+  expect(mutations.mock.calls).toHaveLength(2);
+  expect(mutations.mock.calls[0]).toEqual(mutations.mock.calls[1]);
+  expect(mutations.mock.calls.slice(1)).toEqual([
+    [
+      '/api/v1/tasks',
+      'POST',
+      {
+        id: expect.any(String) as unknown,
+        listId: profileId,
+        title: 'Meet #unknown ^missing',
+        tagIds: [eventId],
+        priority: 5,
+        dateKind: 'datetime',
+        dueDate: '2026-12-14',
+        dueTime: '09:00',
+        timeZone: null,
+      },
+    ],
+  ]);
+  expect(screen.queryByText('Meet #unknown ^missing')).toBeNull();
+});
+
+it('restores dismissed text and scopes date dismissals to each input revision', async () => {
+  vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.from('2026-12-14T12:00Z'));
+  await workspace([]);
+  const input = screen.getByLabelText('Add a task…');
+  const form = input.closest('form')!;
+  fireEvent.change(input, { target: { value: 'Meet monday' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Remove due date Dec 21, 2026' }));
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'Meet monday after lunch' } });
+  expect(screen.queryByRole('button', { name: /Remove due date/ })).toBeNull();
+  mutations.mockRejectedValueOnce(new Error('offline'));
+  fireEvent.submit(form);
+  await screen.findByText('The request failed. Please try again.');
+  expect(mutations.mock.calls[0]?.[2]).toEqual({
+    id: expect.any(String) as unknown,
+    listId,
+    title: 'Meet monday after lunch',
+  });
+  fireEvent.change(input, { target: { value: 'Meet friday' } });
+  expect(screen.getByRole('button', { name: 'Remove due date Dec 18, 2026' })).toBeVisible();
+  mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.submit(form);
+  await waitFor(() => expect(input).toHaveValue(''));
+  expect(mutations.mock.calls[1]?.[2]).toEqual({
+    id: expect.any(String) as unknown,
+    listId,
+    title: 'Meet',
+    dateKind: 'allday',
+    dueDate: '2026-12-18',
+  });
+});
+
+it('rejects a token-only title and allocates a fresh retry ID when only priority changes', async () => {
+  await workspace([]);
+  const input = screen.getByLabelText('Add a task…');
+  const form = input.closest('form')!;
+  fireEvent.change(input, { target: { value: '!high' } });
+  fireEvent.submit(form);
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a task title.');
+  expect(mutations).not.toHaveBeenCalled();
+  mutations
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.change(input, { target: { value: 'Meet !high' } });
+  fireEvent.submit(form);
+  await screen.findByText('The request failed. Please try again.');
+  fireEvent.change(input, { target: { value: 'Meet !low' } });
+  fireEvent.submit(form);
+  await waitFor(() => expect(input).toHaveValue(''));
+  const bodies = mutations.mock.calls.map(([, , body]) => body);
+  expect(bodies).toEqual(
+    [5, 1].map((priority) => ({
+      id: expect.any(String) as unknown,
+      title: 'Meet',
+      listId,
+      priority,
+    })),
+  );
+  expect(bodies[0]?.id).not.toBe(bodies[1]?.id);
+});
+
 it('completes and undoes once using the returned completion id', async () => {
   await workspace();
   mutations

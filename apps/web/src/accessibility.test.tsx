@@ -79,6 +79,12 @@ for (const theme of ['light', 'dark']) {
       if (view === 'Planning')
         await screen.findByRole('checkbox', { name: 'Complete Review draft' });
       else await screen.findByText(marker, { exact: true });
+      if (view === 'Inbox') {
+        fireEvent.change(screen.getByLabelText('Add a task…'), {
+          target: { value: 'Plan #planning ^roadmap !high tomorrow' },
+        });
+        expect(screen.getByRole('button', { name: 'Remove tag Planning' })).toBeVisible();
+      }
       await audit();
     },
     15000,
