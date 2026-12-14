@@ -15,16 +15,56 @@ const LANGUAGE_PACKS: Readonly<Record<QuickAddLocale, QuickAddLanguagePack>> = {
   en: englishQuickAddLanguagePack,
 };
 
-const COLLATOR_CACHE = new Map<string, Intl.Collator>();
 const WHITESPACE_CHAR_RE = /^\s$/;
 
-function getAccentCollator(locale: QuickAddLocale): Intl.Collator {
-  let collator = COLLATOR_CACHE.get(locale);
-  if (collator === undefined) {
-    collator = new Intl.Collator(locale, { sensitivity: 'accent' });
-    COLLATOR_CACHE.set(locale, collator);
+function normalizeEntityKey(name: string, locale: QuickAddLocale): string {
+  return name.toLocaleLowerCase(locale).normalize('NFC');
+}
+
+interface EntityLookup {
+  readonly exact: Map<string, QuickAddEntity>;
+  readonly normalized: Map<string, QuickAddEntity>;
+}
+
+function buildEntityLookup(
+  entities: readonly QuickAddEntity[],
+  locale: QuickAddLocale,
+): EntityLookup {
+  const exact = new Map<string, QuickAddEntity>();
+  const normalized = new Map<string, QuickAddEntity>();
+  for (const entity of entities) {
+    const { name } = entity;
+    if (name.length === 0) continue;
+    if (!exact.has(name)) {
+      exact.set(name, entity);
+    }
+    const key = normalizeEntityKey(name, locale);
+    if (!normalized.has(key)) {
+      normalized.set(key, entity);
+    }
   }
-  return collator;
+  return { exact, normalized };
+}
+
+class LazyEntityLookup {
+  private lookup: EntityLookup | null = null;
+
+  constructor(
+    private readonly entities: readonly QuickAddEntity[],
+    private readonly locale: QuickAddLocale,
+  ) {}
+
+  match(candidate: string): QuickAddEntity | null {
+    if (candidate.length === 0 || this.entities.length === 0) return null;
+    if (this.lookup === null) {
+      this.lookup = buildEntityLookup(this.entities, this.locale);
+    }
+    return (
+      this.lookup.exact.get(candidate) ??
+      this.lookup.normalized.get(normalizeEntityKey(candidate, this.locale)) ??
+      null
+    );
+  }
 }
 
 function isWhitespace(ch: string | undefined): boolean {
@@ -35,33 +75,15 @@ function makeTokenId(type: QuickAddToken['type'], start: number, end: number): s
   return `${type}:${start}:${end}`;
 }
 
-function matchEntity(
-  candidate: string,
-  entities: readonly QuickAddEntity[],
-  collator: Intl.Collator,
-): QuickAddEntity | null {
-  if (candidate.length === 0 || entities.length === 0) return null;
-  let fallback: QuickAddEntity | null = null;
-  for (const entity of entities) {
-    if (entity.name.length === 0) continue;
-    if (entity.name === candidate) return entity;
-    if (fallback === null && collator.compare(candidate, entity.name) === 0) {
-      fallback = entity;
-    }
-  }
-  return fallback;
-}
-
 function matchEntityToken(
   type: 'tag' | 'list',
   start: number,
   end: number,
   text: string,
   candidate: string,
-  entities: readonly QuickAddEntity[],
-  collator: Intl.Collator,
+  lookup: LazyEntityLookup,
 ): QuickAddToken | null {
-  const matched = matchEntity(candidate, entities, collator);
+  const matched = lookup.match(candidate);
   if (matched === null) return null;
   return {
     id: makeTokenId(type, start, end),
@@ -82,10 +104,9 @@ interface ScanAtom {
 
 function scanAtoms(
   input: string,
-  tags: readonly QuickAddEntity[],
-  lists: readonly QuickAddEntity[],
+  tagLookup: LazyEntityLookup,
+  listLookup: LazyEntityLookup,
   priorityKeywords: Readonly<Record<string, QuickAddPriority>>,
-  collator: Intl.Collator,
 ): ScanAtom[] {
   const atoms: ScanAtom[] = [];
   const len = input.length;
@@ -113,8 +134,7 @@ function scanAtoms(
           end,
           text,
           input.slice(i + 2, closeIdx),
-          type === 'tag' ? tags : lists,
-          collator,
+          type === 'tag' ? tagLookup : listLookup,
         );
         atoms.push({ start, end, text, token });
         i = end;
@@ -132,9 +152,9 @@ function scanAtoms(
     if (text.length > 1) {
       const body = text.slice(1);
       if (ch === '#') {
-        token = matchEntityToken('tag', start, end, text, body, tags, collator);
+        token = matchEntityToken('tag', start, end, text, body, tagLookup);
       } else if (ch === '^') {
-        token = matchEntityToken('list', start, end, text, body, lists, collator);
+        token = matchEntityToken('list', start, end, text, body, listLookup);
       } else if (ch === '!') {
         const key = body.toLowerCase();
         const prio = Object.hasOwn(priorityKeywords, key) ? priorityKeywords[key] : undefined;
@@ -218,9 +238,10 @@ export function parseQuickAdd(input: string, ctx: QuickAddContext): QuickAddResu
   const pack = Object.hasOwn(LANGUAGE_PACKS, locale)
     ? LANGUAGE_PACKS[locale]
     : englishQuickAddLanguagePack;
-  const collator = getAccentCollator(pack.locale);
+  const tagLookup = new LazyEntityLookup(tags, pack.locale);
+  const listLookup = new LazyEntityLookup(lists, pack.locale);
 
-  const atoms = scanAtoms(input, tags, lists, pack.priorityKeywords, collator);
+  const atoms = scanAtoms(input, tagLookup, listLookup, pack.priorityKeywords);
   const tokens: QuickAddToken[] = [];
   const wordSegments: QuickAddWord[][] = [];
   let currentSegment: QuickAddWord[] = [];
