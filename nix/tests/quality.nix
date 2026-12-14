@@ -29,7 +29,7 @@ brinketask.overrideAttrs (old: {
     # Throwaway PostgreSQL for the server integration tests.
     export PGDATA=$TMPDIR/pgdata PGHOST=$TMPDIR/pgsocket
     mkdir -p $PGHOST
-    initdb --auth=trust --username=postgres >/dev/null
+    initdb --auth=trust --username=postgres --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8 >/dev/null
     pg_ctl --wait --log=$TMPDIR/postgres.log \
       --options="-c listen_addresses= -c unix_socket_directories=$PGHOST" start
     createdb --username=postgres brinketask_test
