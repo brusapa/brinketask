@@ -4,7 +4,24 @@ The sidebar opens task search. Pressing `/` opens the same dialog and focuses it
 
 Search trims the query, waits 250 ms, and cancels obsolete requests. Blank and over-limit queries stay local. Results show the task title, list, due date or time where applicable, completion state and parent title for subtasks. Pagination preserves server order. An invalid cursor restarts the query with a notice. Search uses the existing task write actions and refreshes the query after mutations, including undo.
 
-## Verification
+## PR #29 review fixes, round 1
+
+- Pressing `/` opens search on layouts that require Shift to type it. Ctrl, Alt and Meta chords, editing fields and other open dialogs keep their keyboard handling. The shortcut tests exercise Shift and a focused button in the subtask completion prompt.
+- A task revision immediately refetches the loaded pages using fresh cursors. The list stays visible with `aria-busy` until the replacement pages arrive together. A regression test delays the second page and checks the request sequence, row order and keyboard focus before and after the update.
+- One persistent status paragraph announces the hint, loading, empty, error and cursor-reset messages. Search strips NUL characters before checking the trimmed length. Server responses with `invalid_query` or `query_too_long` ask the user to edit the query. A transient failure still offers a retry.
+- The review brief defers finding 6, Escape handling in search with a desktop detail panel open.
+
+The development-shell typecheck, lint, test and build passed. The Chromium accessibility audit passed at both viewport widths in both themes. The full `nix flake check --no-write-lock-file -L` passed, including PostgreSQL integration tests and both NixOS VM checks. The quality check reported:
+
+```text
+packages/core test:       Tests  464 passed (464)
+apps/web test:       Tests  222 passed (222)
+apps/server test:       Tests  370 passed (370)
+```
+
+Self-review covered shared query limits and stable error codes, cancellation of superseded reads, fake-timer tests for request and focus behavior, and changes to the English message catalog. The round passed `git diff --check` and the private-data scan.
+
+## Original implementation verification
 
 The foreground command chain `pnpm typecheck && pnpm lint && pnpm test && pnpm build` passed in the development shell. The standalone run skipped the database-dependent tests. The full `nix flake check --no-write-lock-file -L` passed, including the quality check with private PostgreSQL and the NixOS VM checks. Selected quality-check output:
 
