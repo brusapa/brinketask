@@ -27,6 +27,7 @@ async function audit() {
 for (const theme of ['light', 'dark']) {
   it.each([
     ['Inbox', 'Review draft'],
+    ['Search tasks', 'Proofread draft'],
     ['Today', 'Overdue'],
     ['Next 7 Days', 'Thursday, January 1, 2026'],
     ['Completed', 'Finished draft'],
@@ -73,6 +74,8 @@ for (const theme of ['light', 'dark']) {
             : screen.getByRole('button', { name: view }),
         );
       }
+      if (view === 'Search tasks')
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
       if (view === 'Planning')
         await screen.findByRole('checkbox', { name: 'Complete Review draft' });
       else await screen.findByText(marker, { exact: true });

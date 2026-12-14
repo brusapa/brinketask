@@ -8,5 +8,5 @@ export function searchTasks(
   const params = new URLSearchParams({ q });
   if (cursor !== undefined) params.set('cursor', cursor);
   if (limit !== undefined) params.set('limit', String(limit));
-  return request('/search?' + params, searchResponseSchema, 'GET', undefined, signal);
+  return request('/search?' + params.toString(), searchResponseSchema, 'GET', undefined, signal);
 }

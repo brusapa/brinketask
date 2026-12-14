@@ -68,6 +68,27 @@ export function auditResponse(path: string, state = 'ready'): Response {
         tasks: i === 0 ? [dated] : [],
       })),
     });
+  if (path.endsWith('/search')) {
+    const ref = { id: list.id, name: list.name };
+    return Response.json({
+      items: [
+        { ...dated, listId: list.id, list: ref },
+        {
+          ...dated,
+          listId: list.id,
+          list: ref,
+          id: profileId,
+          title: 'Proofread draft',
+          parentId: taskId,
+          parent: { id: taskId, title: task.title },
+          status: 'completed',
+          completedAt: stamp,
+          completedBy: listId,
+        },
+      ],
+      nextCursor: null,
+    });
+  }
   if (path.includes('/views/completed'))
     return Response.json({
       items: [

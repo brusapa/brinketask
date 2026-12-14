@@ -71,7 +71,7 @@ export function Workspace({
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setSearch(true);
     }
-  }, []);
+  }, [setSearch]);
   useEffect(() => {
     if (!active) return;
     function shortcut(event: KeyboardEvent) {
