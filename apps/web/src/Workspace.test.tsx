@@ -1818,10 +1818,10 @@ it('formats pinned and floating times and all-day dates for the profile in Today
   expect(screen.getByText('1 Jan 2026')).toHaveAttribute('datetime', '2026-01-01');
 });
 
-it('reserves slash for unmodified shortcuts outside editing fields and restores focus on Escape', async () => {
+it('opens search with slash outside editing fields and restores focus on Escape', async () => {
   await workspace();
   const origin = screen.getByRole('button', { name: task.title });
-  for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey']) {
+  for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
     fireEvent.keyDown(origin, { key: '/', [modifier]: true });
     expect(screen.queryByRole('searchbox')).toBeNull();
   }
@@ -1835,7 +1835,7 @@ it('reserves slash for unmodified shortcuts outside editing fields and restores 
     field.remove();
   }
   origin.focus();
-  fireEvent.keyDown(origin, { key: '/' });
+  fireEvent.keyDown(origin, { key: '/', shiftKey: true });
   const input = screen.getByRole('searchbox');
   expect(input).toHaveFocus();
   fireEvent.change(input, { target: { value: 'draft' } });
@@ -1843,6 +1843,17 @@ it('reserves slash for unmodified shortcuts outside editing fields and restores 
   await waitFor(() => expect(origin).toHaveFocus());
   fireEvent.keyDown(origin, { key: '/' });
   expect(screen.getByRole('searchbox')).toHaveValue('');
+});
+
+it('leaves slash to the open completion dialog', async () => {
+  await workspace([{ ...task, subtasks: [{ ...other, parentId: task.id }] }]);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Complete Review draft' }));
+  const prompt = screen.getByRole('dialog', { name: 'Complete subtasks too?' });
+  const cancel = within(prompt).getByRole('button', { name: 'Cancel' });
+  cancel.focus();
+  fireEvent.keyDown(cancel, { key: '/' });
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  expect(cancel).toHaveFocus();
 });
 
 it('refreshes search after completing and undoing a result', async () => {

@@ -82,7 +82,7 @@ export function Workspace({
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
-        event.shiftKey
+        (!search && document.querySelector('[role="dialog"][data-state="open"]'))
       )
         return;
       const target = event.target;
@@ -97,7 +97,7 @@ export function Workspace({
     }
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
-  }, [active, openSearch]);
+  }, [active, openSearch, search]);
   const [settings, setSettings] = useState(location.pathname === '/settings');
   const [missing, setMissing] = useState(false);
   const [linked, setLinked] = useState<TaskDto>();
