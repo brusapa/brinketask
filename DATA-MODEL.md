@@ -107,7 +107,8 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   and partial (completed_at DESC, id DESC) WHERE kind='completed'.
 
 **checklist_items**
-- id, task_id → tasks, `text`, `checked boolean`, `checked_at null`, `sort_key`; index (task_id, sort_key)
+- id, task_id → tasks, `text`, `checked boolean`, `checked_at null`, `sort_key`; index `(task_id, sort_key)`;
+  partial trigram GIN index `(text gin_trgm_ops) WHERE deleted_at IS NULL` for checklist search.
 
 ## Reminders and notifications
 

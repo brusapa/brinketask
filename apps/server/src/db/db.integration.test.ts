@@ -39,7 +39,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     const rows = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
     `;
-    expect(rows[0]?.count).toBe(6);
+    expect(rows[0]?.count).toBe(7);
   });
 
   it('applies migrations cleanly on an empty database and upgrades from 0003 with existing data', async () => {
@@ -84,7 +84,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await emptySql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(6);
+        expect(countRow?.count).toBe(7);
         const tables = await emptySql<{ table_name: string }[]>`
           SELECT table_name FROM information_schema.tables
           WHERE table_schema = 'public'
@@ -160,7 +160,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await upgradeSql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(6);
+        expect(countRow?.count).toBe(7);
         const [existingJob] = await upgradeSql<{ id: string; status: string }[]>`
           SELECT id, status FROM reminder_jobs WHERE id = ${jobId}
         `;
@@ -177,6 +177,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           FROM pg_indexes
           WHERE schemaname = 'public'
             AND indexname IN (
+              'checklist_items_text_trgm_idx',
               'folders_owner_sort_key_idx',
               'list_members_user_id_idx',
               'lists_folder_id_idx',
@@ -191,6 +192,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           ORDER BY indexname ASC
         `;
         expect(indexes.map((r) => r.indexname)).toEqual([
+          'checklist_items_text_trgm_idx',
           'folders_owner_sort_key_idx',
           'list_members_user_id_idx',
           'lists_folder_id_idx',
