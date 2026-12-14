@@ -307,6 +307,68 @@ describe('parseQuickAdd — Unicode entity matching', () => {
     expect(result.priority).toBe(5);
     expect(result.date).toEqual(allDay('2026-12-21'));
   });
+
+  it('indexes entity catalogs linearly across distinct and repeated unknown shortcuts', () => {
+    const catalogSize = 100;
+    const missCount = 100;
+
+    function makeInstrumentedCatalog(prefix: string): {
+      readonly entities: readonly QuickAddEntity[];
+      readonly getReads: () => number;
+      readonly resetReads: () => void;
+    } {
+      let reads = 0;
+      const entities: QuickAddEntity[] = [];
+      for (let i = 0; i < catalogSize; i += 1) {
+        const entityName = `${prefix}-${i}`;
+        entities.push({
+          id: `${prefix}-id-${i}`,
+          get name() {
+            reads += 1;
+            return entityName;
+          },
+        });
+      }
+      return {
+        entities,
+        getReads: () => reads,
+        resetReads: () => {
+          reads = 0;
+        },
+      };
+    }
+
+    const tags = makeInstrumentedCatalog('tag');
+    const lists = makeInstrumentedCatalog('list');
+    const ctx = makeCtx({ tags: tags.entities, lists: lists.entities });
+
+    // 100 distinct unknown tag and list shortcuts
+    const distinctMissInput = Array.from(
+      { length: missCount },
+      (_, i) => `#miss-${i} ^listmiss-${i}`,
+    ).join(' ');
+    const distinctResult = parseQuickAdd(distinctMissInput, ctx);
+    expect(distinctResult.tagIds).toEqual([]);
+    expect(distinctResult.listId).toBeUndefined();
+    expect(distinctResult.tokens).toEqual([]);
+    expect(tags.getReads()).toBeLessThanOrEqual(catalogSize + missCount);
+    expect(lists.getReads()).toBeLessThanOrEqual(catalogSize + missCount);
+    expect(tags.getReads()).toBe(catalogSize);
+    expect(lists.getReads()).toBe(catalogSize);
+
+    // 100 repeated unknown tag and list shortcuts
+    tags.resetReads();
+    lists.resetReads();
+    const repeatedMissInput = Array.from({ length: missCount }, () => '#miss ^listmiss').join(' ');
+    const repeatedResult = parseQuickAdd(repeatedMissInput, ctx);
+    expect(repeatedResult.tagIds).toEqual([]);
+    expect(repeatedResult.listId).toBeUndefined();
+    expect(repeatedResult.tokens).toEqual([]);
+    expect(tags.getReads()).toBeLessThanOrEqual(catalogSize + missCount);
+    expect(lists.getReads()).toBeLessThanOrEqual(catalogSize + missCount);
+    expect(tags.getReads()).toBe(catalogSize);
+    expect(lists.getReads()).toBe(catalogSize);
+  });
 });
 
 describe('parseQuickAdd — bounded English date & time grammar', () => {
@@ -737,6 +799,38 @@ describe('parseQuickAdd — bounded English date & time grammar', () => {
       title: 'Water plants every 2 weeks',
     },
     {
+      name: 'every monday and friday stays as text (does not leak friday)',
+      input: 'Call every monday and friday',
+      title: 'Call every monday and friday',
+    },
+    {
+      name: 'every monday and friday at 9am stays as text',
+      input: 'Call every monday and friday at 9am',
+      title: 'Call every monday and friday at 9am',
+    },
+    {
+      name: 'every monday, wednesday and friday stays as text',
+      input: 'Call every monday, wednesday and friday',
+      title: 'Call every monday, wednesday and friday',
+    },
+    {
+      name: 'every monday, wednesday, and friday at 18:00 stays as text',
+      input: 'Standup every monday, wednesday, and friday at 18:00',
+      title: 'Standup every monday, wednesday, and friday at 18:00',
+    },
+    {
+      name: 'every mon, wed, fri 9am stays as text',
+      input: 'Standup every mon, wed, fri 9am',
+      title: 'Standup every mon, wed, fri 9am',
+    },
+    {
+      name: 'every monday followed by non-weekday after and still parses later date',
+      input: 'Call every monday and buy milk tomorrow',
+      title: 'Call every monday and buy milk',
+      date: allDay('2026-12-15'),
+      tokenText: 'tomorrow',
+    },
+    {
       name: 'every in normal prose does not block a later date',
       input: 'Email every client tomorrow',
       title: 'Email every client',
@@ -790,6 +884,60 @@ describe('parseQuickAdd — bounded English date & time grammar', () => {
       title: 'Audit',
       date: dateTime('2026-10-25', '02:30'),
       tokenText: '25/10 02:30',
+    },
+
+    // Temporal max-date boundary (+275760-09-13): unrepresentable relative dates stay unmatched
+    {
+      name: 'max Temporal clock: tomorrow is unrepresentable and stays as text',
+      input: 'Call tomorrow',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Call tomorrow',
+    },
+    {
+      name: 'max Temporal clock: next week is unrepresentable and stays as text',
+      input: 'Plan next week',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Plan next week',
+    },
+    {
+      name: 'max Temporal clock: next monday is unrepresentable and stays as text',
+      input: 'Plan next monday',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Plan next monday',
+    },
+    {
+      name: 'max Temporal clock: bare weekday is unrepresentable and stays as text',
+      input: 'Deploy friday',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Deploy friday',
+    },
+    {
+      name: 'max Temporal clock: bare time at/before now rolling to tomorrow stays as text',
+      input: 'Cron 12am',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Cron 12am',
+    },
+    {
+      name: 'max Temporal clock: dd/mm beyond max date stays as text',
+      input: 'Submit 31/12',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Submit 31/12',
+    },
+    {
+      name: 'max Temporal clock: today still resolves cleanly',
+      input: 'Call today',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Call',
+      date: allDay('+275760-09-13'),
+      tokenText: 'today',
+    },
+    {
+      name: 'max Temporal clock: future bare time today still resolves cleanly',
+      input: 'Call 21:00',
+      now: '+275760-09-13T00:00:00Z[UTC]',
+      title: 'Call',
+      date: dateTime('+275760-09-13', '21:00'),
+      tokenText: '21:00',
     },
   ];
 
@@ -939,6 +1087,23 @@ describe('parseQuickAdd — idempotence', () => {
       expect(second.date).toBeUndefined();
     });
   }
+
+  it('documents that whitespace normalization can change quoted-entity matches when reparsing title instead of raw input', () => {
+    const ctx = makeCtx();
+    const first = parseQuickAdd('Plan #"two  words"', ctx);
+    expect(first.tokens).toEqual([]);
+    expect(first.tagIds).toEqual([]);
+    expect(first.title).toBe('Plan #"two words"');
+
+    // Reparsing the raw input reproduces the same unmatched result; reparsing the normalized title
+    // collapses internal spaces and links the existing "two words" tag.
+    const reparseRaw = parseQuickAdd(first.input, ctx);
+    expect(reparseRaw).toEqual(first);
+
+    const reparseTitle = parseQuickAdd(first.title, ctx);
+    expect(reparseTitle.title).toBe('Plan');
+    expect(reparseTitle.tagIds).toEqual(['tag-two']);
+  });
 });
 
 describe('parseQuickAdd — seeded fuzz property test', () => {
