@@ -130,3 +130,16 @@ Addressed every finding from `reviews/PR30-r1-gpt.md`:
 - `nix develop -c pnpm lint`: passed (0 ESLint errors/warnings; Prettier clean).
 - Node `v26.12.1` (native `Temporal`) `./node_modules/.bin/vitest run --root packages/core`: passed (`Test Files  14 passed (14)`, `Tests  588 passed (588)`).
 - `git diff --check`: clean.
+
+## Fix r2
+
+Addressed both findings from `reviews/PR30-r2-gpt.md`:
+
+1. **Collation-compatible fallback lookup (`packages/core/src/quick-add/parser.ts`, `packages/core/src/quick-add/parser.test.ts`):** Kept the exact-name `Map` for exact-case matches and replaced the locale-lowercase + NFC fallback map with a once-per-catalog index built with the cached `Intl.Collator(locale, { sensitivity: 'accent' })` (sorting once by `collator.compare` with original catalog order as tie-breaker, retaining the first catalog entry per `compare === 0` equivalence group, and binary-searching groups on fallback). Kept the linear `name`-read regression test passing (`100` reads per catalog across 100 distinct and 100 repeated misses) and added the Greek sigma/final-sigma (`#ς` <-> `σ`, plus exact-match and first-entry tie-break) regression test alongside it.
+2. **Full-span skip for unrepresentable dates (`packages/core/src/quick-add/lang-en.ts`, `packages/core/src/quick-add/parser.test.ts`):** Distinguished recognized-but-unrepresentable date expressions (`Temporal` `RangeError`) from unrecognized words via a discriminated `DatePartMatch` union, skipping the full span (including attached leading/trailing times) without retrying inside it or emitting a date chip. Added the near-max-clock `Plan next friday` (`+275760-09-10`) and max-clock `Plan tomorrow 21:00` / `Plan at 21:00 tomorrow` (`+275760-09-13`) cases to the boundary test table.
+
+### Fix r2 verification
+
+- `nix develop -c sh -c 'pnpm typecheck && pnpm lint && pnpm --filter @brinketask/core test'`: passed (`packages/core`, `apps/server`, `apps/web` typecheck 0 errors; ESLint + Prettier clean; `packages/core`: `Test Files  14 passed (14)`, `Tests  592 passed (592)`, including 128 in `src/quick-add/parser.test.ts`).
+- Node `v26.12.1` (native `Temporal`) `./node_modules/.bin/vitest run --root packages/core`: passed (`Test Files  14 passed (14)`, `Tests  592 passed (592)`).
+- `git diff --check`: clean.
