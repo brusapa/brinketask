@@ -45,6 +45,8 @@ const domains: Record<string, readonly string[]> = {
   'shell.${v}': ['system', 'light', 'dark'],
   'push.${permission}': ['granted', 'denied', 'default'],
   'priority.p${p}': ['0', '1', '3', '5'],
+  'priority.p${token.value}': ['1', '3', '5'],
+  'quickAdd.${token.type}': ['tag', 'list', 'priority', 'date'],
   'views.${view}': ['today', 'tomorrow', 'next7', 'completed'],
   'views.${group.heading}': ['today', 'overdue'],
   'views.${mode}': ['manual', 'date', 'priority'],

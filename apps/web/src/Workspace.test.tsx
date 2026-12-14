@@ -295,7 +295,7 @@ it('creates from resolved chips in the profile zone and preserves unknown shortc
       '/api/v1/tasks',
       'POST',
       {
-        id: expect.any(String),
+        id: expect.any(String) as unknown,
         listId: eventId,
         title: 'Meet #unknown ^missing',
         tagIds: [eventId],
@@ -322,7 +322,7 @@ it('restores dismissed text and scopes date dismissals to each input revision', 
   fireEvent.submit(form);
   await screen.findByText('The request failed. Please try again.');
   expect(mutations.mock.calls[0]?.[2]).toEqual({
-    id: expect.any(String),
+    id: expect.any(String) as unknown,
     listId,
     title: 'Meet monday',
   });
@@ -332,7 +332,7 @@ it('restores dismissed text and scopes date dismissals to each input revision', 
   fireEvent.submit(form);
   await waitFor(() => expect(input).toHaveValue(''));
   expect(mutations.mock.calls[1]?.[2]).toEqual({
-    id: expect.any(String),
+    id: expect.any(String) as unknown,
     listId,
     title: 'Meet',
     dateKind: 'allday',
@@ -359,7 +359,12 @@ it('rejects a token-only title and allocates a fresh retry ID when only priority
   await waitFor(() => expect(input).toHaveValue(''));
   const bodies = mutations.mock.calls.map(([, , body]) => body);
   expect(bodies).toEqual(
-    [5, 1].map((priority) => ({ id: expect.any(String), title: 'Meet', listId, priority })),
+    [5, 1].map((priority) => ({
+      id: expect.any(String) as unknown,
+      title: 'Meet',
+      listId,
+      priority,
+    })),
   );
   expect(bodies[0]?.id).not.toBe(bodies[1]?.id);
 });
