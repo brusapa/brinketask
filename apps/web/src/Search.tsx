@@ -35,7 +35,7 @@ export function Search(props: Props) {
           id="search-query"
           type="search"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setText(e.target.value.replaceAll('\0', ''))}
         />
       </div>
       <p role="status">
@@ -77,18 +77,18 @@ function Results({
   const [outcome, setOutcome] = useState<{
     revision: number;
     request: PageRequest;
-    failed?: boolean;
+    error?: 'failed' | 'invalid_query' | 'query_too_long';
   }>();
   const loading = outcome?.revision !== revision || outcome.request !== request;
-  const error = !loading && outcome.failed;
+  const error = !loading && outcome.error;
   const reset = request.revision === revision && request.reset;
-  const message = loading
-    ? t('session.loading')
-    : error
-      ? t('errors.failed')
-      : page?.items.length === 0
-        ? t('search.empty')
-        : '';
+  let message = '';
+  if (loading) message = t('session.loading');
+  else if (error === 'invalid_query') message = t('search.invalid');
+  else if (error === 'query_too_long')
+    message = t('search.long', { limit: MAX_SEARCH_QUERY_LENGTH });
+  else if (error) message = t('errors.failed');
+  else if (page?.items.length === 0) message = t('search.empty');
   useEffect(() => {
     announce(reset ? [t('search.reset'), message].filter(Boolean).join(' ') : message);
   }, [announce, message, reset, t]);
@@ -127,10 +127,13 @@ function Results({
         setOutcome({ revision, request });
       } catch (e) {
         if (controller.signal.aborted) return;
+        const code = e instanceof ApiError && e.status === 400 ? e.code : undefined;
         if (e instanceof ApiError && e.status === 401) expired();
-        else if (cursor && e instanceof ApiError && e.status === 400 && e.code === 'invalid_cursor')
-          setRequest({ revision, reset: true });
-        else setOutcome({ revision, request, failed: true });
+        else if (cursor && code === 'invalid_cursor') setRequest({ revision, reset: true });
+        else {
+          const error = code === 'invalid_query' || code === 'query_too_long' ? code : 'failed';
+          setOutcome({ revision, request, error });
+        }
       }
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -186,20 +189,19 @@ function Results({
           </ul>
         </>
       )}
-      {error ? (
+      {error === 'failed' && (
         <Button variant="outline" onClick={() => setRequest({ ...request, debounce: false })}>
           {t('shell.retry')}
         </Button>
-      ) : (
-        page?.nextCursor && (
-          <Button
-            variant="outline"
-            disabled={loading}
-            onClick={() => setRequest({ revision, cursor: page.nextCursor! })}
-          >
-            {t('views.more')}
-          </Button>
-        )
+      )}
+      {!error && page?.nextCursor && (
+        <Button
+          variant="outline"
+          disabled={loading}
+          onClick={() => setRequest({ revision, cursor: page.nextCursor! })}
+        >
+          {t('views.more')}
+        </Button>
       )}
     </>
   );

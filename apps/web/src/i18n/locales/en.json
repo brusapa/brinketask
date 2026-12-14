@@ -18,6 +18,7 @@
     "label": "Search query",
     "close": "Close search",
     "hint": "Enter a word from a title, description or checklist.",
+    "invalid": "Edit your search query and try a different word.",
     "long": "Use at most {limit} characters.",
     "reset": "Results changed. Showing the first page again.",
     "results": "Results",

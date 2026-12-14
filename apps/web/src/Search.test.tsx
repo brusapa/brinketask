@@ -71,6 +71,25 @@ it('validates trimmed input, debounces and ignores a late aborted response', asy
   expect(screen.queryAllByRole('listitem')).toHaveLength(0);
 });
 
+it.each([
+  ['invalid_query', 'Edit your search query'],
+  ['query_too_long', 'Use at most 200 characters'],
+])('strips pasted NULs and asks for an edit on %s', async (code, message) => {
+  const { fetcher } = await setup();
+  const status = screen.getByRole('status');
+  query(' \0 ');
+  await tick(250);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(status).toHaveTextContent('Enter a word');
+
+  fetcher.mockResolvedValueOnce(Response.json({ error: code }, { status: 400 }));
+  query(' dr\0af\0t ');
+  await tick(250);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/v1/search?q=draft']);
+  expect(status).toHaveTextContent(message);
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});
+
 it('appends pages, recovers an invalid cursor, and retries a failed reload', async () => {
   const { fetcher, items } = await setup();
   fetcher
