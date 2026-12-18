@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { migrationsFolder } from '../config.js';
 import { createLogger } from '../logger.js';
-import { createDatabasePing, createSql } from './client.js';
+import { updateUserProfile } from '../tasks/service.js';
+import { createDatabasePing, createDb, createSql } from './client.js';
 import { runMigrations } from './migrate.js';
 
 /**
@@ -215,6 +216,154 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     } finally {
       rmSync(stageDir, { recursive: true, force: true });
       await sql.unsafe(`DROP DATABASE IF EXISTS "${emptyDbName}"`);
+      await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
+    }
+  });
+
+  it('upgrades from 0006 to 0007, backfilling legacy NULL all-day reminders so later default and zone changes preserve 06:00 local', async () => {
+    const baseUrl = databaseUrl ?? '';
+    const upgradeDbName = 'brinketask_test_upgrade_0006_0007';
+    const stageDir = mkdtempSync(join(tmpdir(), 'brinketask-mig-0006-'));
+
+    try {
+      const pre0007Files = [
+        '0000_baseline.sql',
+        '0001_identity_and_lists.sql',
+        '0002_tasks_and_reminders.sql',
+        '0003_push_and_notifications.sql',
+        '0004_organization.sql',
+        '0005_smart_lists_indexes.sql',
+        '0006_search_indexes.sql',
+      ];
+      for (const file of pre0007Files) {
+        cpSync(join(migrationsFolder, file), join(stageDir, file));
+      }
+      cpSync(join(migrationsFolder, 'meta'), join(stageDir, 'meta'), { recursive: true });
+      const journalPath = join(stageDir, 'meta', '_journal.json');
+      const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
+        entries: Array<{ idx: number }>;
+      };
+      journal.entries = journal.entries.filter((entry) => entry.idx <= 6);
+      writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+
+      await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
+      await sql.unsafe(`CREATE DATABASE "${upgradeDbName}"`);
+
+      const upgradeUrl = databaseUrlFor(baseUrl, upgradeDbName);
+      await runMigrations(upgradeUrl, stageDir, logger);
+
+      const upgradeSql = createSql(upgradeUrl, { max: 2 });
+      const upgradeAppSql = createSql(upgradeUrl, { max: 2 });
+      const upgradeDb = createDb(upgradeAppSql);
+      try {
+        const userId = '01950000-0000-7000-8000-000000000101';
+        const inboxId = '01950000-0000-7000-8000-000000000102';
+        const alldayTaskId = '01950000-0000-7000-8000-000000000103';
+        const noJobTaskId = '01950000-0000-7000-8000-000000000104';
+        const datetimeTaskId = '01950000-0000-7000-8000-000000000105';
+        const legacyRemId = '01950000-0000-7000-8000-000000000106';
+        const explicitRemId = '01950000-0000-7000-8000-000000000107';
+        const noJobLegacyRemId = '01950000-0000-7000-8000-000000000108';
+        const offsetRemId = '01950000-0000-7000-8000-000000000109';
+        const legacyJobId = '01950000-0000-7000-8000-00000000010a';
+        const explicitJobId = '01950000-0000-7000-8000-00000000010b';
+
+        await upgradeSql`
+          INSERT INTO users (id, oidc_issuer, oidc_subject, email, display_name, time_zone, default_allday_reminder_time)
+          VALUES (${userId}, 'https://idp.example', 'legacy-user', 'legacy@example.com', 'Legacy User', 'Europe/Madrid', '06:00:00')
+        `;
+        await upgradeSql`
+          INSERT INTO lists (id, owner_id, folder_id, name, color, sort_key, kind)
+          VALUES (${inboxId}, ${userId}, NULL, 'Inbox', NULL, 'a0', 'inbox')
+        `;
+        await upgradeSql`
+          INSERT INTO list_members (list_id, user_id, role)
+          VALUES (${inboxId}, ${userId}, 'owner')
+        `;
+        await upgradeSql`
+          INSERT INTO tasks (id, list_id, created_by, title, sort_key, date_kind, due_date, due_time)
+          VALUES
+            (${alldayTaskId}, ${inboxId}, ${userId}, 'Legacy all-day task', 'a0', 'allday', '2026-06-15', NULL),
+            (${noJobTaskId}, ${inboxId}, ${userId}, 'Legacy all-day task without pending job', 'a1', 'allday', '2026-06-20', NULL),
+            (${datetimeTaskId}, ${inboxId}, ${userId}, 'Legacy datetime task', 'a2', 'datetime', '2026-06-15', '09:00:00')
+        `;
+        await upgradeSql`
+          INSERT INTO reminders (id, task_id, trigger_type, offset_minutes, days_before, at_time)
+          VALUES
+            (${legacyRemId}, ${alldayTaskId}, 'time', NULL, 0, NULL),
+            (${explicitRemId}, ${alldayTaskId}, 'time', NULL, 0, '07:30:00'),
+            (${noJobLegacyRemId}, ${noJobTaskId}, 'time', NULL, 1, NULL),
+            (${offsetRemId}, ${datetimeTaskId}, 'time', 15, NULL, NULL)
+        `;
+        await upgradeSql`
+          INSERT INTO reminder_jobs (id, reminder_id, task_id, user_id, occurrence_date, occurrence_time, fire_at, status, generation, idempotency_key)
+          VALUES
+            (${legacyJobId}, ${legacyRemId}, ${alldayTaskId}, ${userId}, '2026-06-15', NULL, '2026-06-15T04:00:00Z', 'pending', 1, 'legacy-allday-job'),
+            (${explicitJobId}, ${explicitRemId}, ${alldayTaskId}, ${userId}, '2026-06-15', NULL, '2026-06-15T05:30:00Z', 'pending', 1, 'explicit-allday-job')
+        `;
+
+        // Upgrade from 0006 -> 0007
+        await runMigrations(upgradeUrl, migrationsFolder, logger);
+
+        const backfilled = await upgradeSql<{ id: string; at_time: string | null }[]>`
+          SELECT id, at_time::text AS at_time
+          FROM reminders
+          WHERE id IN (${legacyRemId}, ${explicitRemId}, ${noJobLegacyRemId}, ${offsetRemId})
+          ORDER BY id ASC
+        `;
+        expect(backfilled).toEqual([
+          { id: legacyRemId, at_time: '06:00:00' },
+          { id: explicitRemId, at_time: '07:30:00' },
+          { id: noJobLegacyRemId, at_time: '06:00:00' },
+          { id: offsetRemId, at_time: null },
+        ]);
+
+        const fixedNow = Temporal.Instant.from('2026-06-01T07:00:00Z');
+        // 1. Change default_allday_reminder_time from 06:00 -> 09:00
+        const afterDefaultChange = await updateUserProfile(
+          upgradeDb,
+          userId,
+          { version: 1, defaultAlldayReminderTime: '09:00' },
+          fixedNow,
+          logger,
+        );
+        expect(afterDefaultChange.version).toBe(2);
+        expect(afterDefaultChange.defaultAlldayReminderTime).toBe('09:00');
+
+        const jobsAfterDefault = await upgradeSql<{ id: string; fire_at: Date }[]>`
+          SELECT id, fire_at FROM reminder_jobs WHERE id IN (${legacyJobId}, ${explicitJobId}) ORDER BY id ASC
+        `;
+        expect(
+          jobsAfterDefault.map((j) => ({ id: j.id, fireAt: j.fire_at.toISOString() })),
+        ).toEqual([
+          { id: legacyJobId, fireAt: '2026-06-15T04:00:00.000Z' },
+          { id: explicitJobId, fireAt: '2026-06-15T05:30:00.000Z' },
+        ]);
+
+        // 2. Change time zone Europe/Madrid -> America/New_York; legacy reminder must use 06:00 EDT (10:00Z), not 09:00 EDT (13:00Z)
+        const afterZoneChange = await updateUserProfile(
+          upgradeDb,
+          userId,
+          { version: 2, timeZone: 'America/New_York' },
+          fixedNow,
+          logger,
+        );
+        expect(afterZoneChange.version).toBe(3);
+        expect(afterZoneChange.timeZone).toBe('America/New_York');
+
+        const jobsAfterZone = await upgradeSql<{ id: string; fire_at: Date }[]>`
+          SELECT id, fire_at FROM reminder_jobs WHERE id IN (${legacyJobId}, ${explicitJobId}) ORDER BY id ASC
+        `;
+        expect(jobsAfterZone.map((j) => ({ id: j.id, fireAt: j.fire_at.toISOString() }))).toEqual([
+          { id: legacyJobId, fireAt: '2026-06-15T10:00:00.000Z' },
+          { id: explicitJobId, fireAt: '2026-06-15T11:30:00.000Z' },
+        ]);
+      } finally {
+        await upgradeAppSql.end({ timeout: 5 });
+        await upgradeSql.end({ timeout: 5 });
+      }
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
       await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
     }
   });
