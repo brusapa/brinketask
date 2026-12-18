@@ -493,11 +493,7 @@ function matchesChecklistCreate(existing: ChecklistRow, input: CreateChecklistIt
   return true;
 }
 
-function matchesReminderCreate(
-  existing: ReminderRow,
-  input: CreateReminderInput,
-  defaultAlldayReminderTime: string,
-): boolean {
+function matchesReminderCreate(existing: ReminderRow, input: CreateReminderInput): boolean {
   if (existing.triggerType !== 'time') return false;
   if (input.kind === 'offset') {
     return (
@@ -506,13 +502,16 @@ function matchesReminderCreate(
       existing.atTime === null
     );
   }
-  const expectedAtTime = normalizeWallClockTime(input.atTime ?? defaultAlldayReminderTime);
+  if (existing.offsetMinutes !== null || existing.daysBefore !== input.daysBefore) {
+    return false;
+  }
+  // Omitting `atTime` (parsed as `null`) means "use the server default at creation time", so an
+  // idempotent retry matches regardless of the stored time; an explicit `atTime` compares exactly.
+  if (input.atTime === null) {
+    return true;
+  }
   const existingAtTime = existing.atTime !== null ? normalizeWallClockTime(existing.atTime) : null;
-  return (
-    existing.offsetMinutes === null &&
-    existing.daysBefore === input.daysBefore &&
-    existingAtTime === expectedAtTime
-  );
+  return existingAtTime === normalizeWallClockTime(input.atTime);
 }
 
 async function findVisibleChecklistItemById(
@@ -3102,7 +3101,7 @@ export async function createReminder(
           if (
             visible.reminder.taskId === task.id &&
             visible.reminder.deletedAt === null &&
-            matchesReminderCreate(visible.reminder, input, userSettings.defaultAlldayReminderTime)
+            matchesReminderCreate(visible.reminder, input)
           ) {
             return {
               reminder: toReminderDto(visible.reminder),
@@ -3168,7 +3167,6 @@ export async function createReminder(
       databaseErrorConstraint(error) === 'reminders_pkey'
     ) {
       return db.transaction(async (tx) => {
-        const userSettings = await readUserSettingsForShare(tx, userId);
         const visible = await findVisibleReminderById(tx, userId, input.id!);
         if (!visible) {
           throw notFound();
@@ -3176,7 +3174,7 @@ export async function createReminder(
         if (
           visible.reminder.taskId === taskId &&
           visible.reminder.deletedAt === null &&
-          matchesReminderCreate(visible.reminder, input, userSettings.defaultAlldayReminderTime)
+          matchesReminderCreate(visible.reminder, input)
         ) {
           return {
             reminder: toReminderDto(visible.reminder),

@@ -1384,4 +1384,104 @@ describe.skipIf(!databaseUrl)('profile & preferences REST API (integration)', ()
       { fireAt: '2026-06-15T07:00:00.000Z', count: FLOATING_COUNT },
     ]);
   });
+
+  it('POST /tasks/:id/reminders retry with omitted atTime succeeds after default change while explicit mismatch returns 409 id_conflict', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const task = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'All-day task for idempotent reminder retry',
+        dateKind: 'allday',
+        dueDate: '2026-06-15',
+      })
+    ).json()) as TaskDto;
+
+    // 1. Create reminder omitting atTime while default is 06:00 -> 201 with snapshotted 06:00:00
+    const implicitRemId = uuidv7();
+    const createRes = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 0,
+    });
+    expect(createRes.status).toBe(201);
+    const createdBody = (await createRes.json()) as {
+      reminder: { id: string; atTime: string | null; daysBefore: number | null };
+      taskVersion: number;
+    };
+    expect(createdBody.reminder.id).toBe(implicitRemId);
+    expect(createdBody.reminder.atTime).toBe('06:00:00');
+    expect(createdBody.taskVersion).toBe(2);
+
+    // 2. Change user's defaultAlldayReminderTime from 06:00 -> 09:00
+    const patchRes = await apiRequest(alice, 'PATCH', '/me', {
+      version: 1,
+      defaultAlldayReminderTime: '09:00',
+    });
+    expect(patchRes.status).toBe(200);
+
+    // 3. Retry identical payload (omitted atTime) -> 200 with existing snapshotted reminder
+    const retryOmitted = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 0,
+    });
+    expect(retryOmitted.status).toBe(200);
+    expect(await retryOmitted.json()).toEqual(createdBody);
+
+    // 4. Retry with explicit atTime: null -> 200
+    const retryNull = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 0,
+      atTime: null,
+    });
+    expect(retryNull.status).toBe(200);
+    expect(await retryNull.json()).toEqual(createdBody);
+
+    // 5. Retry with a different explicit atTime (09:00) -> 409 id_conflict
+    const retryDiffExplicit = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 0,
+      atTime: '09:00',
+    });
+    expect(retryDiffExplicit.status).toBe(409);
+    expect(await retryDiffExplicit.json()).toEqual({ error: 'id_conflict' });
+
+    // 6. Retry with matching explicit atTime (06:00) -> 200
+    const retrySameExplicit = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 0,
+      atTime: '06:00',
+    });
+    expect(retrySameExplicit.status).toBe(200);
+    expect(await retrySameExplicit.json()).toEqual(createdBody);
+
+    // 7. Retry with different daysBefore (omitted atTime) -> 409 id_conflict
+    const retryDiffDays = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 1,
+    });
+    expect(retryDiffDays.status).toBe(409);
+    expect(await retryDiffDays.json()).toEqual({ error: 'id_conflict' });
+
+    // 8. Legacy NULL at_time row: omitted atTime matches -> 200, explicit atTime conflicts -> 409
+    await sql`UPDATE reminders SET at_time = NULL WHERE id = ${implicitRemId}`;
+    const retryLegacyOmitted = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 0,
+    });
+    expect(retryLegacyOmitted.status).toBe(200);
+    const retryLegacyExplicit = await apiRequest(alice, 'POST', `/tasks/${task.id}/reminders`, {
+      id: implicitRemId,
+      kind: 'allday',
+      daysBefore: 0,
+      atTime: '09:00',
+    });
+    expect(retryLegacyExplicit.status).toBe(409);
+    expect(await retryLegacyExplicit.json()).toEqual({ error: 'id_conflict' });
+  });
 });
