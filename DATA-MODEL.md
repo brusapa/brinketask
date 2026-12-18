@@ -187,8 +187,11 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   RP-initiated logout.
 - When sharing lists: `reminder_jobs` are materialized per member with each one's zone (floating tasks
   mean "at 9 wherever you are"); tags, per user today, will need a decision on their scope.
-- Maintenance: periodic purge of expired sessions and OIDC states (index sessions(expires_at)), expired action
-  tokens and soft deletes > 30 days.
+- Maintenance: periodic purge of expired sessions and OIDC states (index sessions(expires_at)), expired/old-used
+  action tokens and soft-deleted trash rows > 30 days (720 hours: subtasks, parent tasks, standalone checklist
+  items, lists, folders and tags). Soft-deleted `reminders` on live tasks are intentionally kept and are **not**
+  purged by maintenance so `reminder_jobs` and `notification_deliveries` delivery history stays intact until the
+  owning task itself is purged.
 - `change_log` / sync cursor for Android offline.
 - `attachments`, `comments`, `habits`, `focus_sessions`.
 
