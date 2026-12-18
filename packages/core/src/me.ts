@@ -52,8 +52,9 @@ export const defaultAlldayReminderTimeSchema = z
  * Response body of `GET /api/v1/me` and `PATCH /api/v1/me`: the signed-in user's profile
  * and preferences.
  *
- * Accepts `timeZone` and `locale` as plain non-empty strings so browser clients do not
- * re-validate or rewrite server-accepted identifiers against browser ICU data or future locales.
+ * Accepts `timeZone`, `locale`, `dateFormat`, `theme`, and `weekStart` loosely on read so
+ * browser clients do not reject future server-added enum/preference values or suffer ICU skew,
+ * while {@link meInputSchema} enforces the strict write enums and bounds.
  */
 export const meResponseSchema = z.object({
   id: z.uuid(),
@@ -61,11 +62,11 @@ export const meResponseSchema = z.object({
   email: z.string().nullable(),
   timeZone: z.string().min(1),
   locale: z.string().min(1),
-  weekStart: weekStartSchema,
-  dateFormat: dateFormatSchema,
+  weekStart: z.union([z.number().int(), z.string().min(1)]),
+  dateFormat: z.string().min(1),
   timeFormat24h: z.boolean(),
   defaultAlldayReminderTime: defaultAlldayReminderTimeSchema,
-  theme: userThemeSchema,
+  theme: z.string().min(1),
   version: versionSchema,
 });
 

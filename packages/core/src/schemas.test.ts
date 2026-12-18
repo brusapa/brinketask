@@ -97,8 +97,32 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
       version: 4,
     });
 
-    // Empty timeZone or malformed defaultAlldayReminderTime is rejected on response
+    // Accepts unknown future dateFormat, theme, and weekStart values on read so older clients stay compatible
+    expect(
+      meResponseSchema.parse({
+        ...baseMe,
+        dateFormat: 'dd.MM.yyyy',
+        theme: 'high-contrast',
+        weekStart: 'auto',
+      }),
+    ).toMatchObject({
+      dateFormat: 'dd.MM.yyyy',
+      theme: 'high-contrast',
+      weekStart: 'auto',
+    });
+    expect(
+      meResponseSchema.parse({
+        ...baseMe,
+        weekStart: 0,
+      }).weekStart,
+    ).toBe(0);
+
+    // Empty strings or malformed defaultAlldayReminderTime / non-integer weekStart are rejected on response
     expect(meResponseSchema.safeParse({ ...baseMe, timeZone: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, dateFormat: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, theme: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, weekStart: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, weekStart: 1.5 }).success).toBe(false);
     expect(
       meResponseSchema.safeParse({ ...baseMe, defaultAlldayReminderTime: '06:00:00' }).success,
     ).toBe(false);
@@ -154,7 +178,13 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
     expectErrorCodes(meInputSchema.safeParse({ version: 1, weekStart: 1.5 }), [
       'invalid_week_start',
     ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, weekStart: 'auto' }), [
+      'invalid_week_start',
+    ]);
     expectErrorCodes(meInputSchema.safeParse({ version: 1, dateFormat: 'DD/MM/YYYY' }), [
+      'invalid_date_format',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, dateFormat: 'dd.MM.yyyy' }), [
       'invalid_date_format',
     ]);
     expectErrorCodes(meInputSchema.safeParse({ version: 1, timeFormat24h: 'yes' }), [
@@ -171,6 +201,9 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
       'invalid_default_allday_reminder_time',
     ]);
     expectErrorCodes(meInputSchema.safeParse({ version: 1, theme: 'blue' }), ['invalid_theme']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, theme: 'high-contrast' }), [
+      'invalid_theme',
+    ]);
     expectErrorCodes(meInputSchema.safeParse({ version: 1, timezone: 'Europe/Madrid' }), [
       'unknown_field',
     ]);
