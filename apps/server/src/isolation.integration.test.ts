@@ -150,9 +150,10 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
 
   const recordedPushSends: PushSubscriptionTarget[] = [];
   const fakePushProvider: PushProvider = {
+    platform: 'webpush',
     send(subscription): Promise<PushSendResult> {
       recordedPushSends.push(subscription);
-      return Promise.resolve({ outcome: 'accepted', statusCode: 201, error: null });
+      return Promise.resolve({ outcome: 'accepted', statusCode: 201 });
     },
   };
 
