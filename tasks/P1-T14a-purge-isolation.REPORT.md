@@ -24,7 +24,7 @@ Branch: `p1/trash-purge-isolation`
 - **`apps/server/src/maintenance/trash-purge.integration.test.ts`**:
   - Real-PostgreSQL integration tests covering:
     - Civil-time-independent retention boundaries across a DST transition (`29d23h` retained, exact `30d` retained, `30d + 1s` purged, idempotent repeat pass).
-    - Restore before purge (`200` within 60 s undo window even after a purge tick; `409 cannot_restore` at `29d23h` proving trash retention) vs `404 not_found` on `POST /tasks/:id/restore` and `GET /tasks/:id` after purge.
+    - Distinction between 30-day soft-delete retention and the 60-second restore undo contract (`docs/api.md`): `POST /tasks/:id/restore` succeeds (`200`) within the 60 s undo window even after a purge tick runs, returns `409 cannot_restore` after 60 s while the soft-deleted row is still retained (e.g. at `29d23h`), and returns `404 not_found` (along with `GET /tasks/:id`) once the 30-day purge hard-deletes the row.
     - Full FK cascades on purged task graphs including self-referencing `task_completions.reverts_id` and `reminder_jobs.snoozed_from_job_id` chains, while proving survival of live `task_completions` history, revoked `push_subscriptions` + `notification_deliveries` FK history, detached active lists of purged folders, and a second user's data.
     - Bounded multi-batch draining (`batchSize: 2`, `maxBatchesPerStage: 1`) and deterministic two-purger advisory-lock concurrency across two separate DB pools (no sleeps).
     - Unified `startPurge` maintenance loop logging structured counts without leaking secrets.

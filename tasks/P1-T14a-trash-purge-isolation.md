@@ -15,7 +15,10 @@ pattern), `apps/server/src/{tasks,org}/service.ts`, issues #8 and #12 (all items
    `deleted_at < now() - interval '30 days'` with the injected clock), with their dependent rows per the DATA-MODEL
    cascade rules; batched (bounded transaction size), idempotent, safe to run concurrently on two instances (advisory lock
    or `SKIP LOCKED`), logged with counts; runs from the existing maintenance loop at a fixed interval (configurable, sane
-   default). Restoring from the trash within 30 days keeps working; after the purge the API returns 404.
+   default). Soft-deleted rows are retained for 30 days before purge (distinguished from task restoration via
+   `POST /api/v1/tasks/:id/restore`, which intentionally keeps the existing 60-second undo window documented in
+   `docs/api.md`: `200` within 60 s, `409 cannot_restore` after 60 s while still retained, and `404 not_found`
+   after the 30-day purge).
 2. **Two-user isolation audit**: a table-driven integration test that, for EVERY route registered in the app (enumerate
    them from the router so a new route without a case fails the test), checks user B cannot read, list, mutate, search,
    snooze, act on or infer user A's data (404 / empty, never 403-with-details, never counts). Fix any leak found.
@@ -24,8 +27,8 @@ pattern), `apps/server/src/{tasks,org}/service.ts`, issues #8 and #12 (all items
    (including `advanceOrCompleteTask`); a single `resolveExistingCreate`; fix the hanging-gate concurrency test.
 4. **Issue #8**: redact credential-bearing assertion messages in `nix/tests/nixos-login.nix`; exclude the frozen
    `spikes/` from the root `pnpm lint`; correct the P0-T4 report label.
-5. **Tests**: purge boundaries (29d23h vs 30d+), cascades and what survives, concurrency of two purgers, restore before
-   purge; the isolation table; issue #12 409 cases.
+5. **Tests**: purge boundaries (29d23h vs 30d+), cascades and what survives, concurrency of two purgers, undo restore
+   within 60 s vs retained `409 cannot_restore` before purge vs `404` after purge; the isolation table; issue #12 409 cases.
 6. **`tasks/P1-T14a-purge-isolation.REPORT.md`**; list the issue #8/#12 items covered (Hermes closes the issues).
 
 ## Acceptance
