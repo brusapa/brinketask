@@ -18,6 +18,8 @@ import {
   notificationDeliveries,
   pushSubscriptions,
   reminderJobs,
+  taskCompletions,
+  taskTags,
 } from '../db/schema.js';
 import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
@@ -810,5 +812,379 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
         skipped: false,
       },
     });
+  });
+
+  it('bounds dependent cascade fan-out per transaction for tags and tasks with more dependents than batchSize', async () => {
+    const t0 = Temporal.Instant.from('2026-03-01T12:00:00Z');
+    currentInstant = t0;
+    const batchSize = 4;
+
+    // --- 1. Single soft-deleted tag with 11 task_tags (> batchSize) ---
+    // Note: DELETE /tags clears task_tags on live tasks today, so seed residual task_tags directly
+    // on the soft-deleted tag to guard the purge job itself against unbounded tag->task_tags cascades.
+    const heavyTag = (await (
+      await apiRequest(alice, 'POST', '/tags', { name: 'Heavy Tag' })
+    ).json()) as TagDto;
+    const taggedTaskIds: string[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const task = (await (
+        await apiRequest(alice, 'POST', '/tasks', {
+          listId: alice.inboxId,
+          title: `Tagged live task ${i}`,
+        })
+      ).json()) as TaskDto;
+      taggedTaskIds.push(task.id);
+    }
+    expect((await apiRequest(alice, 'DELETE', `/tags/${heavyTag.id}`)).status).toBe(200);
+    await db
+      .insert(taskTags)
+      .values(taggedTaskIds.map((taskId) => ({ taskId, tagId: heavyTag.id })));
+
+    const countTagGraph = async (tagId: string) => {
+      const [row] = await sql<{ tags: string; task_tags: string }[]>`
+        SELECT
+          (SELECT count(*)::text FROM tags WHERE id = ${tagId}) AS tags,
+          (SELECT count(*)::text FROM task_tags WHERE tag_id = ${tagId}) AS task_tags
+      `;
+      return {
+        tags: Number(row!.tags),
+        taskTags: Number(row!.task_tags),
+        total: Number(row!.tags) + Number(row!.task_tags),
+      };
+    };
+
+    const purgeAt = t0.add({ hours: 31 * 24 });
+    let tagState = await countTagGraph(heavyTag.id);
+    expect(tagState).toEqual({ tags: 1, taskTags: 11, total: 12 });
+
+    const tagDeltas: number[] = [];
+    let tagPasses = 0;
+    while (tagState.total > 0) {
+      tagPasses += 1;
+      expect(tagPasses).toBeLessThanOrEqual(20);
+      const res = await purgeExpiredTrash(db, purgeAt, {
+        batchSize,
+        maxBatchesPerStage: 1,
+      });
+      const nextState = await countTagGraph(heavyTag.id);
+      const delta = tagState.total - nextState.total;
+      expect(delta, `tag pass ${tagPasses} deleted ${delta} rows (> ${batchSize})`).toBeGreaterThan(
+        0,
+      );
+      expect(
+        delta,
+        `tag pass ${tagPasses} deleted ${delta} rows (> ${batchSize})`,
+      ).toBeLessThanOrEqual(batchSize);
+      if (nextState.taskTags > 0) {
+        expect(nextState.tags).toBe(1);
+        expect(res.tags).toBe(0);
+      } else {
+        expect(nextState.tags).toBe(0);
+        expect(res.tags).toBe(1);
+      }
+      tagDeltas.push(delta);
+      tagState = nextState;
+    }
+    // 11 task_tags + 1 tag = 12 rows at budget 4 -> exactly 3 passes of 4 rows each.
+    expect(tagDeltas).toEqual([4, 4, 4]);
+    const [survivingTaggedTasks] = await sql<{ count: string }[]>`
+      SELECT count(*)::text AS count FROM tasks WHERE id = ANY(${taggedTaskIds}::uuid[])
+    `;
+    expect(Number(survivingTaggedTasks!.count)).toBe(11);
+
+    // --- 2. Single soft-deleted task with high-fan-out dependents (> batchSize) ---
+    const subId = uuidv7();
+    await db.insert(pushSubscriptions).values({
+      id: subId,
+      userId: alice.id,
+      endpoint: 'https://push.example.com/sub/heavy-task',
+      p256dh: 'p256dh-placeholder',
+      auth: 'auth-placeholder',
+      userAgent: 'vitest',
+      platform: 'webpush',
+      createdAt: nowDate(),
+    });
+
+    const liveTags: TagDto[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      liveTags.push(
+        (await (
+          await apiRequest(alice, 'POST', '/tags', { name: `Live Tag ${i}` })
+        ).json()) as TagDto,
+      );
+    }
+
+    const heavyTask = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Heavy history task',
+        dateKind: 'datetime',
+        dueDate: '2026-03-02',
+        dueTime: '09:00',
+        tagIds: liveTags.map((t) => t.id),
+        checklist: Array.from({ length: 6 }, (_, i) => ({ text: `Check ${i}` })),
+        reminders: [
+          { kind: 'offset', offsetMinutes: 0 },
+          { kind: 'offset', offsetMinutes: 10 },
+          { kind: 'offset', offsetMinutes: 30 },
+        ],
+      })
+    ).json()) as TaskDto;
+
+    // Seed 11 task_completions including a self-FK reverts_id pair.
+    const revertedTargetId = uuidv7();
+    await db.insert(taskCompletions).values([
+      ...Array.from({ length: 9 }, (_, i) => ({
+        id: uuidv7(),
+        taskId: heavyTask.id,
+        occurrenceDate: `2026-02-${String(10 + i).padStart(2, '0')}`,
+        occurrenceTime: '09:00:00',
+        completedAt: instantToDbTimestamp(t0.subtract({ hours: 24 * (10 - i) })),
+        completedBy: alice.id,
+        kind: 'completed',
+        revertsId: null,
+        snapshot: { taskVersion: i + 1 },
+      })),
+      {
+        id: revertedTargetId,
+        taskId: heavyTask.id,
+        occurrenceDate: '2026-02-25',
+        occurrenceTime: '09:00:00',
+        completedAt: instantToDbTimestamp(t0.subtract({ hours: 48 })),
+        completedBy: alice.id,
+        kind: 'completed',
+        revertsId: null,
+        snapshot: { taskVersion: 10 },
+      },
+      {
+        id: uuidv7(),
+        taskId: heavyTask.id,
+        occurrenceDate: '2026-02-25',
+        occurrenceTime: '09:00:00',
+        completedAt: instantToDbTimestamp(t0.subtract({ hours: 47 })),
+        completedBy: alice.id,
+        kind: 'reverted',
+        revertsId: revertedTargetId,
+        snapshot: { taskVersion: 11 },
+      },
+    ]);
+
+    // Seed 11 reminder_jobs including a 3-deep snooze chain (root -> snooze1 -> snooze2),
+    // plus 6 notification_deliveries and 6 notification_action_tokens.
+    const remId = heavyTask.reminders[0]!.id;
+    const jobIds = Array.from({ length: 11 }, () => uuidv7());
+    await db.insert(reminderJobs).values(
+      jobIds.map((jobId, i) => {
+        const snoozedFromJobId = i === 1 ? jobIds[0]! : i === 2 ? jobIds[1]! : null;
+        return {
+          id: jobId,
+          reminderId: remId,
+          taskId: heavyTask.id,
+          userId: alice.id,
+          occurrenceDate: '2026-03-02',
+          occurrenceTime: '09:00:00',
+          fireAt: instantToDbTimestamp(t0.add({ minutes: i * 5 })),
+          status: 'done',
+          generation: 100 + i,
+          snoozedFromJobId,
+          idempotencyKey: computeReminderJobIdempotencyKey({
+            reminderId: remId,
+            occurrenceDate: '2026-03-02',
+            occurrenceTime: '09:00:00',
+            generation: 100 + i,
+            snoozedFromJobId,
+          }),
+        };
+      }),
+    );
+
+    const deliveryIds = Array.from({ length: 6 }, () => uuidv7());
+    await db.insert(notificationDeliveries).values(
+      deliveryIds.map((deliveryId, i) => ({
+        id: deliveryId,
+        jobId: jobIds[i]!,
+        subscriptionId: subId,
+        status: 'accepted',
+        attempts: 1,
+        sentAt: nowDate(),
+        statusCode: 201,
+        tag: `reminder:${jobIds[i]!}`,
+      })),
+    );
+    await db.insert(notificationActionTokens).values(
+      deliveryIds.map((deliveryId, i) => ({
+        tokenHash: hashToken(`heavy-task-token-${i}-0123456789abcdef`),
+        userId: alice.id,
+        jobId: jobIds[i]!,
+        deliveryId,
+        generation: 100 + i,
+        allowedActions: ['complete'],
+        expiresAt: instantToDbTimestamp(t0.add({ hours: 24 })),
+        usedAt: null,
+      })),
+    );
+
+    expect((await apiRequest(alice, 'DELETE', `/tasks/${heavyTask.id}`)).status).toBe(200);
+
+    const countTaskGraph = async (taskId: string) => {
+      const [row] = await sql<
+        {
+          tasks: string;
+          completions: string;
+          reminders: string;
+          jobs: string;
+          deliveries: string;
+          tokens: string;
+          checklist: string;
+          task_tags: string;
+        }[]
+      >`
+        SELECT
+          (SELECT count(*)::text FROM tasks WHERE id = ${taskId}) AS tasks,
+          (SELECT count(*)::text FROM task_completions WHERE task_id = ${taskId}) AS completions,
+          (SELECT count(*)::text FROM reminders WHERE task_id = ${taskId}) AS reminders,
+          (SELECT count(*)::text FROM reminder_jobs WHERE task_id = ${taskId}) AS jobs,
+          (SELECT count(*)::text FROM notification_deliveries nd JOIN reminder_jobs rj ON rj.id = nd.job_id WHERE rj.task_id = ${taskId}) AS deliveries,
+          (SELECT count(*)::text FROM notification_action_tokens nat JOIN reminder_jobs rj ON rj.id = nat.job_id WHERE rj.task_id = ${taskId}) AS tokens,
+          (SELECT count(*)::text FROM checklist_items WHERE task_id = ${taskId}) AS checklist,
+          (SELECT count(*)::text FROM task_tags WHERE task_id = ${taskId}) AS task_tags
+      `;
+      const counts = {
+        tasks: Number(row!.tasks),
+        completions: Number(row!.completions),
+        reminders: Number(row!.reminders),
+        jobs: Number(row!.jobs),
+        deliveries: Number(row!.deliveries),
+        tokens: Number(row!.tokens),
+        checklist: Number(row!.checklist),
+        taskTags: Number(row!.task_tags),
+      };
+      return {
+        ...counts,
+        dependents:
+          counts.completions +
+          counts.reminders +
+          counts.jobs +
+          counts.deliveries +
+          counts.tokens +
+          counts.checklist +
+          counts.taskTags,
+        total:
+          counts.tasks +
+          counts.completions +
+          counts.reminders +
+          counts.jobs +
+          counts.deliveries +
+          counts.tokens +
+          counts.checklist +
+          counts.taskTags,
+      };
+    };
+
+    let taskState = await countTaskGraph(heavyTask.id);
+    expect(taskState.tasks).toBe(1);
+    expect(taskState.dependents).toBeGreaterThan(batchSize * 10);
+
+    let taskPasses = 0;
+    let deletedParentPasses = 0;
+    while (taskState.total > 0) {
+      taskPasses += 1;
+      expect(taskPasses).toBeLessThanOrEqual(40);
+      const res = await purgeExpiredTrash(db, purgeAt, {
+        batchSize,
+        maxBatchesPerStage: 1,
+      });
+      const nextState = await countTaskGraph(heavyTask.id);
+      const delta = taskState.total - nextState.total;
+      expect(
+        delta,
+        `task pass ${taskPasses} deleted ${delta} rows (> ${batchSize})`,
+      ).toBeGreaterThan(0);
+      expect(
+        delta,
+        `task pass ${taskPasses} deleted ${delta} rows (> ${batchSize})`,
+      ).toBeLessThanOrEqual(batchSize);
+      if (nextState.dependents > 0) {
+        expect(nextState.tasks).toBe(1);
+        expect(res.tasks).toBe(0);
+      } else if (nextState.tasks === 1) {
+        // Final dependent rows filled the entire batchSize budget; parent deletes in the next pass.
+        expect(delta).toBe(batchSize);
+        expect(res.tasks).toBe(0);
+      } else {
+        expect(nextState.tasks).toBe(0);
+        expect(res.tasks).toBe(1);
+        deletedParentPasses += 1;
+      }
+      taskState = nextState;
+    }
+    expect(taskPasses).toBeGreaterThan(10);
+    expect(deletedParentPasses).toBe(1);
+
+    // Live tags and push subscription survived intact.
+    const [survivingTags] = await sql<{ count: string }[]>`
+      SELECT count(*)::text AS count FROM tags WHERE id = ANY(${liveTags.map((t) => t.id)}::uuid[])
+    `;
+    expect(Number(survivingTags!.count)).toBe(6);
+    const [survivingSub] = await sql<{ count: string }[]>`
+      SELECT count(*)::text AS count FROM push_subscriptions WHERE id = ${subId}
+    `;
+    expect(Number(survivingSub!.count)).toBe(1);
+
+    // --- 3. Single full purgeExpiredTrash call drains a multi-pass tag and task cleanly ---
+    const drainTag = (await (
+      await apiRequest(alice, 'POST', '/tags', { name: 'Full Drain Tag' })
+    ).json()) as TagDto;
+    expect((await apiRequest(alice, 'DELETE', `/tags/${drainTag.id}`)).status).toBe(200);
+    await db
+      .insert(taskTags)
+      .values(taggedTaskIds.slice(0, 9).map((taskId) => ({ taskId, tagId: drainTag.id })));
+
+    const drainTask = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Full drain task',
+      })
+    ).json()) as TaskDto;
+    await db.insert(taskCompletions).values(
+      Array.from({ length: 9 }, (_, i) => ({
+        id: uuidv7(),
+        taskId: drainTask.id,
+        occurrenceDate: `2026-02-${String(10 + i).padStart(2, '0')}`,
+        occurrenceTime: null,
+        completedAt: instantToDbTimestamp(t0.subtract({ hours: 24 * (10 - i) })),
+        completedBy: alice.id,
+        kind: 'completed',
+        revertsId: null,
+        snapshot: { taskVersion: i + 1 },
+      })),
+    );
+    expect((await apiRequest(alice, 'DELETE', `/tasks/${drainTask.id}`)).status).toBe(200);
+
+    const observedBatches: { stage: string; batchIndex: number }[] = [];
+    const fullDrainResult = await purgeExpiredTrash(db, purgeAt, {
+      batchSize,
+      testHooks: {
+        afterAdvisoryLock: ({ stage, batchIndex }) => {
+          if (stage === 'tasks' || stage === 'tags') {
+            observedBatches.push({ stage, batchIndex });
+          }
+        },
+      },
+    });
+    expect(fullDrainResult).toEqual({
+      subtasks: 0,
+      tasks: 1,
+      checklistItems: 0,
+      lists: 0,
+      folders: 0,
+      tags: 1,
+      skipped: false,
+    });
+    // 9 dependents + 1 parent = 10 rows at batchSize 4 -> at least 3 batch transactions per stage.
+    expect(observedBatches.filter((b) => b.stage === 'tasks').length).toBeGreaterThanOrEqual(3);
+    expect(observedBatches.filter((b) => b.stage === 'tags').length).toBeGreaterThanOrEqual(3);
+    expect((await countTagGraph(drainTag.id)).total).toBe(0);
+    expect((await countTaskGraph(drainTask.id)).total).toBe(0);
   });
 });
