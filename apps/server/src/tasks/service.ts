@@ -23,6 +23,7 @@ import {
   type CreateChecklistItemInput,
   type CreateReminderInput,
   type CreateTaskInput,
+  type DateFormat,
   type DeleteTaskResponse,
   type ListDto,
   type Me,
@@ -49,6 +50,7 @@ import {
   type UpdateChecklistItemInput,
   type UpdateReminderInput,
   type UpdateTaskInput,
+  type UserTheme,
 } from '@brinketask/core';
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
@@ -72,6 +74,7 @@ import { lockActiveListsForShare, lockOwnerTagsForShare } from '../org/service.j
 import {
   dbTimestampToInstant,
   formatDbTimestampIso,
+  formatWallClockHhMm,
   instantToDbTimestamp,
   isWithinUndoWindow,
   normalizeWallClockTime,
@@ -84,6 +87,7 @@ import {
   recomputeFloatingReminderJobsForUser,
   toCoreOccurrenceForReminder,
   toCoreReminderDefinition,
+  type RecomputeReminderJobsTestHooks,
   type Tx,
 } from './reminder-jobs.js';
 import type {
@@ -489,7 +493,11 @@ function matchesChecklistCreate(existing: ChecklistRow, input: CreateChecklistIt
   return true;
 }
 
-function matchesReminderCreate(existing: ReminderRow, input: CreateReminderInput): boolean {
+function matchesReminderCreate(
+  existing: ReminderRow,
+  input: CreateReminderInput,
+  defaultAlldayReminderTime: string,
+): boolean {
   if (existing.triggerType !== 'time') return false;
   if (input.kind === 'offset') {
     return (
@@ -498,7 +506,7 @@ function matchesReminderCreate(existing: ReminderRow, input: CreateReminderInput
       existing.atTime === null
     );
   }
-  const expectedAtTime = input.atTime !== null ? normalizeWallClockTime(input.atTime) : null;
+  const expectedAtTime = normalizeWallClockTime(input.atTime ?? defaultAlldayReminderTime);
   const existingAtTime = existing.atTime !== null ? normalizeWallClockTime(existing.atTime) : null;
   return (
     existing.offsetMinutes === null &&
@@ -1043,7 +1051,9 @@ export async function createTask(
               offsetMinutes: r.kind === 'offset' ? r.offsetMinutes : null,
               daysBefore: r.kind === 'allday' ? r.daysBefore : null,
               atTime:
-                r.kind === 'allday' && r.atTime !== null ? normalizeWallClockTime(r.atTime) : null,
+                r.kind === 'allday'
+                  ? normalizeWallClockTime(r.atTime ?? userSettings.defaultAlldayReminderTime)
+                  : null,
               createdAt: nowTs,
               updatedAt: nowTs,
               version: 1,
@@ -1380,8 +1390,8 @@ export async function updateTask(
                   offsetMinutes: r.kind === 'offset' ? r.offsetMinutes : null,
                   daysBefore: r.kind === 'allday' ? r.daysBefore : null,
                   atTime:
-                    r.kind === 'allday' && r.atTime !== null
-                      ? normalizeWallClockTime(r.atTime)
+                    r.kind === 'allday'
+                      ? normalizeWallClockTime(r.atTime ?? userSettings.defaultAlldayReminderTime)
                       : null,
                   createdAt: nowTs,
                   updatedAt: nowTs,
@@ -2388,6 +2398,8 @@ export async function snoozeReminder(
   now: Temporal.Instant,
 ): Promise<SnoozeReminderResponse> {
   return db.transaction(async (tx) => {
+    // Acquire `users FOR SHARE` before `tasks`/`reminder_jobs` to preserve the global lock order.
+    await readUserSettingsForShare(tx, userId);
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
     const [reminder] = await tx
@@ -2590,6 +2602,7 @@ export async function undoTaskCompletion(
   now: Temporal.Instant,
 ): Promise<UndoTaskResponse> {
   return db.transaction(async (tx) => {
+    const userSettings = await readUserSettingsForShare(tx, userId);
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
     const [completion] = await tx
@@ -2640,7 +2653,6 @@ export async function undoTaskCompletion(
       }
     }
 
-    const userSettings = await readUserSettingsForShare(tx, userId);
     const nowTs = instantToDbTimestamp(now);
     const nextTaskVersion = task.version + 1;
 
@@ -3072,8 +3084,8 @@ export async function createReminder(
 ): Promise<{ reminder: ReminderDto; taskVersion: number; created: boolean }> {
   try {
     return await db.transaction(async (tx) => {
-      const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
       const userSettings = await readUserSettingsForShare(tx, userId);
+      const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
       try {
         assertReminderCompatibleWithDateKind(
@@ -3090,7 +3102,7 @@ export async function createReminder(
           if (
             visible.reminder.taskId === task.id &&
             visible.reminder.deletedAt === null &&
-            matchesReminderCreate(visible.reminder, input)
+            matchesReminderCreate(visible.reminder, input, userSettings.defaultAlldayReminderTime)
           ) {
             return {
               reminder: toReminderDto(visible.reminder),
@@ -3122,8 +3134,8 @@ export async function createReminder(
           offsetMinutes: input.kind === 'offset' ? input.offsetMinutes : null,
           daysBefore: input.kind === 'allday' ? input.daysBefore : null,
           atTime:
-            input.kind === 'allday' && input.atTime !== null
-              ? normalizeWallClockTime(input.atTime)
+            input.kind === 'allday'
+              ? normalizeWallClockTime(input.atTime ?? userSettings.defaultAlldayReminderTime)
               : null,
           createdAt: nowTs,
           updatedAt: nowTs,
@@ -3156,6 +3168,7 @@ export async function createReminder(
       databaseErrorConstraint(error) === 'reminders_pkey'
     ) {
       return db.transaction(async (tx) => {
+        const userSettings = await readUserSettingsForShare(tx, userId);
         const visible = await findVisibleReminderById(tx, userId, input.id!);
         if (!visible) {
           throw notFound();
@@ -3163,7 +3176,7 @@ export async function createReminder(
         if (
           visible.reminder.taskId === taskId &&
           visible.reminder.deletedAt === null &&
-          matchesReminderCreate(visible.reminder, input)
+          matchesReminderCreate(visible.reminder, input, userSettings.defaultAlldayReminderTime)
         ) {
           return {
             reminder: toReminderDto(visible.reminder),
@@ -3187,8 +3200,8 @@ export async function updateReminder(
   now: Temporal.Instant,
 ): Promise<{ reminder: ReminderDto; taskVersion: number }> {
   return db.transaction(async (tx) => {
-    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
     const userSettings = await readUserSettingsForShare(tx, userId);
+    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
     const existing = await tx
       .select()
@@ -3218,8 +3231,8 @@ export async function updateReminder(
         offsetMinutes: input.kind === 'offset' ? input.offsetMinutes : null,
         daysBefore: input.kind === 'allday' ? input.daysBefore : null,
         atTime:
-          input.kind === 'allday' && input.atTime !== null
-            ? normalizeWallClockTime(input.atTime)
+          input.kind === 'allday'
+            ? normalizeWallClockTime(input.atTime ?? userSettings.defaultAlldayReminderTime)
             : null,
         updatedAt: nowTs,
         version: target.version + 1,
@@ -3256,8 +3269,8 @@ export async function deleteReminder(
   now: Temporal.Instant,
 ): Promise<{ id: string; deletedAt: string; taskVersion: number }> {
   return db.transaction(async (tx) => {
-    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
     const userSettings = await readUserSettingsForShare(tx, userId);
+    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
     const existing = await tx
       .select()
@@ -3296,7 +3309,29 @@ export async function deleteReminder(
 
 // --- Profile update (PATCH /me) -----------------------------------------------------------------
 
-export async function updateUserProfile(db: Db, userId: string, input: MeInput): Promise<Me> {
+export interface UpdateUserProfileTestHooks extends RecomputeReminderJobsTestHooks {
+  /** Test-only hook invoked right after locking `users FOR UPDATE`, before checking version or writing. */
+  readonly afterUserLocked?: () => Promise<void>;
+}
+
+/**
+ * Partially updates the authenticated user's preferences under a `users FOR UPDATE` row lock
+ * with optimistic concurrency (`version` -> `409 version_conflict`).
+ *
+ * - Changing `timeZone` recomputes `fire_at` for all pending non-snoozed `reminder_jobs` of the
+ *   user's floating datetime and all-day tasks in bounded set-based batches in the same transaction
+ *   (marking jobs > 1 h overdue as `expired` and logging them).
+ * - Changing `defaultAlldayReminderTime` only affects reminders created afterwards; existing
+ *   reminders keep their stored `at_time` and pending jobs.
+ */
+export async function updateUserProfile(
+  db: Db,
+  userId: string,
+  input: MeInput,
+  now: Temporal.Instant,
+  logger?: Logger,
+  testHooks?: UpdateUserProfileTestHooks,
+): Promise<Me> {
   return db.transaction(async (tx) => {
     const [existing] = await tx
       .select({
@@ -3305,7 +3340,12 @@ export async function updateUserProfile(db: Db, userId: string, input: MeInput):
         email: users.email,
         timeZone: users.timeZone,
         locale: users.locale,
+        weekStart: users.weekStart,
+        dateFormat: users.dateFormat,
+        timeFormat24h: users.timeFormat24h,
         defaultAlldayReminderTime: users.defaultAlldayReminderTime,
+        theme: users.theme,
+        version: users.version,
       })
       .from(users)
       .where(eq(users.id, userId))
@@ -3313,21 +3353,49 @@ export async function updateUserProfile(db: Db, userId: string, input: MeInput):
       .limit(1);
     if (!existing) throw notFound();
 
+    await testHooks?.afterUserLocked?.();
+
+    if (existing.version !== input.version) {
+      throw conflict('version_conflict', { currentVersion: existing.version });
+    }
+
     const nextTimeZone = input.timeZone ?? existing.timeZone;
     const nextLocale = input.locale ?? existing.locale;
+    const nextWeekStart = input.weekStart ?? existing.weekStart;
+    const nextDateFormat = (input.dateFormat ?? existing.dateFormat) as DateFormat;
+    const nextTimeFormat24h = input.timeFormat24h ?? existing.timeFormat24h;
+    const nextDefaultAlldayReminderTimeDb =
+      input.defaultAlldayReminderTime !== undefined
+        ? normalizeWallClockTime(input.defaultAlldayReminderTime)
+        : existing.defaultAlldayReminderTime;
+    const nextTheme = (input.theme ?? existing.theme) as UserTheme;
+    const nextVersion = existing.version + 1;
+    const nowTs = instantToDbTimestamp(now);
 
-    if (nextTimeZone !== existing.timeZone || nextLocale !== existing.locale) {
-      await tx
-        .update(users)
-        .set({ timeZone: nextTimeZone, locale: nextLocale })
-        .where(eq(users.id, userId));
-    }
+    await tx
+      .update(users)
+      .set({
+        timeZone: nextTimeZone,
+        locale: nextLocale,
+        weekStart: nextWeekStart,
+        dateFormat: nextDateFormat,
+        timeFormat24h: nextTimeFormat24h,
+        defaultAlldayReminderTime: nextDefaultAlldayReminderTimeDb,
+        theme: nextTheme,
+        updatedAt: nowTs,
+        version: nextVersion,
+      })
+      .where(eq(users.id, userId));
 
     if (nextTimeZone !== existing.timeZone) {
       await recomputeFloatingReminderJobsForUser(tx, {
         userId,
+        fromTimeZone: existing.timeZone,
         newTimeZone: nextTimeZone,
         defaultAlldayReminderTime: existing.defaultAlldayReminderTime,
+        now,
+        logger,
+        testHooks,
       });
     }
 
@@ -3337,6 +3405,12 @@ export async function updateUserProfile(db: Db, userId: string, input: MeInput):
       email: existing.email,
       timeZone: nextTimeZone,
       locale: nextLocale,
+      weekStart: nextWeekStart,
+      dateFormat: nextDateFormat,
+      timeFormat24h: nextTimeFormat24h,
+      defaultAlldayReminderTime: formatWallClockHhMm(nextDefaultAlldayReminderTimeDb),
+      theme: nextTheme,
+      version: nextVersion,
     };
   });
 }
