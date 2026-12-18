@@ -588,7 +588,10 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
           WHERE task_id = ${fixture.aliceOverdueTask.id} AND status = 'pending'
           LIMIT 1
         `;
-        const res = await request('PATCH', '/api/v1/me', { body: { timeZone: 'Asia/Tokyo' } });
+        const bobMe = await request('GET', '/api/v1/me');
+        const res = await request('PATCH', '/api/v1/me', {
+          body: { version: (bobMe.json as { version: number }).version, timeZone: 'Asia/Tokyo' },
+        });
         expect(res.status).toBe(200);
         expect((res.json as { timeZone: string }).timeZone).toBe('Asia/Tokyo');
 
