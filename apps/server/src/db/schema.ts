@@ -65,11 +65,18 @@ export const users = pgTable(
     defaultAlldayReminderTime: time('default_allday_reminder_time').notNull().default('06:00'),
     theme: text('theme').notNull().default('system'),
     lastLoginAt: timestamptz('last_login_at'),
+    updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+    version: integer('version').notNull().default(1),
   },
   (t) => [
     uniqueIndex('users_oidc_issuer_oidc_subject_key').on(t.oidcIssuer, t.oidcSubject),
     check('users_week_start_check', sql`${t.weekStart} BETWEEN 1 AND 7`),
+    check(
+      'users_date_format_check',
+      sql`${t.dateFormat} IN ('dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd')`,
+    ),
     check('users_theme_check', sql`${t.theme} IN ('system', 'light', 'dark')`),
+    check('users_version_check', sql`${t.version} >= 1`),
   ],
 );
 

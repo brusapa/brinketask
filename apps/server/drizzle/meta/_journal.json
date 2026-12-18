@@ -50,6 +50,13 @@
       "when": 1797260651271,
       "tag": "0006_search_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797627952505,
+      "tag": "0007_user_preferences_version",
+      "breakpoints": true
     }
   ]
 }

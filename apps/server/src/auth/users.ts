@@ -45,6 +45,7 @@ async function upsert(
       displayName: identity.displayName,
       timeZone: options.defaultTimeZone,
       lastLoginAt: options.now,
+      updatedAt: options.now,
     })
     .onConflictDoUpdate({
       target: [users.oidcIssuer, users.oidcSubject],

@@ -39,7 +39,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     const rows = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
     `;
-    expect(rows[0]?.count).toBe(7);
+    expect(rows[0]?.count).toBe(8);
   });
 
   it('applies migrations cleanly on an empty database and upgrades from 0003 with existing data', async () => {
@@ -84,7 +84,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await emptySql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(7);
+        expect(countRow?.count).toBe(8);
         const tables = await emptySql<{ table_name: string }[]>`
           SELECT table_name FROM information_schema.tables
           WHERE table_schema = 'public'
@@ -160,7 +160,12 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await upgradeSql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(7);
+        expect(countRow?.count).toBe(8);
+        const [existingUser] = await upgradeSql<{ version: number; updated_at: Date }[]>`
+          SELECT version, updated_at FROM users WHERE id = ${userId}
+        `;
+        expect(existingUser?.version).toBe(1);
+        expect(existingUser?.updated_at).toBeInstanceOf(Date);
         const [existingJob] = await upgradeSql<{ id: string; status: string }[]>`
           SELECT id, status FROM reminder_jobs WHERE id = ${jobId}
         `;
