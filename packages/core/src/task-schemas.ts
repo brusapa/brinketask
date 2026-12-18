@@ -79,12 +79,23 @@ export const checklistItemTextSchema = z
 
 // --- Checklist inputs ---------------------------------------------------------------------------
 
+const inlineChecklistItemInputSchema = z.strictObject(
+  {
+    id: uuidv7Schema.optional(),
+    text: checklistItemTextSchema,
+    checked: z.boolean({ error: 'invalid_checked' }).optional().default(false),
+    sortKey: sortKeySchema.optional(),
+  },
+  { error: strictObjectError('invalid_checklist_item') },
+);
+
 export const createChecklistItemInputSchema = z.strictObject(
   {
     id: uuidv7Schema.optional(),
     text: checklistItemTextSchema,
     checked: z.boolean({ error: 'invalid_checked' }).optional().default(false),
     sortKey: sortKeySchema.optional(),
+    taskVersion: versionSchema.optional(),
   },
   { error: strictObjectError('invalid_checklist_item') },
 );
@@ -111,6 +122,7 @@ export const reorderChecklistInputSchema = z.strictObject(
       .array(uuidSchema, { error: 'invalid_item_ids' })
       .min(1, { error: 'invalid_item_ids' })
       .refine((ids) => new Set(ids).size === ids.length, { error: 'duplicate_item_ids' }),
+    taskVersion: versionSchema.optional(),
   },
   { error: strictObjectError('invalid_reorder_input') },
 );
@@ -118,11 +130,37 @@ export type ReorderChecklistInput = z.infer<typeof reorderChecklistInputSchema>;
 
 // --- Reminder CRUD inputs -----------------------------------------------------------------------
 
+const inlineOffsetReminderInputSchema = z.strictObject(
+  {
+    id: uuidv7Schema.optional(),
+    kind: offsetReminderInputSchema.shape.kind,
+    offsetMinutes: offsetReminderInputSchema.shape.offsetMinutes,
+  },
+  { error: strictObjectError('invalid_reminder') },
+);
+
+const inlineAllDayReminderInputSchema = z.strictObject(
+  {
+    id: uuidv7Schema.optional(),
+    kind: allDayReminderInputSchema.shape.kind,
+    daysBefore: allDayReminderInputSchema.shape.daysBefore,
+    atTime: allDayReminderInputSchema.shape.atTime,
+  },
+  { error: strictObjectError('invalid_reminder') },
+);
+
+const inlineReminderInputSchema = z.discriminatedUnion(
+  'kind',
+  [inlineOffsetReminderInputSchema, inlineAllDayReminderInputSchema],
+  { error: 'invalid_reminder_kind' },
+);
+
 const createOffsetReminderInputSchema = z.strictObject(
   {
     id: uuidv7Schema.optional(),
     kind: offsetReminderInputSchema.shape.kind,
     offsetMinutes: offsetReminderInputSchema.shape.offsetMinutes,
+    taskVersion: versionSchema.optional(),
   },
   { error: strictObjectError('invalid_reminder') },
 );
@@ -133,6 +171,7 @@ const createAllDayReminderInputSchema = z.strictObject(
     kind: allDayReminderInputSchema.shape.kind,
     daysBefore: allDayReminderInputSchema.shape.daysBefore,
     atTime: allDayReminderInputSchema.shape.atTime,
+    taskVersion: versionSchema.optional(),
   },
   { error: strictObjectError('invalid_reminder') },
 );
@@ -188,11 +227,11 @@ const createTaskRawSchema = z.strictObject(
     rrule: z.string({ error: 'invalid_rrule' }).nullable().optional().default(null),
     repeatFrom: repeatFromSchema.nullable().optional().default(null),
     checklist: z
-      .array(createChecklistItemInputSchema, { error: 'invalid_checklist' })
+      .array(inlineChecklistItemInputSchema, { error: 'invalid_checklist' })
       .max(MAX_CHECKLIST_ITEMS_ON_CREATE, { error: 'too_many_checklist_items' })
       .optional(),
     reminders: z
-      .array(createReminderInputSchema, { error: 'invalid_reminders' })
+      .array(inlineReminderInputSchema, { error: 'invalid_reminders' })
       .max(MAX_REMINDERS_PER_TASK, { error: 'too_many_reminders' })
       .optional(),
     tagIds: tagIdsInputSchema.optional(),

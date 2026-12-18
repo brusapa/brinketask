@@ -95,8 +95,11 @@ export async function parseJsonBody<T>(c: Context<AppEnv>, schema: z.ZodType<T>)
   return parsed.data;
 }
 
-export async function parseOptionalDeleteVersion(c: Context<AppEnv>): Promise<number | undefined> {
-  const queryVersion = c.req.query('version');
+async function parseOptionalDeleteVersionParam(
+  c: Context<AppEnv>,
+  field: 'version' | 'taskVersion',
+): Promise<number | undefined> {
+  const queryVersion = c.req.query(field);
   if (queryVersion !== undefined) {
     if (!/^\d+$/.test(queryVersion)) {
       throw badRequest('invalid_version');
@@ -124,14 +127,24 @@ export async function parseOptionalDeleteVersion(c: Context<AppEnv>): Promise<nu
     }
     const keys = Object.keys(raw);
     if (keys.length === 0) return undefined;
-    if (keys.length > 1 || !('version' in raw)) {
+    if (keys.length > 1 || !Object.hasOwn(raw, field)) {
       throw badRequest('unknown_field');
     }
-    const parsed = versionSchema.safeParse((raw as { version?: unknown }).version);
+    const parsed = versionSchema.safeParse((raw as Record<string, unknown>)[field]);
     if (!parsed.success) throw badRequest('invalid_version');
     return parsed.data;
   }
   return undefined;
+}
+
+export async function parseOptionalDeleteVersion(c: Context<AppEnv>): Promise<number | undefined> {
+  return parseOptionalDeleteVersionParam(c, 'version');
+}
+
+export async function parseOptionalDeleteTaskVersion(
+  c: Context<AppEnv>,
+): Promise<number | undefined> {
+  return parseOptionalDeleteVersionParam(c, 'taskVersion');
 }
 
 export function parseSortQuery(c: Context<AppEnv>): TaskSortMode {
@@ -377,7 +390,8 @@ export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<A
     const userId = requireUserId(c);
     const taskId = parseUuidParam(c.req.param('id'));
     const itemId = parseUuidParam(c.req.param('itemId'));
-    const result = await deleteChecklistItem(db, userId, taskId, itemId, now());
+    const taskVersion = await parseOptionalDeleteTaskVersion(c);
+    const result = await deleteChecklistItem(db, userId, taskId, itemId, { taskVersion }, now());
     return c.json(result, 200);
   });
 
@@ -410,7 +424,8 @@ export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<A
     const userId = requireUserId(c);
     const taskId = parseUuidParam(c.req.param('id'));
     const reminderId = parseUuidParam(c.req.param('reminderId'));
-    const result = await deleteReminder(db, userId, taskId, reminderId, now());
+    const taskVersion = await parseOptionalDeleteTaskVersion(c);
+    const result = await deleteReminder(db, userId, taskId, reminderId, { taskVersion }, now());
     return c.json(result, 200);
   });
 

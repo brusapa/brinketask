@@ -20,6 +20,7 @@ import {
   advanceOrCompleteTaskInTx,
   NeedsAppForOpenSubtasksError,
   snoozeFromJobInTx,
+  visibleTaskCondition,
 } from '../tasks/service.js';
 
 export const ACTION_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
@@ -120,14 +121,7 @@ export async function executeNotificationAction(
         .where(eq(reminderJobs.id, meta.jobId))
         .limit(1);
 
-      const membershipCondition = sql`EXISTS (
-        SELECT 1 FROM list_members lm
-        JOIN lists l ON l.id = lm.list_id
-        WHERE lm.list_id = ${tasks.listId}
-          AND lm.user_id = ${meta.userId}
-          AND lm.role <> 'viewer'
-          AND l.deleted_at IS NULL
-      )`;
+      const membershipCondition = visibleTaskCondition(meta.userId, { requireWrite: true });
 
       let lockedTask: typeof tasks.$inferSelect | null = null;
       if (jobMeta && jobMeta.userId === meta.userId) {
