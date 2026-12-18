@@ -90,6 +90,12 @@ async function workspace(
         displayName: null,
         timeZone: 'UTC',
         locale: 'en',
+        weekStart: 1,
+        dateFormat: 'dd/MM/yyyy',
+        timeFormat24h: true,
+        defaultAlldayReminderTime: '06:00',
+        theme: 'system',
+        version: 1,
       });
     if (path === '/api/v1/folders')
       return Response.json({
@@ -276,6 +282,12 @@ it('creates from resolved chips in the profile zone and preserves unknown shortc
             email: null,
             timeZone: 'Europe/Madrid',
             locale: 'en',
+            weekStart: 1,
+            dateFormat: 'dd/MM/yyyy',
+            timeFormat24h: true,
+            defaultAlldayReminderTime: '06:00',
+            theme: 'system',
+            version: 1,
           })
         : undefined,
   );
@@ -1914,6 +1926,12 @@ function madridProfile() {
     displayName: null,
     timeZone: 'Europe/Madrid',
     locale: 'en-GB',
+    weekStart: 1,
+    dateFormat: 'dd/MM/yyyy',
+    timeFormat24h: true,
+    defaultAlldayReminderTime: '06:00',
+    theme: 'system',
+    version: 1,
   });
 }
 

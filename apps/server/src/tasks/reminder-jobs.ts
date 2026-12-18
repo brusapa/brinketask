@@ -3,14 +3,30 @@ import {
   computeReminderFireAt,
   parseIsoPlainDate,
   parseIsoPlainTime,
+  REMINDER_EXPIRY_MINUTES,
   type OccurrenceForReminder,
   type ReminderDefinition,
   type TaskDateKind,
 } from '@brinketask/core';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { notificationDeliveries, reminderJobs, reminders, tasks } from '../db/schema.js';
+import { notificationDeliveries, reminderJobs } from '../db/schema.js';
+import type { Logger } from '../logger.js';
 import { instantToDbTimestamp, normalizeWallClockTime } from './clock.js';
+
+export const RECOMPUTE_BATCH_SIZE = 1000;
+const EXPIRED_LOG_SAMPLE_LIMIT = 50;
+
+export interface RecomputeReminderJobsTestHooks {
+  /** Test-only hook invoked after candidate pending jobs are locked `FOR UPDATE`, before batched updates execute. */
+  readonly afterJobsLocked?: () => Promise<void>;
+}
+
+export interface RecomputeReminderJobsResult {
+  readonly updatedCount: number;
+  readonly expiredCount: number;
+  readonly batches: number;
+}
 
 export type Tx = Pick<Db, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 
@@ -204,74 +220,160 @@ export async function materializeReminderJobsForTask(
 }
 
 /**
- * Recomputes `fire_at` in place for all pending non-snoozed `reminder_jobs` belonging to floating
- * tasks (`tasks.time_zone IS NULL`, covering both floating datetime and all-day tasks) of `userId`
- * after the user changes `users.time_zone`. Pinned tasks (`tasks.time_zone IS NOT NULL`) are left
- * untouched. Must run inside the same transaction as the `users.time_zone` update.
+ * Recomputes `fire_at` in bounded set-based batches for all pending non-snoozed `reminder_jobs`
+ * belonging to floating datetime and all-day tasks (`tasks.time_zone IS NULL`) of `userId` after
+ * `users.time_zone` changes. Must run inside the same transaction as the `users` `FOR UPDATE` row
+ * lock.
+ *
+ * Rules:
+ * - Pinned tasks (`tasks.time_zone IS NOT NULL`), non-pending jobs (`dispatching`/`done`/`cancelled`/
+ *   `expired`), and snooze children (`snoozed_from_job_id IS NOT NULL` — preserving relative offsets
+ *   for `10m`/`1h` snoozes, with `tomorrow` snoozes remaining frozen instants computed at snooze
+ *   time) are left untouched.
+ * - DST uses Temporal `disambiguation: 'compatible'` via `@brinketask/core`'s `computeReminderFireAt`.
+ * - Jobs whose recomputed `fire_at` lands strictly more than `REMINDER_EXPIRY_MINUTES` (1 h) before
+ *   `now` are transitioned to `status = 'expired'` (with `claimed_at = now`, never silently dropped)
+ *   and logged; jobs < 1 h late stay `status = 'pending'` so the scheduler dispatches them on its
+ *   next tick.
+ * - Acquires `FOR UPDATE OF rj` ordered by `rj.id ASC` (respecting the global `users -> reminder_jobs`
+ *   lock order) and applies batched `UPDATE ... FROM jsonb_to_recordset(...)` statements fenced on
+ *   `rj.status = 'pending'`, avoiding per-row round trips.
  */
 export async function recomputeFloatingReminderJobsForUser(
   tx: Tx,
   params: {
     readonly userId: string;
+    readonly fromTimeZone: string;
     readonly newTimeZone: string;
     readonly defaultAlldayReminderTime: string;
+    readonly now: Temporal.Instant;
+    readonly logger?: Logger | undefined;
+    readonly testHooks?: RecomputeReminderJobsTestHooks | undefined;
   },
-): Promise<number> {
-  const { userId, newTimeZone, defaultAlldayReminderTime } = params;
+): Promise<RecomputeReminderJobsResult> {
+  const { userId, fromTimeZone, newTimeZone, defaultAlldayReminderTime, now, logger, testHooks } =
+    params;
   const defaultTime = parseIsoPlainTime(defaultAlldayReminderTime);
+  const expiryCutoff = now.subtract({ minutes: REMINDER_EXPIRY_MINUTES });
+  const nowIso = now.toString();
 
-  const pendingRows = await tx
-    .select({
-      jobId: reminderJobs.id,
-      occurrenceDate: reminderJobs.occurrenceDate,
-      occurrenceTime: reminderJobs.occurrenceTime,
-      dateKind: tasks.dateKind,
-      reminderId: reminders.id,
-      triggerType: reminders.triggerType,
-      offsetMinutes: reminders.offsetMinutes,
-      daysBefore: reminders.daysBefore,
-      atTime: reminders.atTime,
-    })
-    .from(reminderJobs)
-    .innerJoin(tasks, eq(tasks.id, reminderJobs.taskId))
-    .innerJoin(reminders, eq(reminders.id, reminderJobs.reminderId))
-    .where(
-      and(
-        eq(reminderJobs.userId, userId),
-        eq(reminderJobs.status, 'pending'),
-        isNull(reminderJobs.snoozedFromJobId),
-        isNull(tasks.deletedAt),
-        eq(tasks.status, 'open'),
-        isNull(tasks.timeZone),
-        isNull(reminders.deletedAt),
-      ),
-    );
+  const pendingRows = await tx.execute<{
+    job_id: string;
+    occurrence_date: string;
+    occurrence_time: string | null;
+    date_kind: string;
+    reminder_id: string;
+    trigger_type: string;
+    offset_minutes: number | null;
+    days_before: number | null;
+    at_time: string | null;
+  }>(sql`
+    SELECT
+      rj.id AS job_id,
+      rj.occurrence_date::text AS occurrence_date,
+      rj.occurrence_time::text AS occurrence_time,
+      t.date_kind,
+      r.id AS reminder_id,
+      r.trigger_type,
+      r.offset_minutes,
+      r.days_before,
+      r.at_time::text AS at_time
+    FROM reminder_jobs rj
+    JOIN tasks t ON t.id = rj.task_id
+    JOIN reminders r ON r.id = rj.reminder_id
+    WHERE rj.user_id = ${userId}
+      AND rj.status = 'pending'
+      AND rj.handled_at IS NULL
+      AND rj.snoozed_from_job_id IS NULL
+      AND t.deleted_at IS NULL
+      AND t.status = 'open'
+      AND t.time_zone IS NULL
+      AND t.date_kind IN ('allday', 'datetime')
+      AND r.deleted_at IS NULL
+      AND r.trigger_type = 'time'
+    ORDER BY rj.id ASC
+    FOR UPDATE OF rj
+  `);
 
-  let updated = 0;
+  await testHooks?.afterJobsLocked?.();
+
+  if (pendingRows.length === 0) {
+    return { updatedCount: 0, expiredCount: 0, batches: 0 };
+  }
+
+  interface RecomputeRow {
+    readonly id: string;
+    readonly fire_at: string;
+    readonly expired: boolean;
+  }
+
+  const updates: RecomputeRow[] = [];
+  const expiredJobIds: string[] = [];
+
   for (const row of pendingRows) {
-    if (row.triggerType !== 'time') continue;
     const occurrence = toCoreOccurrenceForReminder({
-      dateKind: row.dateKind,
-      dueDate: row.occurrenceDate,
-      dueTime: row.occurrenceTime,
+      dateKind: row.date_kind,
+      dueDate: row.occurrence_date,
+      dueTime: row.occurrence_time,
       timeZone: null,
     });
     const def = toCoreReminderDefinition({
-      id: row.reminderId,
-      triggerType: row.triggerType,
-      offsetMinutes: row.offsetMinutes,
-      daysBefore: row.daysBefore,
-      atTime: row.atTime,
+      id: row.reminder_id,
+      triggerType: row.trigger_type,
+      offsetMinutes: row.offset_minutes,
+      daysBefore: row.days_before,
+      atTime: row.at_time,
     });
     const newFireAt = computeReminderFireAt(occurrence, def, {
       userTimeZone: newTimeZone,
       defaultAllDayReminderTime: defaultTime,
     });
-    await tx
-      .update(reminderJobs)
-      .set({ fireAt: instantToDbTimestamp(newFireAt) })
-      .where(eq(reminderJobs.id, row.jobId));
-    updated += 1;
+    const isExpired = Temporal.Instant.compare(newFireAt, expiryCutoff) < 0;
+    updates.push({
+      id: row.job_id,
+      fire_at: newFireAt.toString(),
+      expired: isExpired,
+    });
+    if (isExpired) {
+      expiredJobIds.push(row.job_id);
+    }
   }
-  return updated;
+
+  let batches = 0;
+  for (let offset = 0; offset < updates.length; offset += RECOMPUTE_BATCH_SIZE) {
+    const batch = updates.slice(offset, offset + RECOMPUTE_BATCH_SIZE);
+    await tx.execute(sql`
+      UPDATE reminder_jobs AS rj
+      SET fire_at = v.fire_at,
+          status = CASE WHEN v.expired THEN 'expired' ELSE rj.status END,
+          claimed_at = CASE WHEN v.expired THEN ${nowIso}::timestamptz ELSE rj.claimed_at END,
+          claim_expires_at = CASE WHEN v.expired THEN NULL ELSE rj.claim_expires_at END
+      FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb)
+        AS v(id uuid, fire_at timestamptz, expired boolean)
+      WHERE rj.id = v.id
+        AND rj.status = 'pending'
+        AND rj.handled_at IS NULL
+    `);
+    batches += 1;
+  }
+
+  if (expiredJobIds.length > 0) {
+    logger?.info(
+      {
+        userId,
+        fromTimeZone,
+        toTimeZone: newTimeZone,
+        expiredCount: expiredJobIds.length,
+        jobIds: expiredJobIds.slice(0, EXPIRED_LOG_SAMPLE_LIMIT),
+        truncated: expiredJobIds.length > EXPIRED_LOG_SAMPLE_LIMIT,
+      },
+      'reminder jobs expired after profile time zone change (overdue by more than 1 hour)',
+    );
+  }
+
+  return {
+    updatedCount: updates.length,
+    expiredCount: expiredJobIds.length,
+    batches,
+  };
 }

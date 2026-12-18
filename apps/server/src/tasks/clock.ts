@@ -39,6 +39,14 @@ export function normalizeWallClockTime(value: string): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+/** Formats a wall-clock time string (`HH:MM` or `HH:MM:SS`) as canonical `HH:MM`. */
+export function formatWallClockHhMm(value: string): string {
+  const plain = parseIsoPlainTime(value);
+  const hh = String(plain.hour).padStart(2, '0');
+  const mm = String(plain.minute).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 /**
  * Checks whether `now` is still within `UNDO_WINDOW_SECONDS` after `recordedAt` (inclusive).
  */

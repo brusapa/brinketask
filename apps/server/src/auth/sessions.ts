@@ -1,7 +1,9 @@
+import type { DateFormat, UserTheme } from '@brinketask/core';
 import { and, eq, lte } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { dbOperation } from '../db/errors.js';
 import { sessions, users } from '../db/schema.js';
+import { formatWallClockHhMm } from '../tasks/clock.js';
 import {
   bumpSessionTimes,
   DEFAULT_SESSION_POLICY,
@@ -19,6 +21,12 @@ export interface SessionUser {
   email: string | null;
   timeZone: string;
   locale: string;
+  weekStart: number;
+  dateFormat: DateFormat;
+  timeFormat24h: boolean;
+  defaultAlldayReminderTime: string;
+  theme: UserTheme;
+  version: number;
 }
 
 export interface ResolvedSession {
@@ -79,6 +87,12 @@ export async function resolveSession(
           email: users.email,
           timeZone: users.timeZone,
           locale: users.locale,
+          weekStart: users.weekStart,
+          dateFormat: users.dateFormat,
+          timeFormat24h: users.timeFormat24h,
+          defaultAlldayReminderTime: users.defaultAlldayReminderTime,
+          theme: users.theme,
+          version: users.version,
         },
       })
       .from(sessions)
@@ -101,7 +115,22 @@ export async function resolveSession(
         .where(and(eq(sessions.id, id), lte(sessions.lastSeenAt, cutoff))),
     );
   }
-  return { id, user: row.user };
+  return {
+    id,
+    user: {
+      id: row.user.id,
+      displayName: row.user.displayName,
+      email: row.user.email,
+      timeZone: row.user.timeZone,
+      locale: row.user.locale,
+      weekStart: row.user.weekStart,
+      dateFormat: row.user.dateFormat as DateFormat,
+      timeFormat24h: row.user.timeFormat24h,
+      defaultAlldayReminderTime: formatWallClockHhMm(row.user.defaultAlldayReminderTime),
+      theme: row.user.theme as UserTheme,
+      version: row.user.version,
+    },
+  };
 }
 
 /** Deletes expired sessions (`expires_at` is never later than `absolute_expires_at`). */

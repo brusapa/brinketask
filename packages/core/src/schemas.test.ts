@@ -50,48 +50,166 @@ describe('Zod schemas (stable error codes, zero English UI strings)', () => {
     expectErrorCodes(regionTimeZoneSchema.safeParse(123), ['invalid_time_zone']);
   });
 
-  it('meResponseSchema accepts timeZone as a plain non-empty string while meInputSchema validates via regionTimeZoneSchema', () => {
-    const parsedResponse = meResponseSchema.parse({
+  it('meResponseSchema accepts timeZone/locale as plain non-empty strings while meInputSchema validates preferences strictly', () => {
+    const baseMe = {
       id: '01950000-0000-7000-8000-000000000001',
       displayName: 'Bruno',
       email: 'bruno@example.test',
       timeZone: 'Future/New_Zone',
       locale: 'en',
-    });
+      weekStart: 1,
+      dateFormat: 'dd/MM/yyyy' as const,
+      timeFormat24h: true,
+      defaultAlldayReminderTime: '06:00',
+      theme: 'system' as const,
+      version: 1,
+    };
+
+    const parsedResponse = meResponseSchema.parse(baseMe);
     expect(parsedResponse.timeZone).toBe('Future/New_Zone');
+    expect(parsedResponse.dateFormat).toBe('dd/MM/yyyy');
+    expect(parsedResponse.version).toBe(1);
     expect(meSchema).toBe(meResponseSchema);
 
-    // Does not rewrite server-returned zone identifiers
+    // Does not rewrite server-returned zone identifiers or reject future locales on read
     expect(
       meResponseSchema.parse({
-        id: '01950000-0000-7000-8000-000000000001',
+        ...baseMe,
         displayName: null,
         email: null,
         timeZone: 'Asia/Calcutta',
-        locale: 'en',
-      }).timeZone,
-    ).toBe('Asia/Calcutta');
+        locale: 'en-GB',
+        weekStart: 7,
+        dateFormat: 'yyyy-MM-dd',
+        timeFormat24h: false,
+        defaultAlldayReminderTime: '23:59',
+        theme: 'dark',
+        version: 4,
+      }),
+    ).toMatchObject({
+      timeZone: 'Asia/Calcutta',
+      locale: 'en-GB',
+      weekStart: 7,
+      dateFormat: 'yyyy-MM-dd',
+      timeFormat24h: false,
+      defaultAlldayReminderTime: '23:59',
+      theme: 'dark',
+      version: 4,
+    });
 
-    // Empty string is still rejected
+    // Accepts unknown future dateFormat, theme, and weekStart values on read so older clients stay compatible
     expect(
-      meResponseSchema.safeParse({
-        id: '01950000-0000-7000-8000-000000000001',
-        displayName: null,
-        email: null,
-        timeZone: '',
-        locale: 'en',
-      }).success,
+      meResponseSchema.parse({
+        ...baseMe,
+        dateFormat: 'dd.MM.yyyy',
+        theme: 'high-contrast',
+        weekStart: 'auto',
+      }),
+    ).toMatchObject({
+      dateFormat: 'dd.MM.yyyy',
+      theme: 'high-contrast',
+      weekStart: 'auto',
+    });
+    expect(
+      meResponseSchema.parse({
+        ...baseMe,
+        weekStart: 0,
+      }).weekStart,
+    ).toBe(0);
+
+    // Empty strings or malformed defaultAlldayReminderTime / non-integer weekStart are rejected on response
+    expect(meResponseSchema.safeParse({ ...baseMe, timeZone: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, dateFormat: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, theme: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, weekStart: '' }).success).toBe(false);
+    expect(meResponseSchema.safeParse({ ...baseMe, weekStart: 1.5 }).success).toBe(false);
+    expect(
+      meResponseSchema.safeParse({ ...baseMe, defaultAlldayReminderTime: '06:00:00' }).success,
     ).toBe(false);
 
-    // Input schema validates and canonicalizes timeZone with regionTimeZoneSchema
-    expect(meInputSchema.parse({ timeZone: 'Asia/Calcutta', locale: 'es' })).toEqual({
+    // Input schema validates and canonicalizes timeZone and every preference field
+    expect(
+      meInputSchema.parse({
+        version: 1,
+        timeZone: 'Asia/Calcutta',
+        locale: 'en',
+        weekStart: 7,
+        dateFormat: 'MM/dd/yyyy',
+        timeFormat24h: false,
+        defaultAlldayReminderTime: '08:30',
+        theme: 'light',
+      }),
+    ).toEqual({
+      version: 1,
       timeZone: 'Asia/Kolkata',
-      locale: 'es',
+      locale: 'en',
+      weekStart: 7,
+      dateFormat: 'MM/dd/yyyy',
+      timeFormat24h: false,
+      defaultAlldayReminderTime: '08:30',
+      theme: 'light',
     });
-    expectErrorCodes(meInputSchema.safeParse({ timeZone: '+01:00' }), ['invalid_time_zone']);
-    expectErrorCodes(meInputSchema.safeParse({ timeZone: 'SystemV/EST5' }), ['invalid_time_zone']);
-    expectErrorCodes(meInputSchema.safeParse({ locale: '' }), ['invalid_locale']);
-    expectErrorCodes(meInputSchema.safeParse({ timezone: 'Europe/Madrid' }), ['unknown_field']);
+
+    // Partial updates with version succeed
+    expect(meInputSchema.parse({ version: 2, theme: 'dark' })).toEqual({
+      version: 2,
+      theme: 'dark',
+    });
+    expect(meInputSchema.parse({ version: 3, dateFormat: 'yyyy-MM-dd' })).toEqual({
+      version: 3,
+      dateFormat: 'yyyy-MM-dd',
+    });
+
+    // Validation errors emit stable snake_case error codes only
+    expectErrorCodes(meInputSchema.safeParse({ timeZone: 'Europe/Madrid' }), ['invalid_version']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 0, theme: 'dark' }), ['invalid_version']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1.5, theme: 'dark' }), ['invalid_version']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1 }), ['empty_patch']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, timeZone: '+01:00' }), [
+      'invalid_time_zone',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, timeZone: 'SystemV/EST5' }), [
+      'invalid_time_zone',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, locale: '' }), ['invalid_locale']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, locale: 'es' }), ['invalid_locale']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, weekStart: 0 }), ['invalid_week_start']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, weekStart: 8 }), ['invalid_week_start']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, weekStart: 1.5 }), [
+      'invalid_week_start',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, weekStart: 'auto' }), [
+      'invalid_week_start',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, dateFormat: 'DD/MM/YYYY' }), [
+      'invalid_date_format',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, dateFormat: 'dd.MM.yyyy' }), [
+      'invalid_date_format',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, timeFormat24h: 'yes' }), [
+      'invalid_time_format_24h',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, defaultAlldayReminderTime: '6:00' }), [
+      'invalid_default_allday_reminder_time',
+    ]);
+    expectErrorCodes(
+      meInputSchema.safeParse({ version: 1, defaultAlldayReminderTime: '06:00:00' }),
+      ['invalid_default_allday_reminder_time'],
+    );
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, defaultAlldayReminderTime: '24:00' }), [
+      'invalid_default_allday_reminder_time',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, theme: 'blue' }), ['invalid_theme']);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, theme: 'high-contrast' }), [
+      'invalid_theme',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, timezone: 'Europe/Madrid' }), [
+      'unknown_field',
+    ]);
+    expectErrorCodes(meInputSchema.safeParse({ version: 1, email: 'a@example.com' }), [
+      'unknown_field',
+    ]);
     expectErrorCodes(meInputSchema.safeParse(null), ['invalid_me_input']);
   });
 

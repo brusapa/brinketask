@@ -150,6 +150,12 @@ export function createApp({
       email: user.email,
       timeZone: user.timeZone,
       locale: user.locale,
+      weekStart: user.weekStart,
+      dateFormat: user.dateFormat,
+      timeFormat24h: user.timeFormat24h,
+      defaultAlldayReminderTime: user.defaultAlldayReminderTime,
+      theme: user.theme,
+      version: user.version,
     } satisfies Me);
   });
   if (auth) {

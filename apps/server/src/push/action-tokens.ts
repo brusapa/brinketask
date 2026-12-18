@@ -12,6 +12,7 @@ import {
   notificationDeliveries,
   reminderJobs,
   tasks,
+  users,
 } from '../db/schema.js';
 import { instantToDbTimestamp } from '../tasks/clock.js';
 import { ApiError, badRequest } from '../tasks/errors.js';
@@ -113,7 +114,14 @@ export async function executeNotificationAction(
         throw badRequest('unsupported_action');
       }
 
-      // 2. Acquire locks in global hierarchy: parent task -> task -> reminder_jobs.
+      // 2. Acquire locks in global hierarchy: users -> parent task -> task -> reminder_jobs.
+      await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, meta.userId))
+        .for('share')
+        .limit(1);
+
       const [jobMeta] = await tx
         .select({ taskId: reminderJobs.taskId, userId: reminderJobs.userId })
         .from(reminderJobs)

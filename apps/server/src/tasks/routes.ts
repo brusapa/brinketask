@@ -209,7 +209,7 @@ export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<A
   router.patch('/me', async (c) => {
     const userId = requireUserId(c);
     const input = await parseJsonBody(c, meInputSchema);
-    const updated = await updateUserProfile(db, userId, input);
+    const updated = await updateUserProfile(db, userId, input, now(), logger);
     return c.json(updated, 200);
   });
 
