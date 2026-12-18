@@ -29,6 +29,7 @@ describe('loadConfig', () => {
       publicUrl: undefined,
       migrate: true,
       logLevel: 'info',
+      purgeIntervalMs: 900_000,
     });
   });
 
@@ -212,6 +213,20 @@ describe('loadConfig', () => {
     it('parses BRINKETASK_SCHEDULER=false', () => {
       const config = loadConfig({ DATABASE_URL: databaseUrl, BRINKETASK_SCHEDULER: 'false' });
       expect(config.scheduler).toBe(false);
+    });
+
+    it('parses and validates BRINKETASK_PURGE_INTERVAL_SECONDS', () => {
+      expect(
+        loadConfig({ DATABASE_URL: databaseUrl, BRINKETASK_PURGE_INTERVAL_SECONDS: '300' })
+          .purgeIntervalMs,
+      ).toBe(300_000);
+      expect(
+        configError({ DATABASE_URL: databaseUrl, BRINKETASK_PURGE_INTERVAL_SECONDS: '5' }).message,
+      ).toContain('BRINKETASK_PURGE_INTERVAL_SECONDS');
+      expect(
+        configError({ DATABASE_URL: databaseUrl, BRINKETASK_PURGE_INTERVAL_SECONDS: '90000' })
+          .message,
+      ).toContain('BRINKETASK_PURGE_INTERVAL_SECONDS');
     });
 
     it('parses complete VAPID settings and supports BRINKETASK_VAPID_PRIVATE_KEY_FILE', () => {

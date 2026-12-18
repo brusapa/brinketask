@@ -75,7 +75,10 @@ The identity provider may be down when BrinkeTask starts: discovery is retried o
   `state` to the browser that started it.
 - Every request other than GET/HEAD must carry an `Origin` header equal to the origin of
   `BRINKETASK_PUBLIC_URL`, or it is rejected with 403 (CSRF protection).
-- Expired sessions and login states are deleted every 15 minutes.
+- Expired sessions, expired OIDC login states, expired/old-used notification action tokens, and
+  soft-deleted trash rows older than 30 days (720 hours) are purged periodically every 15 minutes
+  by default (configurable via `BRINKETASK_PURGE_INTERVAL_SECONDS`, 10–86400 s). Trash purge runs
+  in bounded batches serialized across instances with a PostgreSQL transaction advisory lock.
 
 `Secure` cookies work because browsers reach BrinkeTask over HTTPS through the reverse proxy
 (or on `http://localhost`, which browsers treat as a secure context).
@@ -112,6 +115,7 @@ node -e 'const c=require("node:crypto"),e=c.createECDH("prime256v1");e.generateK
 | `BRINKETASK_VAPID_PRIVATE_KEY` or `BRINKETASK_VAPID_PRIVATE_KEY_FILE` | — | Unpadded base64url P-256 private key (32 bytes decoded), or a file holding it. Never logged |
 | `BRINKETASK_VAPID_SUBJECT` | — | Contact URI (`mailto:admin@example.com` or `https://tasks.example.com`) |
 | `BRINKETASK_SCHEDULER` | `true` | Enable the in-process reminder scheduler loop. Set to `false` on HTTP-only replicas |
+| `BRINKETASK_PURGE_INTERVAL_SECONDS` | `900` | Interval (10–86400 s) for the periodic maintenance loop (expired sessions, OIDC states, action tokens, and 30-day soft-deleted trash) |
 
 All three VAPID variables must be set together, or none at all; partial VAPID configuration is a
 startup error. Without VAPID keys the server still starts, `/healthz` reports
