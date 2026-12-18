@@ -14,7 +14,19 @@ const server = http.createServer(async (req, res) => {
   const path = req.url;
   let value;
   if (path === '/api/v1/me')
-    value = { id, email: null, displayName: 'Demo', timeZone: 'UTC', locale: 'en' };
+    value = {
+      id,
+      email: null,
+      displayName: 'Demo',
+      timeZone: 'UTC',
+      locale: 'en',
+      weekStart: 1,
+      dateFormat: 'dd/MM/yyyy',
+      timeFormat24h: true,
+      defaultAlldayReminderTime: '06:00',
+      theme: 'system',
+      version: 1,
+    };
   if (path === '/api/v1/lists')
     value = {
       lists: [

@@ -60,7 +60,19 @@ try {
     let json;
     if (method === 'GET') {
       if (kind === 'me')
-        json = { id: listId, email: null, displayName: null, timeZone: 'UTC', locale: 'en' };
+        json = {
+          id: listId,
+          email: null,
+          displayName: null,
+          timeZone: 'UTC',
+          locale: 'en',
+          weekStart: 1,
+          dateFormat: 'dd/MM/yyyy',
+          timeFormat24h: true,
+          defaultAlldayReminderTime: '06:00',
+          theme: 'system',
+          version: 1,
+        };
       if (kind === 'folders') json = { folders };
 
       const row = { ...task, parent: null };

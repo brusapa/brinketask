@@ -23,6 +23,12 @@ const alice = {
   email: 'alice@example.com',
   timeZone: 'Europe/Madrid',
   locale: 'en',
+  weekStart: 1,
+  dateFormat: 'dd/MM/yyyy' as const,
+  timeFormat24h: true,
+  defaultAlldayReminderTime: '06:00',
+  theme: 'system' as const,
+  version: 1,
 };
 
 function mockSignedIn(

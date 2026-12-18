@@ -9,7 +9,19 @@ import { device, withDeviceLock } from './push';
 const id = '0193b5a0-0000-7000-8000-000000000001';
 const nextId = '0193b5a0-0000-7000-8000-000000000002';
 const stamp = '2026-01-01T00:00:00Z';
-const profile = { id, displayName: null, email: null, timeZone: 'UTC', locale: 'en' };
+const profile = {
+  id,
+  displayName: null,
+  email: null,
+  timeZone: 'UTC',
+  locale: 'en',
+  weekStart: 1,
+  dateFormat: 'dd/MM/yyyy' as const,
+  timeFormat24h: true,
+  defaultAlldayReminderTime: '06:00',
+  theme: 'system' as const,
+  version: 1,
+};
 const row = {
   id,
   deviceLabel: 'Laptop',
