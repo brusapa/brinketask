@@ -195,7 +195,7 @@ vm-test-run-brinketask-nixos-login> [22.30s] test script finished in 22.29s
 real    0m23.524s
 ```
 
-Wall-clock time of `checks.x86_64-linux.nixos-login`: **23.5 s – 25.5 s** locally (test script inside VM: **20.0 s – 22.3 s** with KVM). In GitHub Actions CI, `nix flake check` (including `nixos-login`) passed in **3m26s** on the PR #7 head (run `48776898659`).
+Wall-clock time of `checks.x86_64-linux.nixos-login`: **23.5 s – 25.5 s** locally (test script inside VM: **20.0 s – 22.3 s** with KVM). In GitHub Actions CI, `nix flake check` (including `nixos-login`) passed in **3m26s** on the pre-fix PR #7 run on `9cee454` (run `48776898659`).
 
 ### 4. Hygiene checks
 
