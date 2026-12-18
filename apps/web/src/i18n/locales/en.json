@@ -193,7 +193,8 @@
     "result": "Attempted {attempted, number}, accepted {accepted, number}, failed {failed, number}, gone {gone, number}.",
     "unnamed": "Unnamed device",
     "missing": "Task not found.",
-    "saved": "Device settings saved."
+    "saved": "Device settings saved.",
+    "browserDevice": "{browser} on {os}"
   },
   "org": {
     "name": "Name",

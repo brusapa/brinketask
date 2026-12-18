@@ -1,9 +1,12 @@
+import { zones } from './zones';
+import { supported } from './push';
+import { ReminderPrompt } from './ReminderPrompt';
 import { useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Button } from '@/components/ui/button';
 import {
-  normalizeRegionTimeZone,
+
   WEEKDAY_TO_ISO,
   MAX_REMINDERS_PER_TASK,
   MAX_RRULE_COUNT,
@@ -12,7 +15,7 @@ import {
   MAX_RRULE_INTERVAL_BY_FREQ,
   MAX_REMINDER_OFFSET_MINUTES,
   MAX_REMINDER_DAYS_BEFORE,
-  DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  type Me,
   type WeekdayCode,
   type ParsedRRule,
   type TaskDto,
@@ -23,25 +26,18 @@ import { presets, units, type Unit, type useSchedule } from './useSchedule';
 import { newTaskId } from './api/tasks';
 
 const weekdays = Object.keys(WEEKDAY_TO_ISO) as WeekdayCode[];
-const zones = [
-  ...new Set([
-    'UTC',
-    ...Intl.supportedValuesOf('timeZone')
-      .map(normalizeRegionTimeZone)
-      .filter((zone): zone is string => !!zone),
-  ]),
-].sort();
 export function Schedule({
   editor,
   task,
-  locale,
+  profile,
 }: {
   editor: ReturnType<typeof useSchedule>;
   task: TaskDto;
-  locale: string;
+  profile: Me;
 }) {
   const { t } = useTranslation();
   const { draft: d, update, result } = editor;
+  const { locale } = profile;
   const list = new Intl.ListFormat(locale);
   const weekdayLabel = (day: WeekdayCode, width: 'short' | 'long' = 'short') =>
     Temporal.PlainDate.from('2024-01-01')
@@ -335,6 +331,7 @@ export function Schedule({
                 </fieldset>
               );
             })}
+            {d.reminders.some(r => !task.reminders.some(saved => saved.id === r.id)) && supported() && <ReminderPrompt user={profile.id} />}
             <Button
               type="button"
               variant="outline"
@@ -347,7 +344,7 @@ export function Schedule({
                       id: newTaskId(),
                       amount: '0',
                       unit: 'minutes',
-                      time: DEFAULT_ALLDAY_REMINDER_TIME_STR,
+                      time: profile.defaultAlldayReminderTime,
                     },
                   ],
                   remindersEdited: true,

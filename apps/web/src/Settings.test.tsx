@@ -256,3 +256,20 @@ it.each([true, false])(
     ]);
   },
 );
+
+it('explains denial after requesting permission with an empty label', async () => {
+  responses(config, { subscriptions: [] });
+  requestPermission.mockResolvedValueOnce('denied');
+  await mount('default');
+  fireEvent.change(await screen.findByLabelText('Device name'), {target:{value:''}});
+  fireEvent.click(screen.getByText('Enable notifications'));
+  await screen.findByText(/Allow notifications in your browser/);
+  expect(manager.subscribe).not.toHaveBeenCalled();
+});
+it('removes a remote device without unsubscribing this browser', async () => {
+  responses(config, {subscriptions:[row]}, {id, revokedAt:stamp});
+  await mount();
+  fireEvent.click(await screen.findByRole('button',{name:'Remove Laptop'}));
+  await screen.findByText('No subscribed devices.');
+  expect(manager.getSubscription).not.toHaveBeenCalled();
+});

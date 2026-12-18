@@ -228,7 +228,7 @@ export function Detail({
             ))}
           </fieldset>
         )}
-        <Schedule editor={editor} task={task} locale={profile.locale} />
+        <Schedule editor={editor} task={task} profile={profile} />
       </form>
       <Button className="mt-4 w-full" type="submit" form={formId} aria-disabled={busy}>
         {t('detail.save')}

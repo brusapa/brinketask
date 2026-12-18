@@ -20,9 +20,11 @@ async function open(url: string) {
   const clients = await worker.clients.matchAll({ type: 'window', includeUncontrolled: true });
   for (const client of clients) {
     if (new URL(client.url).origin !== origin) continue;
-    await client.focus().catch(() => undefined);
     const navigated = await client.navigate(url).catch(() => null);
-    if (navigated) return;
+    if (navigated) {
+      await navigated.focus().catch(() => undefined);
+      return;
+    }
   }
   if (!(await worker.clients.openWindow(url))) throw new Error();
 }
