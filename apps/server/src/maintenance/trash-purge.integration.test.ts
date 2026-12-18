@@ -1386,4 +1386,113 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
     expect(listBatches).toEqual([0, 1, 2]);
     expect(await countListGraph(secondList.id)).toEqual({ lists: 0, listMembers: 0, total: 0 });
   });
+
+  it('stops folders purge stage immediately without spinning when a soft-deleted list row is locked', async () => {
+    const t0 = Temporal.Instant.from('2026-03-01T12:00:00Z');
+    currentInstant = t0;
+
+    const folder = (await (
+      await apiRequest(alice, 'POST', '/folders', { name: 'Locked List Folder' })
+    ).json()) as FolderDto;
+    const list = (await (
+      await apiRequest(alice, 'POST', '/lists', {
+        name: 'Locked Deleted List',
+        folderId: folder.id,
+      })
+    ).json()) as ListDto;
+
+    expect((await apiRequest(alice, 'DELETE', `/lists/${list.id}`)).status).toBe(200);
+    expect((await apiRequest(alice, 'DELETE', `/folders/${folder.id}`)).status).toBe(200);
+
+    // Seed the defensive Stage 5 state: expired folder still referenced by a non-expired
+    // soft-deleted list (so Stage 4 leaves the list alone and Stage 5 must detach it).
+    const recentDeletedAt = instantToDbTimestamp(t0.add({ hours: 10 * 24 }));
+    await sql`
+      UPDATE lists
+      SET folder_id = ${folder.id}, deleted_at = ${recentDeletedAt}
+      WHERE id = ${list.id}
+    `;
+
+    const holderSql = createSql(databaseUrl!, { max: 1 });
+    const purgerSql = createSql(databaseUrl!, { max: 1 });
+    const purgerDb = createDb(purgerSql);
+    const lockHeld = deferred<void>();
+    const releaseLock = deferred<void>();
+    const purgeAt = t0.add({ hours: 31 * 24 });
+
+    try {
+      // Fail fast if Stage 5 ever blocks on the locked list row instead of skipping it.
+      await purgerSql`SET lock_timeout = '500ms'`;
+
+      const holderPromise = holderSql.begin(async (tx) => {
+        await tx`SELECT id FROM lists WHERE id = ${list.id} FOR UPDATE`;
+        lockHeld.resolve();
+        await releaseLock.promise;
+      });
+
+      const raced = await Promise.race([
+        lockHeld.promise.then(() => 'locked' as const),
+        holderPromise.then(() => 'settled' as const),
+      ]);
+      expect(raced).toBe('locked');
+
+      const folderBatches: number[] = [];
+      const duringLock = await purgeExpiredTrash(purgerDb, purgeAt, {
+        batchSize: 4,
+        maxBatchesPerStage: 20,
+        testHooks: {
+          afterAdvisoryLock: ({ stage, batchIndex }) => {
+            if (stage === 'folders') {
+              folderBatches.push(batchIndex);
+            }
+          },
+        },
+      });
+      expect(duringLock).toEqual({
+        subtasks: 0,
+        tasks: 0,
+        checklistItems: 0,
+        lists: 0,
+        folders: 0,
+        tags: 0,
+        skipped: false,
+      });
+      // Must return after a single empty batch rather than spinning to maxBatchesPerStage (20).
+      expect(folderBatches).toEqual([0]);
+
+      const [listWhileLocked] = await sql<{ folder_id: string | null }[]>`
+        SELECT folder_id FROM lists WHERE id = ${list.id}
+      `;
+      expect(listWhileLocked?.folder_id).toBe(folder.id);
+
+      releaseLock.resolve();
+      await holderPromise;
+
+      // Once the list lock is released, Stage 5 detaches the list and purges the folder.
+      const afterUnlock = await purgeExpiredTrash(purgerDb, purgeAt, {
+        batchSize: 4,
+        maxBatchesPerStage: 20,
+      });
+      expect(afterUnlock).toEqual({
+        subtasks: 0,
+        tasks: 0,
+        checklistItems: 0,
+        lists: 0,
+        folders: 1,
+        tags: 0,
+        skipped: false,
+      });
+      const [listAfterUnlock] = await sql<{ folder_id: string | null }[]>`
+        SELECT folder_id FROM lists WHERE id = ${list.id}
+      `;
+      expect(listAfterUnlock?.folder_id).toBeNull();
+      const [remainingFolder] = await sql<{ id: string }[]>`
+        SELECT id FROM folders WHERE id = ${folder.id}
+      `;
+      expect(remainingFolder).toBeUndefined();
+    } finally {
+      releaseLock.resolve();
+      await Promise.all([holderSql.end(), purgerSql.end()]);
+    }
+  });
 });

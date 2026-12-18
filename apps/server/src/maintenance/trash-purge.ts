@@ -540,7 +540,8 @@ export async function purgeExpiredTrash(
         WHERE f.id = d.id
         RETURNING f.id
       `);
-    const hasMore = deleted.length < locked.length || locked.length === batchSize;
+    const madeProgress = detached.length > 0 || deleted.length > 0;
+    const hasMore = madeProgress && (deleted.length < locked.length || locked.length === batchSize);
     return { deletedParents: deleted.length, hasMore };
   });
   counts.folders = foldersRes.deleted;
