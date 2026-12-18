@@ -12,7 +12,7 @@ Branch: `p1/preferences-backend`
      - `weekStartSchema`: ISO weekday integer `1..7` (`'invalid_week_start'`).
      - `defaultAlldayReminderTimeSchema`: strict 24-hour `HH:MM` (`00:00`..`23:59`, `'invalid_default_allday_reminder_time'`).
      - `versionSchema`: optimistic-concurrency integer `>= 1` (`'invalid_version'`), shared with task/org schemas.
-   - Expanded `meResponseSchema` (`meSchema` alias, type `Me`) with `weekStart`, `dateFormat`, `timeFormat24h`, `defaultAlldayReminderTime`, `theme`, and `version`, keeping `timeZone` and `locale` as plain non-empty strings on read so browser ICU skew or future server locales never break reads.
+   - Expanded `meResponseSchema` (`meSchema` alias, type `Me`) with `weekStart`, `dateFormat`, `timeFormat24h`, `defaultAlldayReminderTime`, `theme`, and `version`, keeping `timeZone`, `locale`, `dateFormat`, `theme`, and `weekStart` loose on read (tightened to loose on `dateFormat`/`theme`/`weekStart` in Fix round 1) so browser ICU skew or future server values never break reads.
    - Expanded `meInputSchema` (`z.strictObject`) for `PATCH /api/v1/me`: requires `version`, requires at least one mutable field (`'empty_patch'`), rejects unknown/read-only keys (`'unknown_field'`), validates and canonicalizes `timeZone` through `regionTimeZoneSchema` (`normalizeRegionTimeZone`), and emits stable snake_case error codes only.
    - Added unit tests in `packages/core/src/schemas.test.ts`.
 
@@ -41,16 +41,16 @@ Branch: `p1/preferences-backend`
 
 - **Optimistic concurrency column:** Added `users.version` (integer, default `1`) and `users.updated_at` rather than reusing a timestamp precondition, matching every other mutable endpoint in BrinkeTask (`409 { error: 'version_conflict', currentVersion }`). OIDC login metadata refresh does not increment `version`.
 - **Closed `dateFormat` enum:** Defined `['dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd']` in `@brinketask/core` (default `'dd/MM/yyyy'`), matching `DATA-MODEL.md` and the Settings UI design (`design/proposals/gemini-a-v2/`).
-- **Snooze chains on time zone change:** Snoozed pending jobs (`snoozed_from_job_id IS NOT NULL`) are intentionally excluded from time zone recomputation so relative snoozes (`+10m`, `+1h`) and already-scheduled snooze firings preserve their exact relative offset instead of snapping back to the root reminder's wall-clock time.
+- **Snooze chains on time zone change:** Snoozed pending jobs (`snoozed_from_job_id IS NOT NULL`) are intentionally excluded from time zone recomputation — preserving exact relative offsets for `10m`/`1h` snoozes, while `tomorrow` snoozes remain frozen instants computed at snooze time (not recalculated on a later time zone change).
 - **Race with `dispatching` jobs and scheduler claim:** `PATCH /me` locks candidate pending jobs with `ORDER BY rj.id ASC FOR UPDATE OF rj` and fences updates with `WHERE rj.status = 'pending' AND rj.handled_at IS NULL`, while `ReminderScheduler.claimDueJobsBatch` claims due jobs with `FOR UPDATE SKIP LOCKED`.
   - If `PATCH /me` locks a due pending job first, the scheduler skips it until `PATCH /me` commits the new `fire_at` (or `expired` status), preventing stale-time sends and duplicate deliveries.
-  - If the scheduler claims a job into `dispatching` first, `PATCH /me` leaves it untouched; PostgreSQL's Read Committed re-evaluation skips any row whose status became `dispatching`, and the scheduler's lease/delivery pipeline delivers it once per `(job_id, subscription_id)` with 2-minute lease recovery on crash.
+  - If the scheduler claims a job into `dispatching` first, `PATCH /me` leaves it untouched; PostgreSQL's Read Committed re-evaluation skips any row whose status became `dispatching`, so a concurrent profile update cannot create a second delivery row or reset the claimed job. Scheduler delivery semantics remain at-least-once across crashes (deduplicated per `(job_id, subscription_id)` in normal operation, with 2-minute lease recovery that may re-send using the same notification `tag` if a crash occurs between provider acceptance and DB commit).
 - **Immediate expiry (> 1 h overdue) during recompute:** Marking jobs whose recomputed `fire_at < now - 60m` as `status = 'expired'` inside the `PATCH /me` transaction (with structured logging and recomputed `fire_at` preserved) keeps the late-delivery rule consistent across both recompute and scheduler claim, avoids spurious `/healthz` `503 overdue_jobs` alerts after a large eastward time zone jump, and avoids leaving thousands of expired rows for the scheduler to drain later.
-- **Forward-only `defaultAlldayReminderTime`:** Snapshotting `users.default_allday_reminder_time` into `reminders.at_time` when a caller omits `atTime` guarantees existing reminders keep their stored wall-clock time not only immediately after a preference change, but also across subsequent time zone changes and recurring advances (while `computeReminderFireAt` still supports `at_time IS NULL` fallback for any legacy rows).
+- **Forward-only `defaultAlldayReminderTime`:** Snapshotting `users.default_allday_reminder_time` into `reminders.at_time` when a caller omits `atTime` — combined with migration `0007` backfilling pre-existing `NULL` all-day reminders from the list owner's `default_allday_reminder_time` (added in Fix round 1) — guarantees existing reminders keep their stored wall-clock time not only immediately after a preference change, but also across subsequent time zone changes and recurring advances (while `computeReminderFireAt` still supports `at_time IS NULL` fallback for any legacy rows).
 
 ## Self-review against `docs/CONVENTIONS.md`
 
-- [x] **Lock order:** Global lock order (`users` -> `folders` -> `lists` -> `tags` -> parent task -> task -> `reminder_jobs` -> tokens -> deliveries) holds everywhere; aligned 6 task/action-token transactions to lock `users FOR SHARE` before `tasks`/`reminder_jobs`; `recomputeFloatingReminderJobsForUser` locks `users FOR UPDATE` then `reminder_jobs FOR UPDATE ORDER BY id ASC`; no `FOR SHARE` -> `FOR UPDATE` upgrades.
+- [x] **Lock order:** Global lock order (`users` -> `folders` -> `lists` -> `tags` -> parent task -> task -> `reminder_jobs` -> tokens -> deliveries) holds everywhere; aligned 7 task/action-token transactions (including `advanceOrCompleteTaskInTx`, updated and deterministically tested in Fix round 1) to lock `users FOR SHARE` before `tasks`/`reminder_jobs`; `recomputeFloatingReminderJobsForUser` locks `users FOR UPDATE` then `reminder_jobs FOR UPDATE ORDER BY id ASC`; no `FOR SHARE` -> `FOR UPDATE` upgrades.
 - [x] **Transactions & state consistency:** User preference update and reminder job recomputation happen atomically in one transaction; `dispatching` jobs and snooze chains are preserved; non-terminal deliveries are never affected for `dispatching` jobs.
 - [x] **Auth & isolation:** Both `GET /api/v1/me` and `PATCH /api/v1/me` require a valid session (`401 unauthenticated`); `PATCH /api/v1/me` enforces same-origin CSRF (`403 invalid_origin`); all recompute queries filter `WHERE rj.user_id = $userId` (verified with two-user isolation tests).
 - [x] **Validation & time zones:** `meInputSchema` uses `z.strictObject` with stable snake_case error codes only; `meResponseSchema` stays decoupled from strict zone/locale validators; all zones go through `regionTimeZoneSchema` (`normalizeRegionTimeZone`); no `Date` calendar math; DST gap/overlap and 1 h cutoff verified with fixed injected clocks.
@@ -80,6 +80,58 @@ All checks ran inside `nix develop` (Node `v24.22.3`, pnpm `12.9.0`, throwaway p
 | `pnpm --filter @brinketask/core test` | Pass — 14 test files, **592 passed** |
 | `pnpm --filter @brinketask/web test` | Pass — 12 test files, **225 passed** |
 | `pnpm --filter @brinketask/server test` (with throwaway PostgreSQL) | Pass — 24 test files, **380 passed** (including all 9 tests in `preferences.integration.test.ts` and upgraded 0003->0007 migration test in `db.integration.test.ts`) |
+| `nix fmt -- --fail-on-change` | Pass (10 Nix files checked, 0 changed) |
+| `nix flake check --no-write-lock-file -L` | Pass — **all checks passed** (`brinketask`, `quality`, `format`, `shellcheck`, `module-eval`, `nixos`, `nixos-login`) |
+| `git diff --check` | Pass (clean) |
+
+## Fix round 1
+
+Addressed every finding from PR #33 round-1 reviews (`reviews/PR33-r1-gpt.md` and `reviews/PR33-r1-claude.md`):
+
+1. **Backfill legacy `NULL` all-day reminders in migration `0007` (GPT I-1, Claude I-1)**
+   - Edited `apps/server/drizzle/0007_user_preferences_version.sql` in place (keeping `drizzle-kit check` clean and the applied migration count at `8`) to backfill `reminders.at_time` from the owning list's `users.default_allday_reminder_time` (`reminders -> tasks -> lists -> users`) for every row with `days_before IS NOT NULL AND at_time IS NULL` (including reminders without a pending job, while preserving explicit `at_time` values and leaving offset reminders untouched).
+   - Added a real-Postgres `0006` -> `0007` upgrade regression test in `apps/server/src/db/db.integration.test.ts` (verified failing before the fix and passing after) that seeds legacy `NULL` all-day reminders (with and without a pending job), upgrades to `0007`, changes `defaultAlldayReminderTime` from `06:00` to `09:00`, then changes `timeZone` from `Europe/Madrid` to `America/New_York`, and asserts the legacy job recomputes to `06:00` local (`2026-06-15T10:00:00.000Z`), not `09:00`.
+
+2. **Idempotent all-day reminder create retry (GPT I-2, Claude m-4)**
+   - Updated `matchesReminderCreate` (`apps/server/src/tasks/service.ts`) and both retry paths in `createReminder` (in-transaction lookup and `23505` PK-collision handler) so that omitting `atTime` (`null`) on an all-day reminder retry matches the stored reminder regardless of the stored `at_time` (meaning "server default at creation"), while an explicit `atTime` compares exactly.
+   - Added a real-Postgres integration regression test in `apps/server/src/tasks/preferences.integration.test.ts` (verified failing before the fix and passing after) verifying that retrying an identical omitted-`atTime` payload after changing `defaultAlldayReminderTime` (`06:00` -> `09:00`) returns `200`, retrying with a different explicit time (`09:00`) or different `daysBefore` returns `409 id_conflict`, and legacy `NULL` rows behave consistently.
+
+3. **Lock-order alignment and delivery/snooze documentation (GPT minor, Claude m-2, m-3)**
+   - Moved `readUserSettingsForShare` ahead of the parent/task locks in `advanceOrCompleteTaskInTx` (`apps/server/src/tasks/service.ts`), completing alignment across all task and notification-action transactions with the global lock hierarchy (`users` -> `folders` -> `lists` -> `tags` -> parent task -> task -> `reminder_jobs` -> tokens -> deliveries).
+   - Added a deterministic real-Postgres lock-order regression test in `apps/server/src/tasks/preferences.integration.test.ts` (verified failing with `55P03` before the fix and passing after) using `afterUserLocked` + `pg_blocking_pids` + `SELECT ... FOR UPDATE NOWAIT` to prove `completeTask` blocks on `users FOR SHARE` without holding a lock on `tasks`.
+   - Updated `docs/api.md`, `DATA-MODEL.md`, `apps/server/src/tasks/reminder-jobs.ts`, and this report to state that a concurrent profile update cannot create a second delivery row while scheduler delivery stays **at-least-once** across crashes, and that `tomorrow` snoozes remain frozen instants computed at snooze time on a time zone change (also asserted in `preferences.integration.test.ts`).
+
+4. **Loose read schema for preferences (Claude m-5)**
+   - Loosened `meResponseSchema` (`packages/core/src/me.ts`) so `dateFormat`, `theme`, and `weekStart` accept unknown/future non-empty strings (and integers for `weekStart`) on read without breaking older cached clients, while keeping `meInputSchema` strict on write.
+   - Added regression tests in `packages/core/src/schemas.test.ts` (verified failing before the fix and passing after) covering unknown `dateFormat`/`theme`/`weekStart` values on read and strict rejection on write.
+
+### Fix round 1 commits
+
+- `fix(db): backfill legacy null all-day reminder times in migration 0007`
+- `fix(server): match omitted atTime on idempotent all-day reminder create retry`
+- `fix(server): align advanceOrCompleteTaskInTx lock order and clarify delivery/snooze docs`
+- `fix(core): keep meResponseSchema loose on dateFormat, theme, and weekStart`
+- `docs: record PR 33 fix round 1 in P1-T9a report`
+
+### Fix round 1 self-review against `docs/CONVENTIONS.md`
+
+- [x] Global lock order holds across every task, reminder, action-token, and profile update transaction (including `advanceOrCompleteTaskInTx`); verified deterministically with `pg_blocking_pids` + `FOR UPDATE NOWAIT`.
+- [x] Negative-control regression tests verified red before each fix and green after, using real PostgreSQL and fixed clocks (no sleeps for ordering).
+- [x] Dual-runtime verification passed for `@brinketask/core` on both Node `v24.22.3` (polyfill) and Node `v26.12.1` (native Temporal).
+- [x] `drizzle-kit check` clean; NixOS migration count remains `8`; `git diff --check` clean; diff scan confirms zero secrets, private paths, local file-scheme links, or changes under `research/`, `spikes/`, or `pnpm-lock.yaml`.
+
+### Fix round 1 verification
+
+| Command | Result |
+| --- | --- |
+| `pnpm typecheck` | Pass (`packages/core`, `apps/server`, `apps/web`) |
+| `pnpm lint` (`eslint . && prettier --check .`) | Pass (0 errors, 0 warnings, all files formatted) |
+| `pnpm build` | Pass (`@brinketask/core`, `@brinketask/server`, `@brinketask/web`) |
+| `pnpm --filter @brinketask/server exec drizzle-kit check` | Pass (`Everything's fine`) |
+| `pnpm --filter @brinketask/core test` (Node `v24.22.3`) | Pass — 14 test files, **592 passed** |
+| `node node_modules/vitest/vitest.mjs run --root packages/core` (Node `v26.12.1`) | Pass — 14 test files, **592 passed** |
+| `pnpm --filter @brinketask/web test` | Pass — 12 test files, **225 passed** |
+| `pnpm --filter @brinketask/server test` (throwaway PostgreSQL) | Pass — 24 test files, **383 passed** (`db.integration.test.ts`: 5/5; `preferences.integration.test.ts`: 12/12) |
 | `nix fmt -- --fail-on-change` | Pass (10 Nix files checked, 0 changed) |
 | `nix flake check --no-write-lock-file -L` | Pass — **all checks passed** (`brinketask`, `quality`, `format`, `shellcheck`, `module-eval`, `nixos`, `nixos-login`) |
 | `git diff --check` | Pass (clean) |
