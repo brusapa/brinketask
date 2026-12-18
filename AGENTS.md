@@ -34,7 +34,7 @@ Read these before changing code or docs (if documents conflict, `DECISIONS.md` w
 | Organization (folders, lists, tags) | `apps/server/src/org/` (`service.ts`, `routes.ts`) |
 | Tasks & reminder jobs | `apps/server/src/tasks/` (`service.ts`, `views.ts`, `search.ts`, `routes.ts`, `reminder-jobs.ts`, `snapshot.ts`, `clock.ts`, `errors.ts`) |
 | Scheduler & Web Push | `apps/server/src/scheduler/` (`scheduler.ts`, `health.ts`), `apps/server/src/push/` (`routes.ts`, `subscriptions.ts`, `action-tokens.ts`, `web-push-provider.ts`, `outbound-policy.ts`, `payload.ts`, `provider.ts`) |
-| Server wiring & config | `apps/server/src/app.ts`, `apps/server/src/main.ts`, `apps/server/src/config.ts`, `apps/server/src/secret-variables.json`, `apps/server/src/db/errors.ts`, `apps/server/src/db/client.ts` |
+| Server wiring & config | `apps/server/src/app.ts`, `apps/server/src/main.ts`, `apps/server/src/config.ts`, `apps/server/src/secret-variables.json`, `apps/server/src/db/errors.ts`, `apps/server/src/db/client.ts`, `apps/server/src/maintenance/trash-purge.ts` |
 
 ## Commands (run inside `nix develop`)
 

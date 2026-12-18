@@ -611,21 +611,37 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
           },
         });
 
-        await rowReadReached;
-
-        // Complete a cascade delete of the parent on connection 2 via the HTTP API.
-        const delRes = await apiRequest(alice, 'DELETE', `/tasks/${parent.id}`);
-        expect(delRes.status).toBe(200);
-
-        // Resume hydration on connection 1.
-        signalResume();
-
         let retryOutcome: { task: TaskDto; created: boolean } | undefined;
         let retryError: unknown;
+        const retrySettled = retryPromise.then(
+          (outcome) => {
+            retryOutcome = outcome;
+            return 'settled' as const;
+          },
+          (err) => {
+            retryError = err;
+            return 'settled' as const;
+          },
+        );
+
         try {
-          retryOutcome = await retryPromise;
-        } catch (err) {
-          retryError = err;
+          const first = await Promise.race([
+            rowReadReached.then(() => 'hook' as const),
+            retrySettled,
+          ]);
+          if (first !== 'hook') {
+            throw new Error(
+              `createTask settled before afterRetryRowRead hook (outcome=${String(retryOutcome !== undefined)}, error=${String(retryError)})`,
+            );
+          }
+
+          // Complete a cascade delete of the parent on connection 2 via the HTTP API.
+          const delRes = await apiRequest(alice, 'DELETE', `/tasks/${parent.id}`);
+          expect(delRes.status).toBe(200);
+        } finally {
+          // Always release the hydration gate and await retry settlement before closing retrySql.
+          signalResume();
+          await retrySettled;
         }
 
         if (retryOutcome !== undefined) {
@@ -2474,5 +2490,199 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(firstForShareIdx).toBeGreaterThanOrEqual(0);
     expect(firstForUpdateIdx).toBeGreaterThanOrEqual(0);
     expect(firstForShareIdx).toBeLessThan(firstForUpdateIdx);
+  });
+
+  it('enforces optional taskVersion precondition on nested checklist and reminder mutations (Issue #12)', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-05T08:00:00Z');
+    const created = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Task with nested version preconditions',
+        dateKind: 'datetime',
+        dueDate: '2026-06-10',
+        dueTime: '09:00',
+      })
+    ).json()) as TaskDto;
+    expect(created.version).toBe(1);
+
+    // 1. Checklist create: stale taskVersion -> 409 version_conflict (no side effects).
+    const staleChecklistCreate = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist`, {
+      text: 'Should fail',
+      taskVersion: 99,
+    });
+    expect(staleChecklistCreate.status).toBe(409);
+    expect(await staleChecklistCreate.json()).toEqual({
+      error: 'version_conflict',
+      currentVersion: 1,
+    });
+
+    // Matching taskVersion succeeds and bumps taskVersion to 2.
+    const item1Id = uuidv7();
+    const item1Create = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist`, {
+      id: item1Id,
+      text: 'Item 1',
+      taskVersion: 1,
+    });
+    expect(item1Create.status).toBe(201);
+    const item1Body = (await item1Create.json()) as { item: { id: string }; taskVersion: number };
+    expect(item1Body.taskVersion).toBe(2);
+
+    // Idempotent retry with original client id + original taskVersion=1 still returns 200.
+    const item1Retry = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist`, {
+      id: item1Id,
+      text: 'Item 1',
+      taskVersion: 1,
+    });
+    expect(item1Retry.status).toBe(200);
+    expect(await item1Retry.json()).toEqual(item1Body);
+
+    // Add item 2 with matching taskVersion=2 -> bumps to 3.
+    const item2Res = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist`, {
+      text: 'Item 2',
+      taskVersion: 2,
+    });
+    expect(item2Res.status).toBe(201);
+    const item2Body = (await item2Res.json()) as { item: { id: string }; taskVersion: number };
+    expect(item2Body.taskVersion).toBe(3);
+
+    // 2. Checklist reorder: stale taskVersion -> 409 version_conflict.
+    const staleReorder = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist/reorder`, {
+      itemIds: [item2Body.item.id, item1Body.item.id],
+      taskVersion: 2,
+    });
+    expect(staleReorder.status).toBe(409);
+    expect(await staleReorder.json()).toEqual({ error: 'version_conflict', currentVersion: 3 });
+
+    // Matching taskVersion=3 succeeds -> bumps to 4.
+    const okReorder = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist/reorder`, {
+      itemIds: [item2Body.item.id, item1Body.item.id],
+      taskVersion: 3,
+    });
+    expect(okReorder.status).toBe(200);
+    const reorderBody = (await okReorder.json()) as {
+      items: { id: string }[];
+      taskVersion: number;
+    };
+    expect(reorderBody.taskVersion).toBe(4);
+    expect(reorderBody.items.map((i) => i.id)).toEqual([item2Body.item.id, item1Body.item.id]);
+
+    // 3. Checklist delete: stale taskVersion via query AND via JSON body -> 409 version_conflict.
+    const staleDeleteQuery = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/checklist/${item1Body.item.id}?taskVersion=3`,
+    );
+    expect(staleDeleteQuery.status).toBe(409);
+    expect(await staleDeleteQuery.json()).toEqual({ error: 'version_conflict', currentVersion: 4 });
+
+    const staleDeleteBody = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/checklist/${item1Body.item.id}`,
+      { taskVersion: 3 },
+    );
+    expect(staleDeleteBody.status).toBe(409);
+    expect(await staleDeleteBody.json()).toEqual({ error: 'version_conflict', currentVersion: 4 });
+
+    // Invalid taskVersion param on delete -> 400.
+    const badDeleteBody = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/checklist/${item1Body.item.id}`,
+      { unknown: 1 },
+    );
+    expect(badDeleteBody.status).toBe(400);
+    expect(await badDeleteBody.json()).toEqual({ error: 'unknown_field' });
+
+    // Matching taskVersion=4 via JSON body succeeds -> bumps to 5.
+    const okDeleteItem1 = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/checklist/${item1Body.item.id}`,
+      { taskVersion: 4 },
+    );
+    expect(okDeleteItem1.status).toBe(200);
+    expect(((await okDeleteItem1.json()) as { taskVersion: number }).taskVersion).toBe(5);
+
+    // Matching taskVersion=5 via query param succeeds -> bumps to 6.
+    const okDeleteItem2 = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/checklist/${item2Body.item.id}?taskVersion=5`,
+    );
+    expect(okDeleteItem2.status).toBe(200);
+    expect(((await okDeleteItem2.json()) as { taskVersion: number }).taskVersion).toBe(6);
+
+    // 4. Reminder create: stale taskVersion -> 409 version_conflict.
+    const staleReminderCreate = await apiRequest(alice, 'POST', `/tasks/${created.id}/reminders`, {
+      kind: 'offset',
+      offsetMinutes: 15,
+      taskVersion: 5,
+    });
+    expect(staleReminderCreate.status).toBe(409);
+    expect(await staleReminderCreate.json()).toEqual({
+      error: 'version_conflict',
+      currentVersion: 6,
+    });
+
+    // Matching taskVersion=6 succeeds -> bumps to 7.
+    const rem1Id = uuidv7();
+    const okReminderCreate = await apiRequest(alice, 'POST', `/tasks/${created.id}/reminders`, {
+      id: rem1Id,
+      kind: 'offset',
+      offsetMinutes: 15,
+      taskVersion: 6,
+    });
+    expect(okReminderCreate.status).toBe(201);
+    const rem1Body = (await okReminderCreate.json()) as {
+      reminder: { id: string };
+      taskVersion: number;
+    };
+    expect(rem1Body.taskVersion).toBe(7);
+
+    // Idempotent retry with original client id + original taskVersion=6 returns 200.
+    const rem1Retry = await apiRequest(alice, 'POST', `/tasks/${created.id}/reminders`, {
+      id: rem1Id,
+      kind: 'offset',
+      offsetMinutes: 15,
+      taskVersion: 6,
+    });
+    expect(rem1Retry.status).toBe(200);
+    expect(await rem1Retry.json()).toEqual(rem1Body);
+
+    // 5. Reminder delete: stale taskVersion via query AND via JSON body -> 409 version_conflict.
+    const staleRemDelQuery = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/reminders/${rem1Body.reminder.id}?taskVersion=6`,
+    );
+    expect(staleRemDelQuery.status).toBe(409);
+    expect(await staleRemDelQuery.json()).toEqual({ error: 'version_conflict', currentVersion: 7 });
+
+    const staleRemDelBody = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/reminders/${rem1Body.reminder.id}`,
+      { taskVersion: 6 },
+    );
+    expect(staleRemDelBody.status).toBe(409);
+    expect(await staleRemDelBody.json()).toEqual({ error: 'version_conflict', currentVersion: 7 });
+
+    // Matching taskVersion=7 succeeds -> bumps to 8 and removes reminder & pending job.
+    const okRemDel = await apiRequest(
+      alice,
+      'DELETE',
+      `/tasks/${created.id}/reminders/${rem1Body.reminder.id}?taskVersion=7`,
+    );
+    expect(okRemDel.status).toBe(200);
+    expect(((await okRemDel.json()) as { taskVersion: number }).taskVersion).toBe(8);
+
+    // Confirm final task state is intact at version 8 with 0 checklist items and 0 reminders.
+    const finalTask = (await (
+      await apiRequest(alice, 'GET', `/tasks/${created.id}`)
+    ).json()) as TaskDto;
+    expect(finalTask.version).toBe(8);
+    expect(finalTask.checklist).toHaveLength(0);
+    expect(finalTask.reminders).toHaveLength(0);
   });
 });

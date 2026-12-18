@@ -21,6 +21,7 @@ import {
   advanceOrCompleteTaskInTx,
   NeedsAppForOpenSubtasksError,
   snoozeFromJobInTx,
+  visibleTaskCondition,
 } from '../tasks/service.js';
 
 export const ACTION_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
@@ -128,14 +129,7 @@ export async function executeNotificationAction(
         .where(eq(reminderJobs.id, meta.jobId))
         .limit(1);
 
-      const membershipCondition = sql`EXISTS (
-        SELECT 1 FROM list_members lm
-        JOIN lists l ON l.id = lm.list_id
-        WHERE lm.list_id = ${tasks.listId}
-          AND lm.user_id = ${meta.userId}
-          AND lm.role <> 'viewer'
-          AND l.deleted_at IS NULL
-      )`;
+      const membershipCondition = visibleTaskCondition(meta.userId, { requireWrite: true });
 
       let lockedTask: typeof tasks.$inferSelect | null = null;
       if (jobMeta && jobMeta.userId === meta.userId) {
@@ -321,15 +315,19 @@ export async function purgeActionTokensBatch(
   const nowIso = now.toString();
   const usedCutoffIso = now.subtract({ hours: ACTION_TOKEN_USED_RETENTION_DAYS * 24 }).toString();
   const deleted = await db.execute<{ token_hash: string }>(sql`
-    DELETE FROM notification_action_tokens
-    WHERE token_hash IN (
+    WITH batch AS (
       SELECT token_hash
       FROM notification_action_tokens
       WHERE (used_at IS NULL AND expires_at <= ${nowIso}::timestamptz)
          OR (used_at IS NOT NULL AND used_at <= ${usedCutoffIso}::timestamptz)
+      ORDER BY token_hash ASC
       LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
     )
-    RETURNING token_hash
+    DELETE FROM notification_action_tokens nat
+    USING batch b
+    WHERE nat.token_hash = b.token_hash
+    RETURNING nat.token_hash
   `);
   return deleted.length;
 }

@@ -283,4 +283,61 @@ describe('task API schemas', () => {
       expect(dupReorder.error.issues[0]?.message).toBe('duplicate_item_ids');
     }
   });
+
+  it('accepts optional taskVersion on nested create/reorder schemas and rejects it inline on createTask', () => {
+    expect(
+      createChecklistItemInputSchema.parse({ text: 'Check', taskVersion: 3 }).taskVersion,
+    ).toBe(3);
+    expect(
+      reorderChecklistInputSchema.parse({ itemIds: [ITEM_ID], taskVersion: 2 }).taskVersion,
+    ).toBe(2);
+    expect(
+      createReminderInputSchema.parse({ kind: 'offset', offsetMinutes: 10, taskVersion: 4 })
+        .taskVersion,
+    ).toBe(4);
+    expect(
+      createReminderInputSchema.parse({
+        kind: 'allday',
+        daysBefore: 1,
+        atTime: '08:00',
+        taskVersion: 5,
+      }).taskVersion,
+    ).toBe(5);
+
+    const invalidCases = [
+      createChecklistItemInputSchema.safeParse({ text: 'Check', taskVersion: 0 }),
+      reorderChecklistInputSchema.safeParse({ itemIds: [ITEM_ID], taskVersion: -1 }),
+      createReminderInputSchema.safeParse({ kind: 'offset', offsetMinutes: 10, taskVersion: 1.5 }),
+      createReminderInputSchema.safeParse({ kind: 'allday', daysBefore: 0, taskVersion: '1' }),
+    ];
+    for (const res of invalidCases) {
+      expect(res.success).toBe(false);
+      if (!res.success) {
+        expect(res.error.issues[0]?.message).toBe('invalid_version');
+      }
+    }
+
+    const inlineChecklist = createTaskInputSchema.safeParse({
+      listId: LIST_ID,
+      title: 'Inline checklist with taskVersion',
+      checklist: [{ text: 'a', taskVersion: 1 }],
+    });
+    expect(inlineChecklist.success).toBe(false);
+    if (!inlineChecklist.success) {
+      expect(inlineChecklist.error.issues[0]?.message).toBe('unknown_field');
+    }
+
+    const inlineReminder = createTaskInputSchema.safeParse({
+      listId: LIST_ID,
+      title: 'Inline reminder with taskVersion',
+      dateKind: 'datetime',
+      dueDate: '2026-06-01',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 10, taskVersion: 1 }],
+    });
+    expect(inlineReminder.success).toBe(false);
+    if (!inlineReminder.success) {
+      expect(inlineReminder.error.issues[0]?.message).toBe('unknown_field');
+    }
+  });
 });
