@@ -35,7 +35,7 @@ import {
   RECOMPUTE_BATCH_SIZE,
   recomputeFloatingReminderJobsForUser,
 } from './reminder-jobs.js';
-import { updateUserProfile } from './service.js';
+import { completeTask, updateUserProfile } from './service.js';
 
 const databaseUrl = process.env.BRINKETASK_TEST_DATABASE_URL;
 const PUBLIC_URL = 'http://localhost:8080';
@@ -429,6 +429,28 @@ describe.skipIf(!databaseUrl)('profile & preferences REST API (integration)', ()
     expect(snoozed.status).toBe('snoozed');
     expect(snoozed.fireAt).toBe('2026-06-01T07:15:00Z');
 
+    // 4b. Floating task with `tomorrow` snooze child (frozen instant computed at snooze time)
+    const tomorrowSnoozedTask = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Tomorrow-snoozed floating task',
+        dateKind: 'datetime',
+        dueDate: '2026-06-01',
+        dueTime: '09:00', // 07:00Z in Madrid -> already fired at 07:05Z
+        reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+      })
+    ).json()) as TaskDto;
+    const tomorrowSnoozeRes = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${tomorrowSnoozedTask.id}/reminders/${tomorrowSnoozedTask.reminders[0]!.id}/snooze`,
+      { preset: 'tomorrow' },
+    );
+    expect(tomorrowSnoozeRes.status).toBe(200);
+    const tomorrowSnoozed = (await tomorrowSnoozeRes.json()) as SnoozeReminderResponse;
+    expect(tomorrowSnoozed.status).toBe('snoozed');
+    expect(tomorrowSnoozed.fireAt).toBe('2026-06-02T07:00:00Z');
+
     // 5. Non-pending jobs (dispatching, done, cancelled, expired) on a floating task -> untouched
     const statusTask = (await (
       await apiRequest(alice, 'POST', '/tasks', {
@@ -498,6 +520,15 @@ describe.skipIf(!databaseUrl)('profile & preferences REST API (integration)', ()
     expect(snoozeJobsAfterNy[0]?.id).toBe(snoozed.jobId);
     expect(snoozeJobsAfterNy[0]?.snoozed_from_job_id).not.toBeNull();
     expect(snoozeJobsAfterNy[0]?.fire_at.toISOString()).toBe('2026-06-01T07:15:00.000Z');
+
+    // `tomorrow` snooze child remains a frozen instant computed at snooze time (2026-06-02T07:00:00.000Z)
+    const tomorrowSnoozeJobsAfterNy = (await queryJobsByTask(tomorrowSnoozedTask.id)).filter(
+      (j) => j.status === 'pending',
+    );
+    expect(tomorrowSnoozeJobsAfterNy).toHaveLength(1);
+    expect(tomorrowSnoozeJobsAfterNy[0]?.id).toBe(tomorrowSnoozed.jobId);
+    expect(tomorrowSnoozeJobsAfterNy[0]?.snoozed_from_job_id).not.toBeNull();
+    expect(tomorrowSnoozeJobsAfterNy[0]?.fire_at.toISOString()).toBe('2026-06-02T07:00:00.000Z');
 
     // Non-pending jobs (dispatching/done/cancelled/expired) completely untouched
     const statusSnapshotAfterNy = (await queryJobsByTask(statusTask.id)).map((j) => ({
@@ -1483,5 +1514,116 @@ describe.skipIf(!databaseUrl)('profile & preferences REST API (integration)', ()
     });
     expect(retryLegacyExplicit.status).toBe(409);
     expect(await retryLegacyExplicit.json()).toEqual({ error: 'id_conflict' });
+  });
+
+  it('advanceOrCompleteTaskInTx locks users FOR SHARE before locking tasks (no AB-BA lock inversion with PATCH /me)', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const recurring = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Daily recurring task for lock-order verification',
+        dateKind: 'datetime',
+        dueDate: '2026-06-15',
+        dueTime: '09:00',
+        rrule: 'FREQ=DAILY',
+        repeatFrom: 'due',
+        reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+      })
+    ).json()) as TaskDto;
+
+    const conn1Sql = createSql(databaseUrl!, { max: 1 });
+    const conn1Db = createDb(conn1Sql);
+    const conn2Sql = createSql(databaseUrl!, { max: 1 });
+    const conn2Db = createDb(conn2Sql);
+    const probeSql = createSql(databaseUrl!, { max: 1 });
+
+    let releasePatch!: () => void;
+    const patchGate = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    let signalUserLocked!: () => void;
+    const userLocked = new Promise<void>((resolve) => {
+      signalUserLocked = resolve;
+    });
+
+    try {
+      const [holderRow] = await conn1Sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      const holderPid = holderRow!.pid;
+
+      const patchPromise = updateUserProfile(
+        conn1Db,
+        alice.id,
+        { version: 1, timeZone: 'America/New_York' },
+        nowInstant(),
+        testLogger,
+        {
+          afterUserLocked: async () => {
+            signalUserLocked();
+            await patchGate;
+          },
+        },
+      );
+
+      await userLocked;
+
+      // Start completeTask while PATCH /me holds `users FOR UPDATE`.
+      const completePromise = completeTask(
+        conn2Db,
+        alice.id,
+        recurring.id,
+        { version: 1 },
+        nowInstant(),
+      );
+
+      // Deterministically wait until completeTask is blocked on conn1's `users` lock.
+      let blockedOnHolder = false;
+      for (let i = 0; i < 200; i += 1) {
+        const waiters = await sql<{ pid: number }[]>`
+          SELECT pid FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `;
+        if (waiters.length > 0) {
+          blockedOnHolder = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(blockedOnHolder).toBe(true);
+
+      // While completeTask is blocked waiting for `users FOR SHARE`, it MUST NOT hold any lock
+      // on `tasks` (otherwise a concurrent caller locking `users` -> `tasks` would invert order).
+      const probeLockedId = await probeSql.begin(async (probeTx) => {
+        const rows = await probeTx<{ id: string }[]>`
+          SELECT id FROM tasks WHERE id = ${recurring.id} FOR UPDATE NOWAIT
+        `;
+        return rows[0]?.id ?? null;
+      });
+      expect(probeLockedId).toBe(recurring.id);
+
+      releasePatch();
+      const [patchResult, completeResult] = await Promise.allSettled([
+        patchPromise,
+        completePromise,
+      ]);
+
+      expect(patchResult.status).toBe('fulfilled');
+      expect(completeResult.status).toBe('fulfilled');
+
+      // Recurring task advanced to 2026-06-16 09:00 under the newly committed America/New_York zone (13:00Z).
+      const pendingJobs = (await queryJobsByTask(recurring.id)).filter(
+        (j) => j.status === 'pending',
+      );
+      expect(pendingJobs).toHaveLength(1);
+      expect(pendingJobs[0]?.occurrence_date).toBe('2026-06-16');
+      expect(pendingJobs[0]?.fire_at.toISOString()).toBe('2026-06-16T13:00:00.000Z');
+    } finally {
+      releasePatch();
+      await Promise.allSettled([
+        conn1Sql.end({ timeout: 5 }),
+        conn2Sql.end({ timeout: 5 }),
+        probeSql.end({ timeout: 5 }),
+      ]);
+    }
   });
 });

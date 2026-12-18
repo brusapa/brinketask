@@ -148,7 +148,8 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   cancelled jobs in the same transaction). When `users.time_zone` changes, pending non-snoozed `fire_at` values of
   floating datetime and all-day tasks (`tasks.time_zone IS NULL`) are recalculated in bounded set-based batches in the
   same transaction (`disambiguation: 'compatible'`; jobs > 1 h overdue transition to `expired` and are logged;
-  `dispatching` jobs and snooze chains `snoozed_from_job_id IS NOT NULL` are untouched).
+  `dispatching` jobs and snooze chains `snoozed_from_job_id IS NOT NULL` are untouched — preserving relative offsets
+  for `10m`/`1h` snoozes, while `tomorrow` snoozes remain frozen instants computed at snooze time).
 - The scheduler: `SELECT … WHERE status='pending' AND fire_at <= now() ORDER BY fire_at
   FOR UPDATE SKIP LOCKED LIMIT n`; overdue by > 1 h → `expired`.
 

@@ -227,8 +227,9 @@ export async function materializeReminderJobsForTask(
  *
  * Rules:
  * - Pinned tasks (`tasks.time_zone IS NOT NULL`), non-pending jobs (`dispatching`/`done`/`cancelled`/
- *   `expired`), and snooze children (`snoozed_from_job_id IS NOT NULL`, which preserve their
- *   relative snooze offset) are left untouched.
+ *   `expired`), and snooze children (`snoozed_from_job_id IS NOT NULL` — preserving relative offsets
+ *   for `10m`/`1h` snoozes, with `tomorrow` snoozes remaining frozen instants computed at snooze
+ *   time) are left untouched.
  * - DST uses Temporal `disambiguation: 'compatible'` via `@brinketask/core`'s `computeReminderFireAt`.
  * - Jobs whose recomputed `fire_at` lands strictly more than `REMINDER_EXPIRY_MINUTES` (1 h) before
  *   `now` are transitioned to `status = 'expired'` (with `claimed_at = now`, never silently dropped)

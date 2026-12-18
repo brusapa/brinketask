@@ -1747,6 +1747,9 @@ export async function advanceOrCompleteTaskInTx(
   },
   now: Temporal.Instant,
 ): Promise<CompleteTaskResponse> {
+  // Acquire locks in global hierarchy: users FOR SHARE -> parent task FOR SHARE -> target task FOR UPDATE.
+  const userSettings = await readUserSettingsForShare(tx, userId);
+
   // Scope the parentId metadata lookup by active list membership so foreign task metadata is
   // never read, then lock parent FOR SHARE before locking the subtask FOR UPDATE to match
   // parent->child lock order (preventing deadlocks).
@@ -1797,7 +1800,6 @@ export async function advanceOrCompleteTaskInTx(
     throw conflict('already_completed');
   }
 
-  const userSettings = await readUserSettingsForShare(tx, userId);
   const nowTs = instantToDbTimestamp(now);
 
   // Lock subtasks in deterministic order and load checklist, reminders, and pending jobs for snapshot.
