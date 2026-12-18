@@ -1,5 +1,5 @@
 import { createECDH } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -227,6 +227,13 @@ describe('loadConfig', () => {
         configError({ DATABASE_URL: databaseUrl, BRINKETASK_PURGE_INTERVAL_SECONDS: '90000' })
           .message,
       ).toContain('BRINKETASK_PURGE_INTERVAL_SECONDS');
+    });
+
+    it('forwards BRINKETASK_PURGE_INTERVAL_SECONDS in compose.yaml', () => {
+      const composeSource = readFileSync(new URL('../../../compose.yaml', import.meta.url), 'utf8');
+      expect(composeSource).toMatch(
+        /^\s*BRINKETASK_PURGE_INTERVAL_SECONDS:\s*\$\{BRINKETASK_PURGE_INTERVAL_SECONDS:-900\}\s*$/m,
+      );
     });
 
     it('parses complete VAPID settings and supports BRINKETASK_VAPID_PRIVATE_KEY_FILE', () => {
