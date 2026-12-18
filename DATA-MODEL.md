@@ -18,10 +18,11 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - `time_zone text not null` (IANA, e.g. `Europe/Madrid`)
 - `locale text not null default 'en'`
 - `week_start smallint not null default 1` (1 = ISO Monday)
-- `date_format text not null default 'dd/MM/yyyy'`, `time_format_24h boolean not null default true`
+- `date_format text not null default 'dd/MM/yyyy'` (CHECK `IN ('dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd')`), `time_format_24h boolean not null default true`
 - `default_allday_reminder_time time not null default '06:00'`
 - `theme text not null default 'system'` (system|light|dark)
 - `last_login_at timestamptz`
+- `updated_at timestamptz not null default now()`, `version integer not null default 1` (CHECK `version >= 1`; optimistic concurrency on `PATCH /api/v1/me`, not bumped by OIDC login metadata refresh)
 
 **sessions**
 - `id text` PK (random token ≥ 256 bits; the **hash** is stored, not the token)
@@ -118,8 +119,7 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - id, task_id → tasks
 - `trigger_type text not null default 'time'` (time|location|wifi — only time in the MVP)
 - `offset_minutes integer null` (datetime: minutes before; 0 = at time)
-- `days_before integer null` + `at_time time null` (allday: N days before at HH:MM; null at_time → user
-  preference)
+- `days_before integer null` + `at_time time null` (allday: N days before at HH:MM; creating/updating with omitted/`null` `at_time` snapshots `users.default_allday_reminder_time` so subsequent default changes only affect new reminders, while `null` remains supported in schema/core as fallback to the user preference)
 - Local consistency CHECK (offset_minutes xor days_before/at_time). Consistency with the task's `date_kind` and the
   maximum of 5 are validated in the app with `SELECT … FOR UPDATE` on the task.
 - Index (task_id). Configuration columns for location/wifi will be added with their migration.
@@ -145,8 +145,10 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - Partial index (fire_at) WHERE status='pending'; index (user_id) WHERE status='pending' (recalculate on
   zone change).
 - They are created/cancelled in the same transaction as the task change (cancelling non-terminal deliveries of
-  cancelled jobs in the same transaction). When `users.time_zone` changes, the pending `fire_at` of floating
-  tasks are recalculated.
+  cancelled jobs in the same transaction). When `users.time_zone` changes, pending non-snoozed `fire_at` values of
+  floating datetime and all-day tasks (`tasks.time_zone IS NULL`) are recalculated in bounded set-based batches in the
+  same transaction (`disambiguation: 'compatible'`; jobs > 1 h overdue transition to `expired` and are logged;
+  `dispatching` jobs and snooze chains `snoozed_from_job_id IS NOT NULL` are untouched).
 - The scheduler: `SELECT … WHERE status='pending' AND fire_at <= now() ORDER BY fire_at
   FOR UPDATE SKIP LOCKED LIMIT n`; overdue by > 1 h → `expired`.
 
