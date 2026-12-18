@@ -1,6 +1,22 @@
 export { version } from './version.js';
 export { metaSchema, type Meta } from './meta.js';
-export { meResponseSchema, meSchema, type Me } from './me.js';
+export {
+  DATE_FORMATS,
+  dateFormatSchema,
+  DEFAULT_DATE_FORMAT,
+  defaultAlldayReminderTimeSchema,
+  meResponseSchema,
+  meSchema,
+  SUPPORTED_LOCALES,
+  USER_THEMES,
+  userLocaleSchema,
+  userThemeSchema,
+  weekStartSchema,
+  type DateFormat,
+  type Me,
+  type SupportedLocale,
+  type UserTheme,
+} from './me.js';
 export {
   RecurrenceExhaustedError,
   RecurrenceValidationError,

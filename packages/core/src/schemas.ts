@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import { RecurrenceValidationError, RRuleParseError } from './errors.js';
+import {
+  dateFormatSchema,
+  defaultAlldayReminderTimeSchema,
+  userLocaleSchema,
+  userThemeSchema,
+  versionSchema,
+  weekStartSchema,
+} from './me.js';
 import { validateRepeatFromRule } from './recurrence.js';
 import {
   MAX_REMINDER_DAYS_BEFORE,
@@ -204,15 +212,35 @@ export const remindersListInputSchema = z
   .max(MAX_REMINDERS_PER_TASK, { error: 'too_many_reminders' });
 
 /**
- * Zod schema for `/api/v1/me` profile update inputs.
- * Validates and canonicalizes `timeZone` through {@link regionTimeZoneSchema}.
+ * Zod schema for `PATCH /api/v1/me` profile and preference partial updates.
+ * Requires `version` for optimistic concurrency (`409 version_conflict`), requires at least
+ * one mutable field (`400 empty_patch`), rejects unknown keys (`400 unknown_field`), and
+ * validates/canonicalizes `timeZone` through {@link regionTimeZoneSchema}.
  */
-export const meInputSchema = z.strictObject(
-  {
-    timeZone: regionTimeZoneSchema.optional(),
-    locale: z.string({ error: 'invalid_locale' }).min(1, { error: 'invalid_locale' }).optional(),
-  },
-  { error: strictObjectError('invalid_me_input') },
-);
+export const meInputSchema = z
+  .strictObject(
+    {
+      version: versionSchema,
+      timeZone: regionTimeZoneSchema.optional(),
+      locale: userLocaleSchema.optional(),
+      weekStart: weekStartSchema.optional(),
+      dateFormat: dateFormatSchema.optional(),
+      timeFormat24h: z.boolean({ error: 'invalid_time_format_24h' }).optional(),
+      defaultAlldayReminderTime: defaultAlldayReminderTimeSchema.optional(),
+      theme: userThemeSchema.optional(),
+    },
+    { error: strictObjectError('invalid_me_input') },
+  )
+  .refine(
+    (v) =>
+      v.timeZone !== undefined ||
+      v.locale !== undefined ||
+      v.weekStart !== undefined ||
+      v.dateFormat !== undefined ||
+      v.timeFormat24h !== undefined ||
+      v.defaultAlldayReminderTime !== undefined ||
+      v.theme !== undefined,
+    { error: 'empty_patch' },
+  );
 
 export type MeInput = z.infer<typeof meInputSchema>;

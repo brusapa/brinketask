@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { versionSchema } from './me.js';
 import { MAX_REMINDERS_PER_TASK } from './reminders.js';
 import {
   allDayReminderInputSchema,
@@ -43,11 +44,7 @@ export const sortKeySchema = z
   .max(256, { error: 'invalid_sort_key' })
   .refine(isValidFractionalKey, { error: 'invalid_sort_key' });
 
-/** Optimistic-concurrency version integer (>= 1). */
-export const versionSchema = z
-  .number({ error: 'invalid_version' })
-  .int({ error: 'invalid_version' })
-  .min(1, { error: 'invalid_version' });
+export { versionSchema };
 
 export const MAX_TASK_TITLE_LENGTH = 500;
 export const MAX_TASK_DESCRIPTION_LENGTH = 50_000;
