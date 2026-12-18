@@ -85,20 +85,25 @@ interface IsolationFixture {
 interface IsolationCase {
   /** Exact route key `${METHOD} ${path}` as registered on Hono's `app.routes`. */
   readonly route: string;
-  /**
-   * True only for `POST /api/v1/push/subscriptions`, which intentionally sets up an extra Alice
-   * subscription on a shared browser endpoint and verifies the reassignment transition inline.
-   */
-  readonly checksMutableStateInline?: boolean;
   readonly run: (ctx: {
     readonly fixture: IsolationFixture;
     readonly request: (
       method: string,
       path: string,
-      options?: { readonly cookie?: string | null; readonly body?: unknown },
+      options?: {
+        readonly cookie?: string | null;
+        readonly body?: unknown;
+        /**
+         * Expected Alice mutable-state transition for a request that intentionally updates
+         * shared state (only `POST /api/v1/push/subscriptions` claiming a shared endpoint).
+         * All other requests must leave Alice's mutable state completely unchanged.
+         */
+        readonly expectAliceTransition?: (
+          before: AliceMutableStateSnapshot,
+        ) => AliceMutableStateSnapshot;
+      },
     ) => Promise<{ readonly status: number; readonly text: string; readonly json: unknown }>;
     readonly pushSends: PushSubscriptionTarget[];
-    readonly snapshotAlice: () => Promise<AliceMutableStateSnapshot>;
   }) => Promise<void>;
 }
 
@@ -1150,8 +1155,7 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
     },
     {
       route: 'POST /api/v1/push/subscriptions',
-      checksMutableStateInline: true,
-      run: async ({ fixture, request, snapshotAlice }) => {
+      run: async ({ fixture, request }) => {
         // Bob registering a shared browser endpoint previously held by an extra Alice subscription
         // must receive a brand-new subscription row with zero metadata from Alice's prior row.
         const sharedEndpoint = `https://127.0.0.1:1/push/shared-${uuidv7()}`;
@@ -1168,8 +1172,8 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
         const aliceExtraId = (aliceExtraRes.json as { subscription: PushSubscriptionDto })
           .subscription.id;
 
-        const beforeBobClaim = await snapshotAlice();
-
+        // Verify Bob claiming the shared endpoint ONLY sets `revoked_at` on Alice's shared-endpoint
+        // row and leaves Alice's primary subscription and every other table/field completely unchanged.
         const bobKeys = generateFakeDeviceKeys();
         const bobRes = await request('POST', '/api/v1/push/subscriptions', {
           body: {
@@ -1177,23 +1181,18 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
             keys: { p256dh: bobKeys.p256dh, auth: bobKeys.auth },
             deviceLabel: 'Bob Browser',
           },
+          expectAliceTransition: (before) => ({
+            ...before,
+            pushSubscriptions: before.pushSubscriptions.map((sub) =>
+              sub.id === aliceExtraId ? { ...sub, revoked_at: nowDate().toISOString() } : sub,
+            ),
+          }),
         });
         expect(bobRes.status).toBe(201);
         const bobSub = (bobRes.json as { subscription: PushSubscriptionDto }).subscription;
         expect(bobSub.id).not.toBe(aliceExtraId);
         expect(bobSub.deviceLabel).toBe('Bob Browser');
         expect(bobRes.text).not.toContain(aliceExtraId);
-
-        // Verify Bob claiming the shared endpoint ONLY set `revoked_at` on Alice's shared-endpoint
-        // row and left Alice's primary subscription and every other table/field completely unchanged.
-        const afterBobClaim = await snapshotAlice();
-        const expectedAfter = {
-          ...beforeBobClaim,
-          pushSubscriptions: beforeBobClaim.pushSubscriptions.map((sub) =>
-            sub.id === aliceExtraId ? { ...sub, revoked_at: nowDate().toISOString() } : sub,
-          ),
-        };
-        expect(afterBobClaim).toEqual(expectedAfter);
 
         // Revoke Bob's subscription so POST /push/test runs with 0 active Bob subscriptions.
         expect((await request('DELETE', `/api/v1/push/subscriptions/${bobSub.id}`)).status).toBe(
@@ -1527,14 +1526,12 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
     const beforeBobBaseline = await snapshotBobCrossRefBaseline(fixture);
 
     for (const testCase of ROUTE_ISOLATION_TABLE) {
-      const beforeAlice = await snapshotAliceMutableState(fixture);
-      const beforeBob = await snapshotBobCrossRefBaseline(fixture);
-
       await testCase.run({
         fixture,
         pushSends: recordedPushSends,
-        snapshotAlice: () => snapshotAliceMutableState(fixture),
         request: async (method, path, options) => {
+          const beforeAlice = await snapshotAliceMutableState(fixture);
+          const beforeBob = await snapshotBobCrossRefBaseline(fixture);
           const cookie = options?.cookie === undefined ? fixture.bob.cookie : options.cookie;
           const res = await rawRequest(method, path, { cookie, body: options?.body });
           // Never 403-with-details on cross-user probes (403 is only for CSRF/group admission).
@@ -1546,23 +1543,22 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
             fixture.forbiddenLeaks,
             `${testCase.route} -> ${method} ${path}`,
           );
+          const afterAlice = await snapshotAliceMutableState(fixture);
+          const expectedAlice = options?.expectAliceTransition
+            ? options.expectAliceTransition(beforeAlice)
+            : beforeAlice;
+          expect(
+            afterAlice,
+            `Alice mutable state changed after ${method} ${path} (${testCase.route})`,
+          ).toEqual(expectedAlice);
+          const afterBob = await snapshotBobCrossRefBaseline(fixture);
+          expect(
+            afterBob,
+            `Bob baseline target state changed after ${method} ${path} (${testCase.route})`,
+          ).toEqual(beforeBob);
           return res;
         },
       });
-
-      if (!testCase.checksMutableStateInline) {
-        const afterAlice = await snapshotAliceMutableState(fixture);
-        expect(
-          afterAlice,
-          `Alice mutable state changed after denied probe on ${testCase.route}`,
-        ).toEqual(beforeAlice);
-      }
-
-      const afterBob = await snapshotBobCrossRefBaseline(fixture);
-      expect(
-        afterBob,
-        `Bob baseline target state changed after denied cross-ref probe on ${testCase.route}`,
-      ).toEqual(beforeBob);
     }
 
     expect(await snapshotBobCrossRefBaseline(fixture)).toEqual(beforeBobBaseline);
