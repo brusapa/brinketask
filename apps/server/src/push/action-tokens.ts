@@ -307,15 +307,19 @@ export async function purgeActionTokensBatch(
   const nowIso = now.toString();
   const usedCutoffIso = now.subtract({ hours: ACTION_TOKEN_USED_RETENTION_DAYS * 24 }).toString();
   const deleted = await db.execute<{ token_hash: string }>(sql`
-    DELETE FROM notification_action_tokens
-    WHERE token_hash IN (
+    WITH batch AS (
       SELECT token_hash
       FROM notification_action_tokens
       WHERE (used_at IS NULL AND expires_at <= ${nowIso}::timestamptz)
          OR (used_at IS NOT NULL AND used_at <= ${usedCutoffIso}::timestamptz)
+      ORDER BY token_hash ASC
       LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
     )
-    RETURNING token_hash
+    DELETE FROM notification_action_tokens nat
+    USING batch b
+    WHERE nat.token_hash = b.token_hash
+    RETURNING nat.token_hash
   `);
   return deleted.length;
 }

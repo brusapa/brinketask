@@ -23,6 +23,7 @@ import {
 } from '../db/schema.js';
 import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
+import { purgeActionTokensBatch } from '../push/action-tokens.js';
 import { instantToDbTimestamp } from '../tasks/clock.js';
 import { computeReminderJobIdempotencyKey } from '../tasks/reminder-jobs.js';
 import { captureLogger } from '../test/capture-logger.js';
@@ -1186,5 +1187,117 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
     expect(observedBatches.filter((b) => b.stage === 'tags').length).toBeGreaterThanOrEqual(3);
     expect((await countTagGraph(drainTag.id)).total).toBe(0);
     expect((await countTaskGraph(drainTask.id)).total).toBe(0);
+  });
+
+  it('purges action tokens in deterministic token_hash order with FOR UPDATE SKIP LOCKED', async () => {
+    const t0 = Temporal.Instant.from('2026-03-01T12:00:00Z');
+    currentInstant = t0;
+
+    const liveTask = (await (
+      await apiRequest(alice, 'POST', '/tasks', {
+        listId: alice.inboxId,
+        title: 'Task for action-token skip-locked test',
+        dateKind: 'allday',
+        dueDate: '2026-03-02',
+        reminders: [{ kind: 'allday', daysBefore: 0, atTime: '06:00' }],
+      })
+    ).json()) as TaskDto;
+
+    const subId = uuidv7();
+    await db.insert(pushSubscriptions).values({
+      id: subId,
+      userId: alice.id,
+      endpoint: 'https://push.example.com/sub/token-skip-locked',
+      p256dh: 'p256dh-placeholder',
+      auth: 'auth-placeholder',
+      userAgent: 'vitest',
+      platform: 'webpush',
+      createdAt: nowDate(),
+    });
+    const [job] = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${liveTask.id} LIMIT 1
+    `;
+    const delivId = uuidv7();
+    await db.insert(notificationDeliveries).values({
+      id: delivId,
+      jobId: job!.id,
+      subscriptionId: subId,
+      status: 'accepted',
+      attempts: 1,
+      sentAt: nowDate(),
+      statusCode: 201,
+      tag: `reminder:${job!.id}`,
+    });
+
+    const expiredAt = instantToDbTimestamp(t0.add({ hours: 1 }));
+    // Insert out of lexical order so ORDER BY token_hash ASC is actually exercised.
+    const hashes = ['tok-hash-c', 'tok-hash-a', 'tok-hash-b'];
+    await db.insert(notificationActionTokens).values(
+      hashes.map((tokenHash) => ({
+        tokenHash,
+        userId: alice.id,
+        jobId: job!.id,
+        deliveryId: delivId,
+        generation: 1,
+        allowedActions: ['complete'],
+        expiresAt: expiredAt,
+        usedAt: null,
+      })),
+    );
+
+    const holderSql = createSql(databaseUrl!, { max: 1 });
+    const purgerSql = createSql(databaseUrl!, { max: 1 });
+    const purgerDb = createDb(purgerSql);
+    const lockHeld = deferred<void>();
+    const releaseLock = deferred<void>();
+    const purgeAt = t0.add({ hours: 2 });
+
+    try {
+      // Fail fast if purgeActionTokensBatch ever blocks on the locked row instead of skipping it.
+      await purgerSql`SET lock_timeout = '500ms'`;
+
+      const holderPromise = holderSql.begin(async (tx) => {
+        await tx`
+          SELECT token_hash FROM notification_action_tokens
+          WHERE token_hash = 'tok-hash-a'
+          FOR UPDATE
+        `;
+        lockHeld.resolve();
+        await releaseLock.promise;
+      });
+
+      const raced = await Promise.race([
+        lockHeld.promise.then(() => 'locked' as const),
+        holderPromise.then(() => 'settled' as const),
+      ]);
+      expect(raced).toBe('locked');
+
+      // While tok-hash-a is locked, batchSize=1 must skip it without blocking and delete tok-hash-b (next in token_hash order).
+      expect(await purgeActionTokensBatch(purgerDb, purgeAt, 1)).toBe(1);
+      const afterFirst = await sql<{ token_hash: string }[]>`
+        SELECT token_hash FROM notification_action_tokens ORDER BY token_hash ASC
+      `;
+      expect(afterFirst.map((r) => r.token_hash)).toEqual(['tok-hash-a', 'tok-hash-c']);
+
+      releaseLock.resolve();
+      await holderPromise;
+
+      // Once tok-hash-a is unlocked, ORDER BY token_hash ASC picks tok-hash-a before tok-hash-c.
+      expect(await purgeActionTokensBatch(purgerDb, purgeAt, 1)).toBe(1);
+      const afterSecond = await sql<{ token_hash: string }[]>`
+        SELECT token_hash FROM notification_action_tokens ORDER BY token_hash ASC
+      `;
+      expect(afterSecond.map((r) => r.token_hash)).toEqual(['tok-hash-c']);
+
+      // Final pass drains tok-hash-c.
+      expect(await purgeActionTokensBatch(purgerDb, purgeAt, 1)).toBe(1);
+      const afterThird = await sql<{ token_hash: string }[]>`
+        SELECT token_hash FROM notification_action_tokens ORDER BY token_hash ASC
+      `;
+      expect(afterThird).toEqual([]);
+    } finally {
+      releaseLock.resolve();
+      await Promise.all([holderSql.end(), purgerSql.end()]);
+    }
   });
 });
