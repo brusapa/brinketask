@@ -618,6 +618,7 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
 
     // 1. Test maxBatchesPerStage=1 with batchSize=2: only 2 subtasks deleted first, and parent tasks
     //    whose subtasks remain are NOT prematurely deleted; parents without subtasks (2 of them) can be deleted.
+    //    Lists spend their 2-row budget draining the 2 locked lists' owner list_members first (0 list rows yet).
     const partial = await purgeExpiredTrash(db, purgeAt, {
       batchSize: 2,
       maxBatchesPerStage: 1,
@@ -626,7 +627,7 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
       subtasks: 2,
       tasks: 2,
       checklistItems: 0,
-      lists: 2,
+      lists: 0,
       folders: 2,
       tags: 2,
       skipped: false,
@@ -679,7 +680,7 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
         subtasks: 3,
         tasks: 3,
         checklistItems: 0,
-        lists: 1,
+        lists: 3,
         folders: 1,
         tags: 1,
         skipped: false,
@@ -1299,5 +1300,90 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
       releaseLock.resolve();
       await Promise.all([holderSql.end(), purgerSql.end()]);
     }
+  });
+
+  it('bounds list + list_members deletions to batchSize = 1 per pass and drains across multiple passes', async () => {
+    const t0 = Temporal.Instant.from('2026-03-01T12:00:00Z');
+    currentInstant = t0;
+
+    const expiredList = (await (
+      await apiRequest(alice, 'POST', '/lists', { name: 'Expired Empty List' })
+    ).json()) as ListDto;
+    expect((await apiRequest(alice, 'DELETE', `/lists/${expiredList.id}`)).status).toBe(200);
+
+    const countListGraph = async (listId: string) => {
+      const [row] = await sql<{ lists: string; list_members: string }[]>`
+        SELECT
+          (SELECT count(*)::text FROM lists WHERE id = ${listId}) AS lists,
+          (SELECT count(*)::text FROM list_members WHERE list_id = ${listId}) AS list_members
+      `;
+      return {
+        lists: Number(row!.lists),
+        listMembers: Number(row!.list_members),
+        total: Number(row!.lists) + Number(row!.list_members),
+      };
+    };
+
+    const purgeAt = t0.add({ hours: 31 * 24 });
+    let state = await countListGraph(expiredList.id);
+    expect(state).toEqual({ lists: 1, listMembers: 1, total: 2 });
+
+    const deltas: number[] = [];
+    let passes = 0;
+    while (state.total > 0) {
+      passes += 1;
+      expect(passes).toBeLessThanOrEqual(10);
+      const res = await purgeExpiredTrash(db, purgeAt, {
+        batchSize: 1,
+        maxBatchesPerStage: 1,
+      });
+      const nextState = await countListGraph(expiredList.id);
+      const delta = state.total - nextState.total;
+      expect(delta, `list pass ${passes} deleted ${delta} rows (> 1)`).toBe(1);
+      if (nextState.listMembers > 0 || nextState.lists === 1) {
+        expect(nextState.lists).toBe(1);
+        expect(nextState.listMembers).toBe(0);
+        expect(res.lists).toBe(0);
+      } else {
+        expect(nextState.lists).toBe(0);
+        expect(res.lists).toBe(1);
+      }
+      deltas.push(delta);
+      state = nextState;
+    }
+    expect(passes).toBe(2);
+    expect(deltas).toEqual([1, 1]);
+
+    // Also verify a single purgeExpiredTrash call with batchSize = 1 completes the stage over multiple passes.
+    currentInstant = t0;
+    const secondList = (await (
+      await apiRequest(alice, 'POST', '/lists', { name: 'Second Expired Empty List' })
+    ).json()) as ListDto;
+    expect((await apiRequest(alice, 'DELETE', `/lists/${secondList.id}`)).status).toBe(200);
+    expect(await countListGraph(secondList.id)).toEqual({ lists: 1, listMembers: 1, total: 2 });
+
+    const listBatches: number[] = [];
+    const fullRes = await purgeExpiredTrash(db, purgeAt, {
+      batchSize: 1,
+      testHooks: {
+        afterAdvisoryLock: ({ stage, batchIndex }) => {
+          if (stage === 'lists') {
+            listBatches.push(batchIndex);
+          }
+        },
+      },
+    });
+    expect(fullRes).toEqual({
+      subtasks: 0,
+      tasks: 0,
+      checklistItems: 0,
+      lists: 1,
+      folders: 0,
+      tags: 0,
+      skipped: false,
+    });
+    // Pass 0 deletes list_members, pass 1 deletes list, pass 2 sees empty batch (since locked.length === batchSize).
+    expect(listBatches).toEqual([0, 1, 2]);
+    expect(await countListGraph(secondList.id)).toEqual({ lists: 0, listMembers: 0, total: 0 });
   });
 });

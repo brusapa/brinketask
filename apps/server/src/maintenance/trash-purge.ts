@@ -335,7 +335,7 @@ async function drainTasksBatch(
  * in DATA-MODEL dependency order (`subtasks -> parent tasks -> checklist items -> lists -> folders -> tags`):
  *
  * - Bounded transaction size: every transaction deletes/modifies at most `batchSize` total rows
- *   (draining high-fan-out dependents such as `task_tags`, `task_completions`, `reminders`,
+ *   (draining dependents such as `list_members`, `task_tags`, `task_completions`, `reminders`,
  *   `reminder_jobs`, deliveries, action tokens, and detached soft-deleted lists before deleting the
  *   locked parent row) with `FOR UPDATE SKIP LOCKED` in deterministic `id ASC` order.
  * - Serialized across instances via transaction-scoped `pg_try_advisory_xact_lock` so concurrent
@@ -413,29 +413,68 @@ export async function purgeExpiredTrash(
   counts.checklistItems = checklistRes.deleted;
   if (checklistRes.skipped) return { ...counts, skipped: true };
 
-  // Stage 4: Soft-deleted normal lists whose tasks have already been purged (never Inbox).
+  // Stage 4: Soft-deleted normal lists whose tasks have already been purged (never Inbox;
+  // drain list_members in bounded batches before deleting the list row).
   const listsRes = await drainStage(db, 'lists', maxBatches, options.testHooks, async (tx) => {
+    const locked = await tx.execute<{ id: string }>(sql`
+        SELECT l.id
+        FROM lists l
+        WHERE l.kind <> 'inbox'
+          AND l.deleted_at IS NOT NULL
+          AND l.deleted_at < ${cutoffIso}::timestamptz
+          AND NOT EXISTS (
+            SELECT 1 FROM tasks t
+            WHERE t.list_id = l.id
+          )
+        ORDER BY l.id ASC
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      `);
+    if (locked.length === 0) {
+      return { deletedParents: 0, hasMore: false };
+    }
+
+    const idList = uuidListSql(locked.map((r) => r.id));
+    let remaining = batchSize;
+
+    const deletedMembers = await tx.execute<{ list_id: string }>(sql`
+        WITH doomed AS (
+          SELECT list_id, user_id
+          FROM list_members
+          WHERE list_id IN (${idList})
+          ORDER BY list_id ASC, user_id ASC
+          LIMIT ${remaining}
+        )
+        DELETE FROM list_members lm
+        USING doomed d
+        WHERE lm.list_id = d.list_id
+          AND lm.user_id = d.user_id
+        RETURNING lm.list_id
+      `);
+    remaining -= deletedMembers.length;
+    if (remaining === 0) {
+      return { deletedParents: 0, hasMore: true };
+    }
+
     const deleted = await tx.execute<{ id: string }>(sql`
-        WITH batch AS (
+        WITH doomed AS (
           SELECT l.id
           FROM lists l
-          WHERE l.kind <> 'inbox'
-            AND l.deleted_at IS NOT NULL
-            AND l.deleted_at < ${cutoffIso}::timestamptz
+          WHERE l.id IN (${idList})
             AND NOT EXISTS (
-              SELECT 1 FROM tasks t
-              WHERE t.list_id = l.id
+              SELECT 1 FROM list_members lm
+              WHERE lm.list_id = l.id
             )
           ORDER BY l.id ASC
-          LIMIT ${batchSize}
-          FOR UPDATE SKIP LOCKED
+          LIMIT ${remaining}
         )
         DELETE FROM lists l
-        USING batch b
-        WHERE l.id = b.id
+        USING doomed d
+        WHERE l.id = d.id
         RETURNING l.id
       `);
-    return { deletedParents: deleted.length, hasMore: deleted.length === batchSize };
+    const hasMore = deleted.length < locked.length || locked.length === batchSize;
+    return { deletedParents: deleted.length, hasMore };
   });
   counts.lists = listsRes.deleted;
   if (listsRes.skipped) return { ...counts, skipped: true };
