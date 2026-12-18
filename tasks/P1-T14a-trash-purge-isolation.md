@@ -1,6 +1,6 @@
 # P1-T14a: Trash purge at 30 days, maintenance and two-user isolation audit
 
-Phase 1b, task 14a (see `tasks/PHASE-1B-PLAN.md`). Branch `p1/purge-isolation` from `main`. Implementer Gemini 4 Neon.
+Phase 1b, task 14a (see `tasks/PHASE-1B-PLAN.md`). Branch `p1/trash-purge-isolation` from `main`. Implementer Gemini 4 Neon.
 **Critical** (data deletion, permissions) -> two reviewers: GPT and Claude. Folds in issues #8 and #12.
 Target < ~800 changed lines excluding tests (split the isolation audit into its own PR if it grows).
 

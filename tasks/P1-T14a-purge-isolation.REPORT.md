@@ -55,7 +55,7 @@ Branch: `p1/trash-purge-isolation`
 
 - [x] **Lock order & concurrency**: trash purge uses transaction-scoped `pg_try_advisory_xact_lock`, locks candidate rows in deterministic `id ASC` order with `FOR UPDATE SKIP LOCKED`, and in the `folders` stage locks `folders` before detaching soft-deleted `lists` (`folders -> lists`). No `FOR SHARE` to `FOR UPDATE` upgrades.
 - [x] **Retries & idempotency**: `resolveExistingCreate` / `resolveExistingChecklistCreateInTx` / `resolveExistingReminderCreateInTx` share one path between pre-insert and `23505` recovery (`REPEATABLE READ READ ONLY` on `23505` recovery); explicit-ID retries on nested checklist/reminder creates resolve before `taskVersion` checks so retries with the original `taskVersion` succeed cleanly.
-- [x] **Authorization & isolation**: every registered route is enumerated from the router and verified in `isolation.integration.test.ts`; all task membership checks use shared `visibleTaskCondition(userId)`.
+- [x] **Authorization & isolation**: every registered route is enumerated from the router and verified in `isolation.integration.test.ts`; all 7 inline `EXISTS` task-membership checks in `apps/server/src/tasks/service.ts` and the write check in `apps/server/src/push/action-tokens.ts` use shared `visibleTaskCondition(userId, options?)` (while explicit `innerJoin(listMembers, …)` queries in `tasks/service.ts`, `views.ts`, and `search.ts` remain join-based).
 - [x] **Input validation & clocks**: strict Zod schemas (`z.strictObject`, stable error codes); trash cutoff uses `Temporal.Instant.prototype.subtract({ hours: 720 })` with no `Date` calendar math.
 - [x] **Logging & error hygiene**: maintenance purge logs only structured counts and `summarizeError(error)`; `nixos-login.nix` assertions redact tokens, redirect query parameters, and OIDC codes/states.
 - [x] **Tests**: exact state/count assertions, negative control for router enumeration, deterministic hook/gate concurrency tests with unconditional `finally` teardown, zero sleep ordering.
@@ -89,4 +89,42 @@ test(server): add router-enumerated two-user isolation audit across all endpoint
 chore: fix Nix string quoting in nixos-login test, apply formatting and update AGENTS.md map
 fix(test): satisfy PushProvider interface in isolation audit mock
 docs(tasks): add P1-T14a trash purge and two-user isolation report
+```
+
+## Fix round 1
+
+Addressed all review round 1 items on `p1/trash-purge-isolation`:
+
+1. **Bounded cascade fan-out (`apps/server/src/maintenance/trash-purge.ts`)**: updated `drainTasksBatch` (subtasks and parent tasks), `folders`, and `tags` stages to drain high-fan-out dependents (`notification_action_tokens`, `notification_deliveries`, `reminder_jobs` leaf-first for `snoozed_from_job_id`, `reminders`, `task_completions` leaf-first for `reverts_id`, `checklist_items`, `task_tags`, and detached soft-deleted `lists`) within the single-transaction `batchSize` budget while the eligible parent row is locked `FOR UPDATE SKIP LOCKED`, committing before locking `reminder_jobs` whenever token/delivery rows were locked to preserve global lock order, and deleting the parent only once drained. Added a real-PostgreSQL regression test with a single tag (`11` `task_tags`) and a single task (high-fan-out completions, self-FK reversion, snooze chain, deliveries, tokens, checklist items, and tags) verifying every transaction deletes at most `batchSize` rows and reaches full purge.
+2. **Mutable-state isolation audit (`apps/server/src/isolation.integration.test.ts`)**: replaced the count-only snapshot with `snapshotAliceMutableState` (all 16 tables: mutable columns, versions, timestamps, and cross-user associations) and `snapshotBobCrossRefBaseline`, asserted before and after every route in `ROUTE_ISOLATION_TABLE` (with inline transition assertion on shared-endpoint `POST /api/v1/push/subscriptions`). Added a real-PostgreSQL negative control proving count-preserving in-place mutations (tag rename, task title/version edit, checklist toggle, cross-user `task_tags` attachment, reminder offset edit) are detected.
+3. **Restore vs retention contract (`tasks/P1-T14a-trash-purge-isolation.md`, this report)**: kept the intentional 60-second undo contract (`docs/api.md`) and existing restore test; amended the brief and report wording to distinguish 30-day soft-delete retention from the 60-second restore window while keeping the post-purge `404 not_found` assertion.
+4. **Compose & NixOS wiring (`compose.yaml`, `apps/server/src/config.test.ts`, `nix/tests/module-eval.nix`)**: forwarded `BRINKETASK_PURGE_INTERVAL_SECONDS: ${BRINKETASK_PURGE_INTERVAL_SECONDS:-900}` in `compose.yaml` with a unit test in `config.test.ts`, and added a `module-eval` assertion verifying `services.brinketask.settings.BRINKETASK_PURGE_INTERVAL_SECONDS` passes validation and forwards to `systemd.services.brinketask.environment`.
+5. **Reminder retention docs (`DATA-MODEL.md`)**: recorded under Maintenance that soft-deleted `reminders` on live tasks are intentionally preserved (not purged) so `reminder_jobs` and `notification_deliveries` history stays intact until the owning task is purged.
+6. **Action-token cleanup concurrency (`apps/server/src/push/action-tokens.ts`)**: updated `purgeActionTokensBatch` to select candidates via `ORDER BY token_hash ASC LIMIT $batchSize FOR UPDATE SKIP LOCKED` in a CTE before deleting, with a real-PostgreSQL regression test verifying both deterministic `token_hash` ordering and non-blocking `SKIP LOCKED` behavior under an active row lock.
+7. **Report & brief accuracy (`tasks/P1-T14a-trash-purge-isolation.md`, this report)**: scoped the `visibleTaskCondition` claim to the 7 inline `EXISTS` checks in `apps/server/src/tasks/service.ts` plus `apps/server/src/push/action-tokens.ts` (noting join-based `innerJoin(listMembers, …)` queries remain join-based), and aligned the branch name to `p1/trash-purge-isolation`.
+
+### Fix round 1 verification
+
+- `pnpm typecheck`: passed (`packages/core`, `apps/server`, `apps/web`).
+- `pnpm lint`: passed (`eslint . && prettier --check .`, 0 errors/warnings).
+- `pnpm -r test` (with throwaway PostgreSQL 18 via `BRINKETASK_TEST_DATABASE_URL`):
+  - `packages/core`: 14 test files, 593 tests passed (0 failed, 0 skipped).
+  - `apps/web`: 12 test files, 225 tests passed (0 failed, 0 skipped).
+  - `apps/server`: 25 test files, 384 tests passed (0 failed, 0 skipped) — including `trash-purge.integration.test.ts` (7 tests), `isolation.integration.test.ts` (4 tests), and `config.test.ts` (25 tests).
+- `pnpm build`: passed (`packages/core`, `apps/server`, `apps/web`).
+- `pnpm --filter @brinketask/server exec drizzle-kit check`: passed (`Everything's fine`).
+- `nix fmt -- --fail-on-change`: passed (`formatted 0 files (0 changed)`).
+- `nix flake check --no-write-lock-file -L`: **`all checks passed!`** in `2m24s` (`brinketask`, `quality`, `format`, `shellcheck`, `module-eval`, `nixos`, `nixos-login`).
+- Self-review against `docs/CONVENTIONS.md`, `git diff --check`, and hygiene scan: clean.
+
+### Fix round 1 commits
+
+```text
+fix(server): bound trash purge dependent cascade fan-out per batch
+test(server): compare mutable fields, versions and associations per route in isolation audit
+docs(tasks): distinguish 30-day trash retention from 60-second restore undo window
+chore(deploy): forward BRINKETASK_PURGE_INTERVAL_SECONDS in compose.yaml and test module forwarding
+docs(data-model): record intentional retention of soft-deleted reminders on live tasks
+fix(push): order and skip-lock action-token purge batches
+docs(tasks): fix branch name, scope visibleTaskCondition claim and add Fix round 1 report
 ```
