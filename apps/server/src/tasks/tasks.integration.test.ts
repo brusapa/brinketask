@@ -2678,7 +2678,9 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(((await okRemDel.json()) as { taskVersion: number }).taskVersion).toBe(8);
 
     // Confirm final task state is intact at version 8 with 0 checklist items and 0 reminders.
-    const finalTask = (await (await apiRequest(alice, 'GET', `/tasks/${created.id}`)).json()) as TaskDto;
+    const finalTask = (await (
+      await apiRequest(alice, 'GET', `/tasks/${created.id}`)
+    ).json()) as TaskDto;
     expect(finalTask.version).toBe(8);
     expect(finalTask.checklist).toHaveLength(0);
     expect(finalTask.reminders).toHaveLength(0);

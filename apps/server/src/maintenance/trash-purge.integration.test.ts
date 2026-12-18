@@ -120,7 +120,7 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
     app = createApp({
       logger,
       staticDir,
-      checkDatabase: async () => undefined,
+      checkDatabase: () => Promise.resolve(),
       publicUrl: PUBLIC_URL,
       auth: {
         db,

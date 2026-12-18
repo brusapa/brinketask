@@ -341,9 +341,11 @@ let
         next_location = headers["location"]
 
         parsed_callback = urllib.parse.urlsplit(next_location)
+        callback_base = urllib.parse.urlunsplit(
+            (parsed_callback.scheme, parsed_callback.netloc, parsed_callback.path, "", "")
+        )
         assert next_location.startswith(f"{CALLBACK_URL}?"), (
-            f"expected callback redirect to {CALLBACK_URL}, got "
-            f"{urllib.parse.urlunsplit((parsed_callback.scheme, parsed_callback.netloc, parsed_callback.path, '', ''))!r}"
+            f"expected callback redirect to {CALLBACK_URL}, got {callback_base!r}"
         )
         cb_query = urllib.parse.parse_qs(parsed_callback.query)
         missing_params = [name for name in ("code", "state") if name not in cb_query]

@@ -345,7 +345,10 @@ export async function purgeExpiredTrash(
 export async function purgeExpiredActionTokens(
   db: Db,
   now: Temporal.Instant,
-  options: { readonly batchSize?: number | undefined; readonly maxBatches?: number | undefined } = {},
+  options: {
+    readonly batchSize?: number | undefined;
+    readonly maxBatches?: number | undefined;
+  } = {},
 ): Promise<number> {
   const batchSize = options.batchSize ?? DEFAULT_PURGE_BATCH_SIZE;
   const maxBatches = options.maxBatches ?? DEFAULT_MAX_BATCHES_PER_STAGE;

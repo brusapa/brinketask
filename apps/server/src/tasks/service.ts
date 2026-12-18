@@ -899,7 +899,11 @@ export async function createTask(
           .select({ listId: tasks.listId })
           .from(tasks)
           .where(
-            and(eq(tasks.id, input.parentId), isNull(tasks.deletedAt), visibleTaskCondition(userId)),
+            and(
+              eq(tasks.id, input.parentId),
+              isNull(tasks.deletedAt),
+              visibleTaskCondition(userId),
+            ),
           )
           .limit(1);
         if (!parentMeta) throw notFound();
