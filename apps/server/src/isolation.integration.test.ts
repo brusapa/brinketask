@@ -85,6 +85,11 @@ interface IsolationFixture {
 interface IsolationCase {
   /** Exact route key `${METHOD} ${path}` as registered on Hono's `app.routes`. */
   readonly route: string;
+  /**
+   * True only for `POST /api/v1/push/subscriptions`, which intentionally sets up an extra Alice
+   * subscription on a shared browser endpoint and verifies the reassignment transition inline.
+   */
+  readonly checksMutableStateInline?: boolean;
   readonly run: (ctx: {
     readonly fixture: IsolationFixture;
     readonly request: (
@@ -93,7 +98,27 @@ interface IsolationCase {
       options?: { readonly cookie?: string | null; readonly body?: unknown },
     ) => Promise<{ readonly status: number; readonly text: string; readonly json: unknown }>;
     readonly pushSends: PushSubscriptionTarget[];
+    readonly snapshotAlice: () => Promise<AliceMutableStateSnapshot>;
   }) => Promise<void>;
+}
+
+interface AliceMutableStateSnapshot {
+  readonly user: Record<string, unknown>;
+  readonly sessions: readonly Record<string, unknown>[];
+  readonly pendingOidcState: Record<string, unknown> | null;
+  readonly folders: readonly Record<string, unknown>[];
+  readonly lists: readonly Record<string, unknown>[];
+  readonly listMembers: readonly Record<string, unknown>[];
+  readonly tags: readonly Record<string, unknown>[];
+  readonly tasks: readonly Record<string, unknown>[];
+  readonly taskTags: readonly Record<string, unknown>[];
+  readonly checklistItems: readonly Record<string, unknown>[];
+  readonly taskCompletions: readonly Record<string, unknown>[];
+  readonly reminders: readonly Record<string, unknown>[];
+  readonly reminderJobs: readonly Record<string, unknown>[];
+  readonly pushSubscriptions: readonly Record<string, unknown>[];
+  readonly notificationDeliveries: readonly Record<string, unknown>[];
+  readonly notificationActionTokens: readonly Record<string, unknown>[];
 }
 
 /**
@@ -1125,7 +1150,8 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
     },
     {
       route: 'POST /api/v1/push/subscriptions',
-      run: async ({ fixture, request }) => {
+      checksMutableStateInline: true,
+      run: async ({ fixture, request, snapshotAlice }) => {
         // Bob registering a shared browser endpoint previously held by an extra Alice subscription
         // must receive a brand-new subscription row with zero metadata from Alice's prior row.
         const sharedEndpoint = `https://127.0.0.1:1/push/shared-${uuidv7()}`;
@@ -1142,6 +1168,8 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
         const aliceExtraId = (aliceExtraRes.json as { subscription: PushSubscriptionDto })
           .subscription.id;
 
+        const beforeBobClaim = await snapshotAlice();
+
         const bobKeys = generateFakeDeviceKeys();
         const bobRes = await request('POST', '/api/v1/push/subscriptions', {
           body: {
@@ -1155,6 +1183,17 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
         expect(bobSub.id).not.toBe(aliceExtraId);
         expect(bobSub.deviceLabel).toBe('Bob Browser');
         expect(bobRes.text).not.toContain(aliceExtraId);
+
+        // Verify Bob claiming the shared endpoint ONLY set `revoked_at` on Alice's shared-endpoint
+        // row and left Alice's primary subscription and every other table/field completely unchanged.
+        const afterBobClaim = await snapshotAlice();
+        const expectedAfter = {
+          ...beforeBobClaim,
+          pushSubscriptions: beforeBobClaim.pushSubscriptions.map((sub) =>
+            sub.id === aliceExtraId ? { ...sub, revoked_at: nowDate().toISOString() } : sub,
+          ),
+        };
+        expect(afterBobClaim).toEqual(expectedAfter);
 
         // Revoke Bob's subscription so POST /push/test runs with 0 active Bob subscriptions.
         expect((await request('DELETE', `/api/v1/push/subscriptions/${bobSub.id}`)).status).toBe(
@@ -1246,6 +1285,231 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
     rmSync(staticDir, { recursive: true, force: true });
   });
 
+  async function snapshotAliceMutableState(
+    fixture: IsolationFixture,
+  ): Promise<AliceMutableStateSnapshot> {
+    const normalizeRow = (row: Record<string, unknown>): Record<string, unknown> => {
+      const normalized: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(row)) {
+        normalized[key] = value instanceof Date ? value.toISOString() : value;
+      }
+      return normalized;
+    };
+
+    const [
+      userRows,
+      sessionRows,
+      oidcRows,
+      folderRows,
+      listRows,
+      listMemberRows,
+      tagRows,
+      taskRows,
+      taskTagRows,
+      checklistRows,
+      completionRows,
+      reminderRows,
+      reminderJobRows,
+      pushSubRows,
+      deliveryRows,
+      tokenRows,
+    ] = await Promise.all([
+      sql<Record<string, unknown>[]>`
+        SELECT id, email, display_name, time_zone, locale, week_start, date_format,
+               time_format_24h, default_allday_reminder_time::text, theme
+        FROM users
+        WHERE id = ${fixture.alice.id}
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT id, user_id, expires_at, absolute_expires_at, user_agent, ip::text
+        FROM sessions
+        WHERE user_id = ${fixture.alice.id}
+        ORDER BY id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT state, browser_binding_hash, nonce, pkce_verifier, redirect_to, expires_at
+        FROM oidc_login_states
+        WHERE state = ${fixture.alicePendingOidcState}
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT id, owner_id, name, sort_key, version, updated_at, deleted_at
+        FROM folders
+        WHERE owner_id = ${fixture.alice.id}
+        ORDER BY id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT id, owner_id, folder_id, name, color, sort_key, kind, version, updated_at, deleted_at
+        FROM lists
+        WHERE owner_id = ${fixture.alice.id}
+        ORDER BY id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT lm.list_id, lm.user_id, lm.role
+        FROM list_members lm
+        JOIN lists l ON l.id = lm.list_id
+        WHERE l.owner_id = ${fixture.alice.id}
+        ORDER BY lm.list_id ASC, lm.user_id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT id, owner_id, name, color, version, updated_at, deleted_at
+        FROM tags
+        WHERE owner_id = ${fixture.alice.id}
+        ORDER BY id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT t.id, t.list_id, t.parent_id, t.title, t.description, t.priority, t.status,
+               t.completed_at, t.completed_by, t.sort_key, t.date_kind, t.due_date::text,
+               t.due_time::text, t.time_zone, t.due_at, t.rrule, t.repeat_from,
+               t.series_start::text, t.occurrence_count, t.delete_batch_id,
+               t.version, t.updated_at, t.deleted_at
+        FROM tasks t
+        JOIN lists l ON l.id = t.list_id
+        WHERE l.owner_id = ${fixture.alice.id}
+        ORDER BY t.id ASC
+      `,
+      // Include associations involving either Alice's tasks OR Alice's tags (catches foreign tag attach).
+      sql<Record<string, unknown>[]>`
+        SELECT DISTINCT tt.task_id, tt.tag_id
+        FROM task_tags tt
+        LEFT JOIN tasks t ON t.id = tt.task_id
+        LEFT JOIN lists l ON l.id = t.list_id
+        LEFT JOIN tags tg ON tg.id = tt.tag_id
+        WHERE l.owner_id = ${fixture.alice.id} OR tg.owner_id = ${fixture.alice.id}
+        ORDER BY tt.task_id ASC, tt.tag_id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT ci.id, ci.task_id, ci.text, ci.checked, ci.checked_at, ci.sort_key,
+               ci.version, ci.updated_at, ci.deleted_at
+        FROM checklist_items ci
+        JOIN tasks t ON t.id = ci.task_id
+        JOIN lists l ON l.id = t.list_id
+        WHERE l.owner_id = ${fixture.alice.id}
+        ORDER BY ci.id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT tc.id, tc.task_id, tc.occurrence_date::text, tc.occurrence_time::text,
+               tc.completed_at, tc.completed_by, tc.kind, tc.reverts_id
+        FROM task_completions tc
+        JOIN tasks t ON t.id = tc.task_id
+        JOIN lists l ON l.id = t.list_id
+        WHERE l.owner_id = ${fixture.alice.id}
+        ORDER BY tc.id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT r.id, r.task_id, r.trigger_type, r.offset_minutes, r.days_before,
+               r.at_time::text, r.version, r.updated_at, r.deleted_at
+        FROM reminders r
+        JOIN tasks t ON t.id = r.task_id
+        JOIN lists l ON l.id = t.list_id
+        WHERE l.owner_id = ${fixture.alice.id}
+        ORDER BY r.id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT rj.id, rj.reminder_id, rj.task_id, rj.user_id, rj.occurrence_date::text,
+               rj.occurrence_time::text, rj.fire_at, rj.status, rj.handled_at,
+               rj.generation, rj.snoozed_from_job_id
+        FROM reminder_jobs rj
+        JOIN tasks t ON t.id = rj.task_id
+        JOIN lists l ON l.id = t.list_id
+        WHERE l.owner_id = ${fixture.alice.id}
+        ORDER BY rj.id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT id, user_id, endpoint, p256dh, auth, user_agent, device_label,
+               platform, last_success_at, failure_count, revoked_at
+        FROM push_subscriptions
+        WHERE user_id = ${fixture.alice.id}
+        ORDER BY id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT nd.id, nd.job_id, nd.subscription_id, nd.status, nd.attempts,
+               nd.sent_at, nd.status_code, nd.error, nd.clicked_at, nd.action
+        FROM notification_deliveries nd
+        JOIN reminder_jobs rj ON rj.id = nd.job_id
+        JOIN tasks t ON t.id = rj.task_id
+        JOIN lists l ON l.id = t.list_id
+        WHERE l.owner_id = ${fixture.alice.id}
+        ORDER BY nd.id ASC
+      `,
+      sql<Record<string, unknown>[]>`
+        SELECT token_hash, user_id, job_id, delivery_id, generation,
+               allowed_actions, expires_at, used_at
+        FROM notification_action_tokens
+        WHERE user_id = ${fixture.alice.id}
+        ORDER BY token_hash ASC
+      `,
+    ]);
+
+    return {
+      user: normalizeRow(userRows[0]!),
+      sessions: sessionRows.map(normalizeRow),
+      pendingOidcState: oidcRows[0] ? normalizeRow(oidcRows[0]) : null,
+      folders: folderRows.map(normalizeRow),
+      lists: listRows.map(normalizeRow),
+      listMembers: listMemberRows.map(normalizeRow),
+      tags: tagRows.map(normalizeRow),
+      tasks: taskRows.map(normalizeRow),
+      taskTags: taskTagRows.map(normalizeRow),
+      checklistItems: checklistRows.map(normalizeRow),
+      taskCompletions: completionRows.map(normalizeRow),
+      reminders: reminderRows.map(normalizeRow),
+      reminderJobs: reminderJobRows.map(normalizeRow),
+      pushSubscriptions: pushSubRows.map(normalizeRow),
+      notificationDeliveries: deliveryRows.map(normalizeRow),
+      notificationActionTokens: tokenRows.map(normalizeRow),
+    };
+  }
+
+  async function snapshotBobCrossRefBaseline(fixture: IsolationFixture) {
+    const normalizeRow = (row: Record<string, unknown>): Record<string, unknown> => {
+      const normalized: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(row)) {
+        normalized[key] = value instanceof Date ? value.toISOString() : value;
+      }
+      return normalized;
+    };
+
+    const [bobListRows, bobTaskRows, bobTaskTagRows, bobChecklistRows, bobReminderRows] =
+      await Promise.all([
+        sql<Record<string, unknown>[]>`
+          SELECT id, folder_id, name, color, sort_key, version, updated_at, deleted_at
+          FROM lists
+          WHERE id = ${fixture.bobList.id}
+        `,
+        sql<Record<string, unknown>[]>`
+          SELECT id, list_id, parent_id, title, description, status, version, updated_at, deleted_at
+          FROM tasks
+          WHERE id = ${fixture.bobTask.id}
+        `,
+        sql<Record<string, unknown>[]>`
+          SELECT task_id, tag_id
+          FROM task_tags
+          WHERE task_id = ${fixture.bobTask.id}
+          ORDER BY tag_id ASC
+        `,
+        sql<Record<string, unknown>[]>`
+          SELECT id, text, checked, sort_key, version, updated_at, deleted_at
+          FROM checklist_items
+          WHERE task_id = ${fixture.bobTask.id}
+          ORDER BY id ASC
+        `,
+        sql<Record<string, unknown>[]>`
+          SELECT id, offset_minutes, days_before, at_time::text, version, updated_at, deleted_at
+          FROM reminders
+          WHERE task_id = ${fixture.bobTask.id}
+          ORDER BY id ASC
+        `,
+      ]);
+
+    return {
+      bobList: normalizeRow(bobListRows[0]!),
+      bobTask: normalizeRow(bobTaskRows[0]!),
+      bobTaskTags: bobTaskTagRows.map(normalizeRow),
+      bobChecklist: bobChecklistRows.map(normalizeRow),
+      bobReminders: bobReminderRows.map(normalizeRow),
+    };
+  }
+
   it('enumerates every registered router endpoint and confirms complete table coverage', () => {
     const { concreteRoutes, wildcardRoutes } = enumerateAppRoutes(app);
 
@@ -1260,48 +1524,16 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
   it('prevents user B from reading, listing, mutating, searching, snoozing, acting on, or inferring user A data on every route', async () => {
     const fixture = await seedFixture();
 
-    const snapshotAliceState = async () => {
-      const [counts] = await sql<
-        {
-          folders: string;
-          lists: string;
-          tags: string;
-          open_tasks: string;
-          deleted_tasks: string;
-          completed_tasks: string;
-          checklist_items: string;
-          reminders: string;
-          unused_tokens: string;
-          active_primary_sub: string;
-          sessions: string;
-          open_task_version: number;
-          recurring_due_date: string;
-        }[]
-      >`
-        SELECT
-          (SELECT count(*)::text FROM folders WHERE owner_id = ${fixture.alice.id} AND deleted_at IS NULL) AS folders,
-          (SELECT count(*)::text FROM lists WHERE owner_id = ${fixture.alice.id} AND deleted_at IS NULL) AS lists,
-          (SELECT count(*)::text FROM tags WHERE owner_id = ${fixture.alice.id} AND deleted_at IS NULL) AS tags,
-          (SELECT count(*)::text FROM tasks t JOIN lists l ON l.id = t.list_id WHERE l.owner_id = ${fixture.alice.id} AND t.deleted_at IS NULL AND t.status = 'open') AS open_tasks,
-          (SELECT count(*)::text FROM tasks t JOIN lists l ON l.id = t.list_id WHERE l.owner_id = ${fixture.alice.id} AND t.deleted_at IS NOT NULL) AS deleted_tasks,
-          (SELECT count(*)::text FROM tasks t JOIN lists l ON l.id = t.list_id WHERE l.owner_id = ${fixture.alice.id} AND t.deleted_at IS NULL AND t.status = 'completed') AS completed_tasks,
-          (SELECT count(*)::text FROM checklist_items ci JOIN tasks t ON t.id = ci.task_id JOIN lists l ON l.id = t.list_id WHERE l.owner_id = ${fixture.alice.id} AND ci.deleted_at IS NULL) AS checklist_items,
-          (SELECT count(*)::text FROM reminders r JOIN tasks t ON t.id = r.task_id JOIN lists l ON l.id = t.list_id WHERE l.owner_id = ${fixture.alice.id} AND r.deleted_at IS NULL) AS reminders,
-          (SELECT count(*)::text FROM notification_action_tokens WHERE user_id = ${fixture.alice.id} AND used_at IS NULL) AS unused_tokens,
-          (SELECT count(*)::text FROM push_subscriptions WHERE id = ${fixture.aliceSub.id} AND revoked_at IS NULL) AS active_primary_sub,
-          (SELECT count(*)::text FROM sessions WHERE user_id = ${fixture.alice.id}) AS sessions,
-          (SELECT version FROM tasks WHERE id = ${fixture.aliceOpenTask.id}) AS open_task_version,
-          (SELECT due_date::text FROM tasks WHERE id = ${fixture.aliceRecurringTask.id}) AS recurring_due_date
-      `;
-      return counts!;
-    };
-
-    const beforeState = await snapshotAliceState();
+    const beforeBobBaseline = await snapshotBobCrossRefBaseline(fixture);
 
     for (const testCase of ROUTE_ISOLATION_TABLE) {
+      const beforeAlice = await snapshotAliceMutableState(fixture);
+      const beforeBob = await snapshotBobCrossRefBaseline(fixture);
+
       await testCase.run({
         fixture,
         pushSends: recordedPushSends,
+        snapshotAlice: () => snapshotAliceMutableState(fixture),
         request: async (method, path, options) => {
           const cookie = options?.cookie === undefined ? fixture.bob.cookie : options.cookie;
           const res = await rawRequest(method, path, { cookie, body: options?.body });
@@ -1317,9 +1549,89 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
           return res;
         },
       });
+
+      if (!testCase.checksMutableStateInline) {
+        const afterAlice = await snapshotAliceMutableState(fixture);
+        expect(
+          afterAlice,
+          `Alice mutable state changed after denied probe on ${testCase.route}`,
+        ).toEqual(beforeAlice);
+      }
+
+      const afterBob = await snapshotBobCrossRefBaseline(fixture);
+      expect(
+        afterBob,
+        `Bob baseline target state changed after denied cross-ref probe on ${testCase.route}`,
+      ).toEqual(beforeBob);
     }
 
-    const afterState = await snapshotAliceState();
-    expect(afterState).toEqual(beforeState);
+    expect(await snapshotBobCrossRefBaseline(fixture)).toEqual(beforeBobBaseline);
+  });
+
+  it('detects count-preserving unauthorized mutations in mutable fields, versions, and associations (negative control)', async () => {
+    const fixture = await seedFixture();
+    const baseline = await snapshotAliceMutableState(fixture);
+
+    // 1. In-place foreign tag rename + version bump (row count stays 1).
+    await sql`
+      UPDATE tags SET name = 'tampered-tag', version = version + 1 WHERE id = ${fixture.aliceTag.id}
+    `;
+    const afterTagTamper = await snapshotAliceMutableState(fixture);
+    expect(afterTagTamper).not.toEqual(baseline);
+    expect(afterTagTamper.tags).not.toEqual(baseline.tags);
+    await sql`
+      UPDATE tags SET name = ${fixture.aliceTag.name}, version = ${fixture.aliceTag.version}
+      WHERE id = ${fixture.aliceTag.id}
+    `;
+    expect(await snapshotAliceMutableState(fixture)).toEqual(baseline);
+
+    // 2. In-place foreign task title/version mutation (row counts stay identical).
+    await sql`
+      UPDATE tasks SET title = 'tampered-title', version = version + 1
+      WHERE id = ${fixture.aliceOpenTask.id}
+    `;
+    const afterTaskTamper = await snapshotAliceMutableState(fixture);
+    expect(afterTaskTamper.tasks).not.toEqual(baseline.tasks);
+    await sql`
+      UPDATE tasks SET title = ${fixture.aliceOpenTask.title}, version = ${fixture.aliceOpenTask.version}
+      WHERE id = ${fixture.aliceOpenTask.id}
+    `;
+    expect(await snapshotAliceMutableState(fixture)).toEqual(baseline);
+
+    // 3. In-place checklist item toggle (row count stays identical).
+    await sql`
+      UPDATE checklist_items SET checked = true, version = version + 1
+      WHERE id = ${fixture.aliceChecklistItemId}
+    `;
+    const afterChecklistTamper = await snapshotAliceMutableState(fixture);
+    expect(afterChecklistTamper.checklistItems).not.toEqual(baseline.checklistItems);
+    await sql`
+      UPDATE checklist_items SET checked = false, version = 1
+      WHERE id = ${fixture.aliceChecklistItemId}
+    `;
+    expect(await snapshotAliceMutableState(fixture)).toEqual(baseline);
+
+    // 4. Cross-user tag association attached to Bob's task (Alice's own task/tag counts stay identical).
+    await sql`
+      INSERT INTO task_tags (task_id, tag_id) VALUES (${fixture.bobTask.id}, ${fixture.aliceTag.id})
+    `;
+    const afterAssocTamper = await snapshotAliceMutableState(fixture);
+    expect(afterAssocTamper.taskTags).not.toEqual(baseline.taskTags);
+    await sql`
+      DELETE FROM task_tags WHERE task_id = ${fixture.bobTask.id} AND tag_id = ${fixture.aliceTag.id}
+    `;
+    expect(await snapshotAliceMutableState(fixture)).toEqual(baseline);
+
+    // 5. In-place reminder offset mutation + action-token consumption.
+    await sql`
+      UPDATE reminders SET offset_minutes = 99, version = version + 1
+      WHERE id = ${fixture.aliceReminderId}
+    `;
+    expect((await snapshotAliceMutableState(fixture)).reminders).not.toEqual(baseline.reminders);
+    await sql`
+      UPDATE reminders SET offset_minutes = 15, version = 1
+      WHERE id = ${fixture.aliceReminderId}
+    `;
+    expect(await snapshotAliceMutableState(fixture)).toEqual(baseline);
   });
 });
