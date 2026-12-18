@@ -95,7 +95,7 @@ docs(tasks): add P1-T14a trash purge and two-user isolation report
 
 Addressed all review round 1 items on `p1/trash-purge-isolation`:
 
-1. **Bounded cascade fan-out (`apps/server/src/maintenance/trash-purge.ts`)**: updated `drainTasksBatch` (subtasks and parent tasks), `folders`, and `tags` stages to drain high-fan-out dependents (`notification_action_tokens`, `notification_deliveries`, `reminder_jobs` leaf-first for `snoozed_from_job_id`, `reminders`, `task_completions` leaf-first for `reverts_id`, `checklist_items`, `task_tags`, and detached soft-deleted `lists`) within the single-transaction `batchSize` budget while the eligible parent row is locked `FOR UPDATE SKIP LOCKED`, committing before locking `reminder_jobs` whenever token/delivery rows were locked to preserve global lock order, and deleting the parent only once drained. Added a real-PostgreSQL regression test with a single tag (`11` `task_tags`) and a single task (high-fan-out completions, self-FK reversion, snooze chain, deliveries, tokens, checklist items, and tags) verifying every transaction deletes at most `batchSize` rows and reaches full purge.
+1. **Bounded cascade fan-out (`apps/server/src/maintenance/trash-purge.ts`)**: updated `drainTasksBatch` (subtasks and parent tasks), `folders`, and `tags` stages to drain high-fan-out dependents (`notification_action_tokens`, `notification_deliveries`, `reminder_jobs` leaf-first for `snoozed_from_job_id`, `reminders`, `task_completions` leaf-first for `reverts_id`, `checklist_items`, `task_tags`, and detached soft-deleted `lists`) within the single-transaction `batchSize` budget while the eligible parent row is locked `FOR UPDATE SKIP LOCKED`, committing before locking `reminder_jobs` whenever token/delivery rows were locked to preserve global lock order, and deleting the parent only once drained (the `lists` stage's `list_members` cascade was subsequently drained within the same `batchSize` budget in Fix round 2). Added a real-PostgreSQL regression test with a single tag (`11` `task_tags`) and a single task (high-fan-out completions, self-FK reversion, snooze chain, deliveries, tokens, checklist items, and tags) verifying every transaction deletes at most `batchSize` rows and reaches full purge.
 2. **Mutable-state isolation audit (`apps/server/src/isolation.integration.test.ts`)**: replaced the count-only snapshot with `snapshotAliceMutableState` (all 16 tables: mutable columns, versions, timestamps, and cross-user associations) and `snapshotBobCrossRefBaseline`, asserted before and after every route in `ROUTE_ISOLATION_TABLE` (with inline transition assertion on shared-endpoint `POST /api/v1/push/subscriptions`). Added a real-PostgreSQL negative control proving count-preserving in-place mutations (tag rename, task title/version edit, checklist toggle, cross-user `task_tags` attachment, reminder offset edit) are detected.
 3. **Restore vs retention contract (`tasks/P1-T14a-trash-purge-isolation.md`, this report)**: kept the intentional 60-second undo contract (`docs/api.md`) and existing restore test; amended the brief and report wording to distinguish 30-day soft-delete retention from the 60-second restore window while keeping the post-purge `404 not_found` assertion.
 4. **Compose & NixOS wiring (`compose.yaml`, `apps/server/src/config.test.ts`, `nix/tests/module-eval.nix`)**: forwarded `BRINKETASK_PURGE_INTERVAL_SECONDS: ${BRINKETASK_PURGE_INTERVAL_SECONDS:-900}` in `compose.yaml` with a unit test in `config.test.ts`, and added a `module-eval` assertion verifying `services.brinketask.settings.BRINKETASK_PURGE_INTERVAL_SECONDS` passes validation and forwards to `systemd.services.brinketask.environment`.
@@ -110,7 +110,7 @@ Addressed all review round 1 items on `p1/trash-purge-isolation`:
 - `pnpm -r test` (with throwaway PostgreSQL 18 via `BRINKETASK_TEST_DATABASE_URL`):
   - `packages/core`: 14 test files, 593 tests passed (0 failed, 0 skipped).
   - `apps/web`: 12 test files, 225 tests passed (0 failed, 0 skipped).
-  - `apps/server`: 25 test files, 384 tests passed (0 failed, 0 skipped) — including `trash-purge.integration.test.ts` (7 tests), `isolation.integration.test.ts` (4 tests), and `config.test.ts` (25 tests).
+  - `apps/server`: 25 test files, 384 tests passed (0 failed, 0 skipped).
 - `pnpm build`: passed (`packages/core`, `apps/server`, `apps/web`).
 - `pnpm --filter @brinketask/server exec drizzle-kit check`: passed (`Everything's fine`).
 - `nix fmt -- --fail-on-change`: passed (`formatted 0 files (0 changed)`).
@@ -127,4 +127,30 @@ chore(deploy): forward BRINKETASK_PURGE_INTERVAL_SECONDS in compose.yaml and tes
 docs(data-model): record intentional retention of soft-deleted reminders on live tasks
 fix(push): order and skip-lock action-token purge batches
 docs(tasks): fix branch name, scope visibleTaskCondition claim and add Fix round 1 report
+```
+
+## Fix round 2
+
+Addressed all review round 2 items on `p1/trash-purge-isolation`:
+
+1. **Lists stage `list_members` budget (`apps/server/src/maintenance/trash-purge.ts`, `apps/server/src/maintenance/trash-purge.integration.test.ts`)**: updated Stage 4 (`lists`) to lock eligible soft-deleted lists with `FOR UPDATE SKIP LOCKED`, drain their `list_members` rows in deterministic `(list_id, user_id)` order against the same single-transaction `batchSize` budget, and delete only locked lists with no remaining memberships using any leftover budget. Updated the `purgeExpiredTrash` doc comment and Fix round 1 report note so the per-transaction `batchSize` claim is accurate across all stages. Added a `batchSize = 1` regression test (expired empty list + owner membership) asserting the combined row count drops by at most `1` per pass and completes over multiple passes, and updated the multi-batch test's `batchSize = 2, maxBatchesPerStage = 1` assertion for the now-bounded `list_members` drain.
+2. **Folders stage skip-locked progress guard (`apps/server/src/maintenance/trash-purge.ts`, `apps/server/src/maintenance/trash-purge.integration.test.ts`)**: gated `hasMore` in Stage 5 (`folders`) on actual progress (`detached.length > 0 || deleted.length > 0`) so a row-locked soft-deleted list cannot cause empty transactions to spin to `maxBatchesPerStage`. Added a two-connection PostgreSQL regression test holding `FOR UPDATE` on an attached soft-deleted list (with `lock_timeout = '500ms'` on the purger) confirming Stage 5 returns after 1 batch without spinning and detaches/purges cleanly once the lock is released.
+3. **Per-request isolation snapshots (`apps/server/src/isolation.integration.test.ts`)**: moved the before/after `snapshotAliceMutableState` and `snapshotBobCrossRefBaseline` assertions into the per-request helper so every individual HTTP probe (including multi-request denied mutation routes) is verified atomically, keeping the explicit expected `revoked_at` transition for `POST /api/v1/push/subscriptions` and retaining the count-preserving mutation negative control.
+4. **Report hygiene (`tasks/P1-T14a-purge-isolation.REPORT.md`)**: dropped the stale per-file test count in Fix round 1 and added this Fix round 2 section.
+
+### Fix round 2 verification
+
+- `pnpm typecheck`: passed (`packages/core`, `apps/server`, `apps/web`).
+- `pnpm lint`: passed (`eslint . && prettier --check .`, 0 errors/warnings).
+- Server DB integration tests (throwaway PostgreSQL 18 via `BRINKETASK_TEST_DATABASE_URL`):
+  - `pnpm --filter @brinketask/server exec vitest run src/maintenance/trash-purge.integration.test.ts src/isolation.integration.test.ts`: 2 test files, 13 tests passed (0 failed, 0 skipped) — `trash-purge.integration.test.ts` (9 tests) and `isolation.integration.test.ts` (4 tests).
+- Self-review against `docs/CONVENTIONS.md`, `git diff --check`, and hygiene scan: clean.
+
+### Fix round 2 commits
+
+```text
+fix(server): drain list_members within batchSize budget during list trash purge
+fix(server): stop folders purge stage when skip-locked detach makes no progress
+test(server): compare mutable-state snapshots before and after every request in isolation audit
+docs(tasks): update purge report claims, test counts and add Fix round 2 section
 ```
