@@ -275,7 +275,10 @@ let
             f"/api/users/{user_id}/one-time-access-token",
             {"ttl": "16m"},
         )
-        assert status == 201 and isinstance(token_resp, dict), (status, token_resp)
+        assert status == 201 and isinstance(token_resp, dict), (
+            status,
+            sorted(token_resp.keys()) if isinstance(token_resp, dict) else type(token_resp).__name__,
+        )
         token = token_resp["token"]
 
         status, _, _, body = browser.request(
@@ -301,7 +304,9 @@ let
         status, headers, _, body = browser.request("GET", authorize_url)
         assert status in (302, 303), (status, body)
         next_location = headers["location"]
-        assert next_location.startswith("/interaction?"), next_location
+        assert next_location.startswith("/interaction?"), (
+            f"expected /interaction? redirect, got path={urllib.parse.urlsplit(next_location).path!r}"
+        )
         interaction_id = urllib.parse.parse_qs(urllib.parse.urlsplit(next_location).query)[
             "interaction"
         ][0]
@@ -327,15 +332,24 @@ let
         assert status == 200, (status, body)
         completed = json.loads(body.decode("utf-8"))
         resume_path = completed["redirectUrl"]
-        assert resume_path.startswith("/authorize?interaction="), completed
+        assert resume_path.startswith("/authorize?interaction="), (
+            f"unexpected resume redirect path={urllib.parse.urlsplit(resume_path).path!r}"
+        )
 
         status, headers, _, body = browser.request("GET", f"{ISSUER}{resume_path}")
         assert status in (302, 303), (status, body)
         next_location = headers["location"]
 
-        assert next_location.startswith(f"{CALLBACK_URL}?"), next_location
-        cb_query = urllib.parse.parse_qs(urllib.parse.urlsplit(next_location).query)
-        assert "code" in cb_query and "state" in cb_query, cb_query
+        parsed_callback = urllib.parse.urlsplit(next_location)
+        callback_base = urllib.parse.urlunsplit(
+            (parsed_callback.scheme, parsed_callback.netloc, parsed_callback.path, "", "")
+        )
+        assert next_location.startswith(f"{CALLBACK_URL}?"), (
+            f"expected callback redirect to {CALLBACK_URL}, got {callback_base!r}"
+        )
+        cb_query = urllib.parse.parse_qs(parsed_callback.query)
+        missing_params = [name for name in ("code", "state") if name not in cb_query]
+        assert not missing_params, f"missing callback query parameters: {missing_params}"
 
         # Step 4: return to BrinkeTask's /auth/callback with the same cookie jar.
         status, headers, set_cookies, body = browser.request("GET", next_location)

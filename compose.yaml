@@ -48,6 +48,7 @@ services:
       BRINKETASK_VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       BRINKETASK_VAPID_SUBJECT: ${VAPID_SUBJECT:-}
       BRINKETASK_SCHEDULER: ${BRINKETASK_SCHEDULER:-true}
+      BRINKETASK_PURGE_INTERVAL_SECONDS: ${BRINKETASK_PURGE_INTERVAL_SECONDS:-900}
     ports:
       - '127.0.0.1:8080:8080'
     # The app writes nothing to disk: read-only root, no capabilities, no privilege escalation.

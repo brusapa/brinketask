@@ -112,6 +112,15 @@ let
           scheduler.enable = false;
         }).systemd.services.brinketask.environment.BRINKETASK_SCHEDULER == "false";
 
+    "BRINKETASK_PURGE_INTERVAL_SECONDS is accepted in settings and forwarded to the service" =
+      let
+        configured = evalWith {
+          settings.BRINKETASK_PURGE_INTERVAL_SECONDS = 300;
+        };
+      in
+      failedAssertions configured == [ ]
+      && configured.systemd.services.brinketask.environment.BRINKETASK_PURGE_INTERVAL_SECONDS == "300";
+
     "push options accept public key, subject and runtime private key file via LoadCredential" =
       let
         configured = evalWith {

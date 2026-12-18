@@ -260,21 +260,39 @@ async function assertListMembership(
   return row;
 }
 
+/**
+ * Active-list membership predicate for `tasks` rows: true iff `userId` is a member of the task's
+ * non-deleted list (optionally requiring a writable role, i.e. `role <> 'viewer'`).
+ */
+export function visibleTaskCondition(
+  userId: string,
+  options: { readonly requireWrite?: boolean } = {},
+) {
+  return options.requireWrite
+    ? sql`EXISTS (
+        SELECT 1 FROM list_members lm
+        JOIN lists l ON l.id = lm.list_id
+        WHERE lm.list_id = ${tasks.listId}
+          AND lm.user_id = ${userId}
+          AND lm.role <> 'viewer'
+          AND l.deleted_at IS NULL
+      )`
+    : sql`EXISTS (
+        SELECT 1 FROM list_members lm
+        JOIN lists l ON l.id = lm.list_id
+        WHERE lm.list_id = ${tasks.listId}
+          AND lm.user_id = ${userId}
+          AND l.deleted_at IS NULL
+      )`;
+}
+
 async function lockMemberTask(
   tx: Tx,
   userId: string,
   taskId: string,
   options: { includeDeleted?: boolean; requireWrite?: boolean; lockMode?: 'update' | 'share' } = {},
 ): Promise<TaskRow> {
-  const membershipCondition = sql`EXISTS (
-    SELECT 1 FROM list_members lm
-    JOIN lists l ON l.id = lm.list_id
-    WHERE lm.list_id = ${tasks.listId}
-      AND lm.user_id = ${userId}
-      AND l.deleted_at IS NULL
-  )`;
-
-  const conditions = [eq(tasks.id, taskId), membershipCondition];
+  const conditions = [eq(tasks.id, taskId), visibleTaskCondition(userId)];
   if (!options.includeDeleted) {
     conditions.push(isNull(tasks.deletedAt));
   }
@@ -766,17 +784,10 @@ export async function listOpenTasksInList(
 export async function getTaskById(db: Db, userId: string, taskId: string): Promise<TaskDto> {
   return db.transaction(
     async (tx) => {
-      const membershipCondition = sql`EXISTS (
-        SELECT 1 FROM list_members lm
-        JOIN lists l ON l.id = lm.list_id
-        WHERE lm.list_id = ${tasks.listId}
-          AND lm.user_id = ${userId}
-          AND l.deleted_at IS NULL
-      )`;
       const [row] = await tx
         .select()
         .from(tasks)
-        .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
+        .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), visibleTaskCondition(userId)))
         .limit(1);
       if (!row) throw notFound();
       const [hydrated] = await hydrateTasks(tx, userId, [row]);
@@ -816,9 +827,10 @@ export interface CreateTaskTestHooks {
 /**
  * Resolves an explicit-ID `createTask` retry from a single `REPEATABLE READ READ ONLY` snapshot so
  * the visible-row lookup, deletion check, fingerprint comparison, and collection hydration cannot
- * observe a torn state across a concurrent delete or edit.
+ * observe a torn state across a concurrent delete or edit. Used by both the pre-insert check and
+ * the `tasks_pkey` unique-violation recovery path.
  */
-async function resolveCreateTaskRetry(
+async function resolveExistingCreate(
   db: Db,
   userId: string,
   taskId: string,
@@ -830,17 +842,10 @@ async function resolveCreateTaskRetry(
 ): Promise<{ task: TaskDto; created: false } | null> {
   return db.transaction(
     async (tx) => {
-      const membershipCondition = sql`EXISTS (
-        SELECT 1 FROM list_members lm
-        JOIN lists l ON l.id = lm.list_id
-        WHERE lm.list_id = ${tasks.listId}
-          AND lm.user_id = ${userId}
-          AND l.deleted_at IS NULL
-      )`;
       const [existing] = await tx
         .select()
         .from(tasks)
-        .where(and(eq(tasks.id, taskId), membershipCondition))
+        .where(and(eq(tasks.id, taskId), visibleTaskCondition(userId)))
         .limit(1);
       if (!existing) {
         if (options.missingBehavior === 'not-found') {
@@ -880,7 +885,7 @@ export async function createTask(
   // REPEATABLE READ READ ONLY transaction so row lookup, deletion state, fingerprint comparison,
   // and hydration share one database snapshot.
   if (input.id !== undefined && !testHooks?.skipPreWriteRetryLookup) {
-    const resolved = await resolveCreateTaskRetry(db, userId, input.id, createFingerprint, {
+    const resolved = await resolveExistingCreate(db, userId, input.id, createFingerprint, {
       missingBehavior: 'return-null',
       ...(testHooks?.afterRetryRowRead ? { afterRowRead: testHooks.afterRetryRowRead } : {}),
     });
@@ -897,17 +902,16 @@ export async function createTask(
       let resolvedListId: string;
 
       if (input.parentId !== null) {
-        const membershipCondition = sql`EXISTS (
-          SELECT 1 FROM list_members lm
-          JOIN lists l ON l.id = lm.list_id
-          WHERE lm.list_id = ${tasks.listId}
-            AND lm.user_id = ${userId}
-            AND l.deleted_at IS NULL
-        )`;
         const [parentMeta] = await tx
           .select({ listId: tasks.listId })
           .from(tasks)
-          .where(and(eq(tasks.id, input.parentId), isNull(tasks.deletedAt), membershipCondition))
+          .where(
+            and(
+              eq(tasks.id, input.parentId),
+              isNull(tasks.deletedAt),
+              visibleTaskCondition(userId),
+            ),
+          )
           .limit(1);
         if (!parentMeta) throw notFound();
 
@@ -1083,7 +1087,7 @@ export async function createTask(
     // Handle `tasks_pkey` unique violation (concurrent same-user retry or foreign task ID)
     // using the same single-snapshot REPEATABLE READ READ ONLY lookup + hydration.
     if (input.id !== undefined && pgCode === '23505' && pgConstraint === 'tasks_pkey') {
-      const resolved = await resolveCreateTaskRetry(db, userId, input.id, createFingerprint, {
+      const resolved = await resolveExistingCreate(db, userId, input.id, createFingerprint, {
         missingBehavior: 'not-found',
         ...(testHooks?.afterRetryRowRead ? { afterRowRead: testHooks.afterRetryRowRead } : {}),
       });
@@ -1159,17 +1163,10 @@ export async function updateTask(
     // -> target task (FOR UPDATE) -> subtasks (FOR UPDATE) -> reminder_jobs -> deliveries.
     const userSettings = await readUserSettingsForShare(tx, userId);
 
-    const membershipCondition = sql`EXISTS (
-      SELECT 1 FROM list_members lm
-      JOIN lists l ON l.id = lm.list_id
-      WHERE lm.list_id = ${tasks.listId}
-        AND lm.user_id = ${userId}
-        AND l.deleted_at IS NULL
-    )`;
     const [taskMeta] = await tx
       .select({ listId: tasks.listId, parentId: tasks.parentId })
       .from(tasks)
-      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
+      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), visibleTaskCondition(userId)))
       .limit(1);
     if (!taskMeta) throw notFound();
 
@@ -1587,17 +1584,10 @@ export async function restoreTask(
     // -> target task (FOR UPDATE) -> deleted subtasks (FOR UPDATE) -> reminder_jobs -> deliveries.
     const userSettings = await readUserSettingsForShare(tx, userId);
 
-    const membershipCondition = sql`EXISTS (
-      SELECT 1 FROM list_members lm
-      JOIN lists l ON l.id = lm.list_id
-      WHERE lm.list_id = ${tasks.listId}
-        AND lm.user_id = ${userId}
-        AND l.deleted_at IS NULL
-    )`;
     const [taskMeta] = await tx
       .select({ listId: tasks.listId, parentId: tasks.parentId })
       .from(tasks)
-      .where(and(eq(tasks.id, taskId), membershipCondition))
+      .where(and(eq(tasks.id, taskId), visibleTaskCondition(userId)))
       .limit(1);
     if (!taskMeta) throw notFound();
 
@@ -1753,17 +1743,10 @@ export async function advanceOrCompleteTaskInTx(
   // Scope the parentId metadata lookup by active list membership so foreign task metadata is
   // never read, then lock parent FOR SHARE before locking the subtask FOR UPDATE to match
   // parent->child lock order (preventing deadlocks).
-  const membershipCondition = sql`EXISTS (
-      SELECT 1 FROM list_members lm
-      JOIN lists l ON l.id = lm.list_id
-      WHERE lm.list_id = ${tasks.listId}
-        AND lm.user_id = ${userId}
-        AND l.deleted_at IS NULL
-    )`;
   const [taskMeta] = await tx
     .select({ parentId: tasks.parentId })
     .from(tasks)
-    .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), membershipCondition))
+    .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), visibleTaskCondition(userId)))
     .limit(1);
   if (!taskMeta) throw notFound();
   const parentTask =
@@ -2847,6 +2830,34 @@ export async function undoTaskCompletion(
 
 // --- Checklist CRUD + reorder -------------------------------------------------------------------
 
+async function resolveExistingChecklistCreateInTx(
+  tx: Tx,
+  userId: string,
+  taskId: string,
+  itemId: string,
+  input: CreateChecklistItemInput,
+  missingBehavior: 'return-null' | 'not-found',
+  taskVersionOverride?: number,
+): Promise<{ item: ChecklistItemDto; taskVersion: number; created: false } | null> {
+  const visible = await findVisibleChecklistItemById(tx, userId, itemId);
+  if (!visible) {
+    if (missingBehavior === 'not-found') throw notFound();
+    return null;
+  }
+  if (
+    visible.item.taskId === taskId &&
+    visible.item.deletedAt === null &&
+    matchesChecklistCreate(visible.item, input)
+  ) {
+    return {
+      item: toChecklistDto(visible.item),
+      taskVersion: taskVersionOverride ?? visible.taskVersion,
+      created: false,
+    };
+  }
+  throw conflict('id_conflict');
+}
+
 export async function createChecklistItem(
   db: Db,
   userId: string,
@@ -2859,21 +2870,20 @@ export async function createChecklistItem(
       const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
       if (input.id !== undefined) {
-        const visible = await findVisibleChecklistItemById(tx, userId, input.id);
-        if (visible) {
-          if (
-            visible.item.taskId === task.id &&
-            visible.item.deletedAt === null &&
-            matchesChecklistCreate(visible.item, input)
-          ) {
-            return {
-              item: toChecklistDto(visible.item),
-              taskVersion: task.version,
-              created: false,
-            };
-          }
-          throw conflict('id_conflict');
-        }
+        const existing = await resolveExistingChecklistCreateInTx(
+          tx,
+          userId,
+          task.id,
+          input.id,
+          input,
+          'return-null',
+          task.version,
+        );
+        if (existing) return existing;
+      }
+
+      if (input.taskVersion !== undefined && task.version !== input.taskVersion) {
+        throw conflict('version_conflict', { currentVersion: task.version });
       }
 
       const nowTs = instantToDbTimestamp(now);
@@ -2909,24 +2919,20 @@ export async function createChecklistItem(
       databaseErrorCode(error) === '23505' &&
       databaseErrorConstraint(error) === 'checklist_items_pkey'
     ) {
-      return db.transaction(async (tx) => {
-        const visible = await findVisibleChecklistItemById(tx, userId, input.id!);
-        if (!visible) {
-          throw notFound();
-        }
-        if (
-          visible.item.taskId === taskId &&
-          visible.item.deletedAt === null &&
-          matchesChecklistCreate(visible.item, input)
-        ) {
-          return {
-            item: toChecklistDto(visible.item),
-            taskVersion: visible.taskVersion,
-            created: false,
-          };
-        }
-        throw conflict('id_conflict');
-      });
+      return db.transaction(
+        async (tx) => {
+          const existing = await resolveExistingChecklistCreateInTx(
+            tx,
+            userId,
+            taskId,
+            input.id!,
+            input,
+            'not-found',
+          );
+          return existing!;
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      );
     }
     throw error;
   }
@@ -2996,10 +3002,14 @@ export async function deleteChecklistItem(
   userId: string,
   taskId: string,
   itemId: string,
+  options: { taskVersion?: number | undefined },
   now: Temporal.Instant,
 ): Promise<{ id: string; deletedAt: string; taskVersion: number }> {
   return db.transaction(async (tx) => {
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+    if (options.taskVersion !== undefined && task.version !== options.taskVersion) {
+      throw conflict('version_conflict', { currentVersion: task.version });
+    }
     const [existing] = await tx
       .select()
       .from(checklistItems)
@@ -3038,6 +3048,9 @@ export async function reorderChecklistItems(
 ): Promise<{ items: ChecklistItemDto[]; taskVersion: number }> {
   return db.transaction(async (tx) => {
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+    if (input.taskVersion !== undefined && task.version !== input.taskVersion) {
+      throw conflict('version_conflict', { currentVersion: task.version });
+    }
     const existing = await tx
       .select()
       .from(checklistItems)
@@ -3076,6 +3089,34 @@ export async function reorderChecklistItems(
 
 // --- Reminders CRUD (max 5 validated under SELECT ... FOR UPDATE on task) -----------------------
 
+async function resolveExistingReminderCreateInTx(
+  tx: Tx,
+  userId: string,
+  taskId: string,
+  reminderId: string,
+  input: CreateReminderInput,
+  missingBehavior: 'return-null' | 'not-found',
+  taskVersionOverride?: number,
+): Promise<{ reminder: ReminderDto; taskVersion: number; created: false } | null> {
+  const visible = await findVisibleReminderById(tx, userId, reminderId);
+  if (!visible) {
+    if (missingBehavior === 'not-found') throw notFound();
+    return null;
+  }
+  if (
+    visible.reminder.taskId === taskId &&
+    visible.reminder.deletedAt === null &&
+    matchesReminderCreate(visible.reminder, input)
+  ) {
+    return {
+      reminder: toReminderDto(visible.reminder),
+      taskVersion: taskVersionOverride ?? visible.taskVersion,
+      created: false,
+    };
+  }
+  throw conflict('id_conflict');
+}
+
 export async function createReminder(
   db: Db,
   userId: string,
@@ -3088,6 +3129,23 @@ export async function createReminder(
       const userSettings = await readUserSettingsForShare(tx, userId);
       const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
+      if (input.id !== undefined) {
+        const existing = await resolveExistingReminderCreateInTx(
+          tx,
+          userId,
+          task.id,
+          input.id,
+          input,
+          'return-null',
+          task.version,
+        );
+        if (existing) return existing;
+      }
+
+      if (input.taskVersion !== undefined && task.version !== input.taskVersion) {
+        throw conflict('version_conflict', { currentVersion: task.version });
+      }
+
       try {
         assertReminderCompatibleWithDateKind(
           task.dateKind as TaskDateKind,
@@ -3095,24 +3153,6 @@ export async function createReminder(
         );
       } catch (err) {
         mapDomainError(err);
-      }
-
-      if (input.id !== undefined) {
-        const visible = await findVisibleReminderById(tx, userId, input.id);
-        if (visible) {
-          if (
-            visible.reminder.taskId === task.id &&
-            visible.reminder.deletedAt === null &&
-            matchesReminderCreate(visible.reminder, input)
-          ) {
-            return {
-              reminder: toReminderDto(visible.reminder),
-              taskVersion: task.version,
-              created: false,
-            };
-          }
-          throw conflict('id_conflict');
-        }
       }
 
       const existing = await tx
@@ -3168,24 +3208,20 @@ export async function createReminder(
       databaseErrorCode(error) === '23505' &&
       databaseErrorConstraint(error) === 'reminders_pkey'
     ) {
-      return db.transaction(async (tx) => {
-        const visible = await findVisibleReminderById(tx, userId, input.id!);
-        if (!visible) {
-          throw notFound();
-        }
-        if (
-          visible.reminder.taskId === taskId &&
-          visible.reminder.deletedAt === null &&
-          matchesReminderCreate(visible.reminder, input)
-        ) {
-          return {
-            reminder: toReminderDto(visible.reminder),
-            taskVersion: visible.taskVersion,
-            created: false,
-          };
-        }
-        throw conflict('id_conflict');
-      });
+      return db.transaction(
+        async (tx) => {
+          const existing = await resolveExistingReminderCreateInTx(
+            tx,
+            userId,
+            taskId,
+            input.id!,
+            input,
+            'not-found',
+          );
+          return existing!;
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      );
     }
     throw error;
   }
@@ -3266,11 +3302,15 @@ export async function deleteReminder(
   userId: string,
   taskId: string,
   reminderId: string,
+  options: { taskVersion?: number | undefined },
   now: Temporal.Instant,
 ): Promise<{ id: string; deletedAt: string; taskVersion: number }> {
   return db.transaction(async (tx) => {
     const userSettings = await readUserSettingsForShare(tx, userId);
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+    if (options.taskVersion !== undefined && task.version !== options.taskVersion) {
+      throw conflict('version_conflict', { currentVersion: task.version });
+    }
 
     const existing = await tx
       .select()

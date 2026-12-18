@@ -69,6 +69,7 @@ const envSchema = z.object({
       return result.entries;
     }),
   BRINKETASK_SCHEDULER: booleanFlag(true),
+  BRINKETASK_PURGE_INTERVAL_SECONDS: z.coerce.number().int().min(10).max(86_400).default(900),
   BRINKETASK_VAPID_PUBLIC_KEY: z.string().min(1).optional(),
   BRINKETASK_VAPID_PRIVATE_KEY: z.string().min(1).optional(),
   BRINKETASK_VAPID_SUBJECT: z.string().min(1).optional(),
@@ -106,6 +107,8 @@ export interface Config {
   trustProxy: string[];
   /** Whether the in-process reminder scheduler loop is enabled (default true). */
   scheduler: boolean;
+  /** Interval in milliseconds for the periodic maintenance purge loop (default 15 minutes). */
+  purgeIntervalMs: number;
   /** VAPID settings for Web Push; `undefined` when none of the VAPID variables are set. */
   vapid: VapidConfig | undefined;
 }
@@ -181,6 +184,7 @@ export function loadConfig(env: Env = process.env): Config {
     defaultTimeZone: data.BRINKETASK_DEFAULT_TIME_ZONE,
     trustProxy: data.BRINKETASK_TRUST_PROXY,
     scheduler: data.BRINKETASK_SCHEDULER,
+    purgeIntervalMs: data.BRINKETASK_PURGE_INTERVAL_SECONDS * 1000,
     vapid,
   };
 }

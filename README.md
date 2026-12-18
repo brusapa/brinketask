@@ -92,6 +92,7 @@ Only through environment variables. Secrets also accept a `<NAME>_FILE` variant 
 | `BRINKETASK_DEFAULT_TIME_ZONE` | `Europe/Madrid` | Time zone of new users (an IANA region zone, not a fixed offset) |
 | `BRINKETASK_TRUST_PROXY` | — | IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is trusted (comma-separated) |
 | `BRINKETASK_SCHEDULER` | `true` | Run the in-process reminder scheduler loop (`false` disables claiming/sending on this replica) |
+| `BRINKETASK_PURGE_INTERVAL_SECONDS` | `900` | Interval in seconds (10–86400) for periodic maintenance (expired sessions, OIDC states, action tokens, and 30-day trash purge) |
 | `BRINKETASK_VAPID_PUBLIC_KEY` | — | Base64url P-256 public VAPID key for Web Push (set all three `VAPID_*` vars or none) |
 | `BRINKETASK_VAPID_PRIVATE_KEY` (`_FILE`) | — | Base64url P-256 private VAPID key for Web Push (rotating keys invalidates all subscriptions) |
 | `BRINKETASK_VAPID_SUBJECT` | — | VAPID contact URI (`mailto:` or `https://`) |

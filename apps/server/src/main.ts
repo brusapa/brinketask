@@ -105,7 +105,10 @@ const app = createApp({
       : undefined,
 });
 
-const stopPurge = startPurge(db, logger);
+const stopPurge = startPurge(db, logger, {
+  intervalMs: config.purgeIntervalMs,
+  now: clockNow,
+});
 scheduler.start();
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
@@ -120,7 +123,6 @@ function shutdown(signal: NodeJS.Signals): void {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'shutting down');
-  stopPurge();
   const forceExit = setTimeout(() => {
     logger.error('graceful shutdown timed out; exiting');
     process.exit(1);
@@ -134,7 +136,7 @@ function shutdown(signal: NodeJS.Signals): void {
   });
   // Let idle keep-alive connections go so that close() can finish.
   if ('closeIdleConnections' in server) server.closeIdleConnections();
-  Promise.all([closeHttp, scheduler.stop()])
+  Promise.all([closeHttp, scheduler.stop(), stopPurge()])
     .then(() => sql.end({ timeout: 5 }))
     .catch((err: unknown) => logger.error({ err }, 'error while shutting down'))
     .finally(() => {
