@@ -983,12 +983,12 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(bobBefore.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-15T07:00:00.000Z']);
 
     // Reject invalid fixed-offset timeZone
-    const badZone = await apiRequest(alice, 'PATCH', '/me', { timeZone: '+02:00' });
+    const badZone = await apiRequest(alice, 'PATCH', '/me', { version: 1, timeZone: '+02:00' });
     expect(badZone.status).toBe(400);
     expect(await badZone.json()).toEqual({ error: 'invalid_time_zone' });
 
     // Switch Alice to US/Eastern (canonicalizes to America/New_York, EDT = UTC-4)
-    const patchMe = await apiRequest(alice, 'PATCH', '/me', { timeZone: 'US/Eastern' });
+    const patchMe = await apiRequest(alice, 'PATCH', '/me', { version: 1, timeZone: 'US/Eastern' });
     expect(patchMe.status).toBe(200);
     const me = (await patchMe.json()) as Me;
     expect(me.timeZone).toBe('America/New_York');

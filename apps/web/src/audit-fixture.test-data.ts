@@ -56,6 +56,12 @@ export function auditResponse(path: string, state = 'ready'): Response {
       displayName: null,
       timeZone: 'UTC',
       locale: 'en',
+      weekStart: 1,
+      dateFormat: 'dd/MM/yyyy',
+      timeFormat24h: true,
+      defaultAlldayReminderTime: '06:00',
+      theme: 'system',
+      version: 1,
     });
   if (path.endsWith('/lists')) return Response.json({ lists: [inbox, list] });
   if (path.endsWith('/folders')) return Response.json({ folders: [] });

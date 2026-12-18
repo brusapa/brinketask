@@ -281,6 +281,12 @@ describe.skipIf(!databaseUrl)('OIDC login (integration)', () => {
         email: 'alice@example.com',
         timeZone: 'Europe/Madrid',
         locale: 'en',
+        weekStart: 1,
+        dateFormat: 'dd/MM/yyyy',
+        timeFormat24h: true,
+        defaultAlldayReminderTime: '06:00',
+        theme: 'system',
+        version: 1,
       });
     });
 

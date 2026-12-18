@@ -369,7 +369,10 @@ describe.skipIf(!databaseUrl)(
       );
 
       // Switch Alice's profile zone to America/New_York (today = 2026-06-01, 18:30 local)
-      const patchMeRes = await apiRequest(alice, 'PATCH', '/me', { timeZone: 'America/New_York' });
+      const patchMeRes = await apiRequest(alice, 'PATCH', '/me', {
+        version: 1,
+        timeZone: 'America/New_York',
+      });
       expect(patchMeRes.status).toBe(200);
 
       const nyToday = todayViewResponseSchema.parse(
