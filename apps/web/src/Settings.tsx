@@ -10,9 +10,12 @@ export function Settings({
   user,
   onExpired,
   registration,
-  deviceRevision, children, onSuccess,
+  deviceRevision,
+  children,
+  onSuccess,
 }: {
-  children?: ReactNode; onSuccess?: () => void;
+  children?: ReactNode;
+  onSuccess?: () => void;
   user: string;
   onExpired: () => void;
   deviceRevision?: number;
@@ -139,10 +142,7 @@ export function Settings({
                   />
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    disabled={busy || permission === 'denied'}
-                    onClick={() => void run(save)}
-                  >
+                  <Button disabled={busy || permission === 'denied'} onClick={() => void run(save)}>
                     {t(current ? 'push.save' : 'push.enable')}
                   </Button>
                   {current && (

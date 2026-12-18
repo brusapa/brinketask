@@ -248,5 +248,28 @@
     "priority": "Priority",
     "next": "Next: {date}",
     "parent": "Subtask of {title}"
+  },
+  "prefs": {
+    "heading": "Preferences",
+    "zone": "Time zone",
+    "week": "First day of the week",
+    "date": "Date format",
+    "clock": "Time format",
+    "fullDay": "24-hour clock",
+    "halfDay": "12-hour clock",
+    "reminder": "Default all-day reminder time",
+    "apply": "Save time zone",
+    "switchQuestion": "Switch to {zone}?",
+    "switch": "Switch",
+    "keep": "Keep {zone}",
+    "conflict": "Your preferences changed elsewhere. Review them and try again.",
+    "invalid": "This preference value is invalid. Choose another value.",
+    "calendar": "Choose {label}",
+    "previous": "Previous month",
+    "next": "Next month",
+    "time24Hint": "HH:MM",
+    "time12Hint": "HH:MM AM/PM",
+    "invalidTime": "Enter a valid time.",
+    "saveTime": "Save reminder time"
   }
 }

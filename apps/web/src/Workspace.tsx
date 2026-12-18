@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers, Menu, SearchIcon, X } from 'lucide-react';
-import { uuidSchema, type TaskDto, type ListDto, type Me } from '@brinketask/core';
+import {
+  meResponseSchema,
+  type MeInput,
+  uuidSchema,
+  type TaskDto,
+  type ListDto,
+  type Me,
+} from '@brinketask/core';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { NativeSelect } from '@/components/ui/native-select';
+import { Preferences, ThemeSelect, ZoneNotice } from './Preferences';
 import * as api from './api/tasks';
-import { currentTheme, setTheme, type Theme } from './theme';
+import { setTheme } from './theme';
 import { OrganizationNav } from './OrganizationNav';
 import { loadOrganization, type Organization } from './api/org';
 import type { SmartView } from './api/views';
@@ -18,7 +25,7 @@ import * as push from './push';
 export function Workspace({
   account,
   onExpired,
-  profile,
+  profile: initialProfile,
 }: {
   profile: Me;
   account: ReactNode;
@@ -28,6 +35,47 @@ export function Workspace({
   const [org, setOrg] = useState<Organization>();
   const reloadOrganization = useCallback(async () => setOrg(await loadOrganization()), []);
   const [taskRevision, setTaskRevision] = useState(0);
+  const [profile, setProfile] = useState(initialProfile);
+  const [saving, setSaving] = useState(false);
+  const [preferenceError, setPreferenceError] = useState('');
+  useEffect(() => {
+    setTheme(profile.theme === 'dark' || profile.theme === 'light' ? profile.theme : 'system');
+  }, [profile.theme]);
+  async function save(patch: {
+    [K in Exclude<keyof MeInput, 'version'>]?: NonNullable<MeInput[K]>;
+  }) {
+    if (saving) return;
+    setSaving(true);
+    setPreferenceError('');
+    setProfile({ ...profile, ...patch });
+    try {
+      const updated = await api.request('/me', meResponseSchema, 'PATCH', {
+        ...patch,
+        version: profile.version,
+      });
+      setProfile(updated);
+      if (updated.timeZone !== profile.timeZone) setTaskRevision((n) => n + 1);
+    } catch (e) {
+      setProfile(profile);
+      if (e instanceof api.ApiError && e.status === 401) onExpired();
+      else if (e instanceof api.ApiError && e.status === 409) {
+        setPreferenceError(t('prefs.conflict'));
+        try {
+          const latest = await api.request('/me', meResponseSchema);
+          setProfile(latest);
+          if (latest.timeZone !== profile.timeZone) setTaskRevision((n) => n + 1);
+        } catch (error) {
+          if (error instanceof api.ApiError && error.status === 401) onExpired();
+        }
+      } else
+        setPreferenceError(
+          t(e instanceof api.ApiError && e.status === 400 ? 'prefs.invalid' : 'errors.failed'),
+        );
+    } finally {
+      setSaving(false);
+    }
+  }
+  const preferences = { profile, busy: saving, save };
   const [selection, setActive] = useState<ListDto>();
   const [chosenView, setView] = useState<SmartView>();
   const tag = org?.tags.find((row) => 'tag/' + row.id === chosenView);
@@ -189,7 +237,7 @@ export function Workspace({
       live = false;
     };
   }, [onExpired, attempt]);
-  return (
+  const workspace = (
     <div
       className="workspace"
       onKeyDown={(event) => {
@@ -265,19 +313,7 @@ export function Workspace({
           >
             {t('push.settings')}
           </Button>
-          <label>
-            {t('shell.theme')}
-            <NativeSelect
-              defaultValue={currentTheme()}
-              onChange={(e) => setTheme(e.target.value as Theme)}
-            >
-              {(['system', 'light', 'dark'] as const).map((v) => (
-                <option key={v} value={v}>
-                  {t(`shell.${v}`)}
-                </option>
-              ))}
-            </NativeSelect>
-          </label>
+          {!settings && <ThemeSelect {...preferences} />}
           {pushError && <p role="alert">{t('push.syncFailed')}</p>}
           {account}
         </footer>
@@ -332,11 +368,17 @@ export function Workspace({
       )}
       {settings ? (
         <Settings
+          onSuccess={() => setPushError(false)}
           deviceRevision={deviceRevision}
           user={profile.id}
           registration={registration}
           onExpired={onExpired}
-        />
+        >
+          <Preferences
+            key={profile.timeZone + ':' + profile.defaultAlldayReminderTime}
+            {...preferences}
+          />
+        </Settings>
       ) : missing ? (
         <main className="task-list">
           <div role="status">
@@ -391,5 +433,16 @@ export function Workspace({
         </main>
       )}
     </div>
+  );
+  return (
+    <>
+      <ZoneNotice {...preferences} />
+      {preferenceError && (
+        <p role="alert" className="p-3 text-destructive">
+          {preferenceError}
+        </p>
+      )}
+      {workspace}
+    </>
   );
 }

@@ -1,3 +1,6 @@
+import { TimeField } from './TimeField';
+import { CalendarField } from './CalendarField';
+import { dateLabel } from './view-format';
 import { zones } from './zones';
 import { supported } from './push';
 import { ReminderPrompt } from './ReminderPrompt';
@@ -6,7 +9,6 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Button } from '@/components/ui/button';
 import {
-
   WEEKDAY_TO_ISO,
   MAX_REMINDERS_PER_TASK,
   MAX_RRULE_COUNT,
@@ -74,7 +76,7 @@ export function Schedule({
       monthScope: rule.byMonth ? 'selected' : rule.byMonthDay ? 'all' : 'anchor',
       end: rule.count ? 'count' : rule.until ? 'until' : 'never',
       total: rule.count ?? 0,
-      until: rule.until?.toLocaleString(locale, { dateStyle: 'medium' }) ?? '',
+      until: rule.until ? dateLabel(rule.until, profile.dateFormat) : '',
     });
   }
   function select<K extends 'zone' | 'preset' | 'frequency' | 'nth' | 'weekday' | 'end'>(
@@ -128,6 +130,22 @@ export function Schedule({
     type: string,
     max?: number,
   ) {
+    if (key === 'time')
+      return (
+        <label>
+          {t('schedule.time')}
+          <TimeField profile={profile} value={d.time} change={(time) => update({ time })} />
+        </label>
+      );
+    if (key === 'date' || key === 'until')
+      return (
+        <CalendarField
+          label={t(`schedule.${key}`)}
+          value={d[key]}
+          profile={profile}
+          change={(value) => update({ [key]: value })}
+        />
+      );
     return (
       <label>
         {t(`schedule.${key}`)}
@@ -308,11 +326,10 @@ export function Schedule({
                   ) : (
                     <label>
                       {t('schedule.atTime')}
-                      <Input
-                        required
-                        type="time"
+                      <TimeField
+                        profile={profile}
                         value={r.time}
-                        onChange={(e) => change({ time: e.target.value })}
+                        change={(time) => change({ time })}
                       />
                     </label>
                   )}
@@ -331,7 +348,8 @@ export function Schedule({
                 </fieldset>
               );
             })}
-            {d.reminders.some(r => !task.reminders.some(saved => saved.id === r.id)) && supported() && <ReminderPrompt user={profile.id} />}
+            {d.reminders.some((r) => !task.reminders.some((saved) => saved.id === r.id)) &&
+              supported() && <ReminderPrompt user={profile.id} />}
             <Button
               type="button"
               variant="outline"

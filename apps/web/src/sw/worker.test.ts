@@ -2,11 +2,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 async function installWorker() {
   const events = new EventTarget();
+  const focus = vi.fn(() => Promise.reject(new Error('Focus denied')));
   const client = {
     url: location.origin + '/',
     postMessage: vi.fn(),
-    focus: vi.fn(() => Promise.reject(new Error('Focus denied'))),
-    navigate: vi.fn(() => Promise.resolve({})),
+    focus,
+    navigate: vi.fn(() => Promise.resolve({ focus })),
   };
   const clients = {
     claim: vi.fn(() => Promise.resolve()),
@@ -39,7 +40,7 @@ async function installWorker() {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-it('focuses once before navigating even if the existing window rejects focus', async () => {
+it('focuses once after navigating even if the existing window rejects focus', async () => {
   const { client, clients, dispatch, showNotification } = await installWorker();
   const close = vi.fn();
   await dispatch('notificationclick', {
@@ -49,7 +50,7 @@ it('focuses once before navigating even if the existing window rejects focus', a
   expect(clients.matchAll).toHaveBeenCalledTimes(1);
   expect(client.focus).toHaveBeenCalledTimes(1);
   expect(client.navigate.mock.calls).toEqual([['/tasks/demo']]);
-  expect(client.focus).toHaveBeenCalledBefore(client.navigate);
+  expect(client.navigate).toHaveBeenCalledBefore(client.focus);
   expect(clients.openWindow).toHaveBeenCalledTimes(0);
   expect(showNotification).toHaveBeenCalledTimes(0);
   expect(fetch).toHaveBeenCalledTimes(0);

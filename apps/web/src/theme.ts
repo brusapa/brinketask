@@ -10,7 +10,10 @@ function apply(root: HTMLElement, systemDark: boolean) {
 }
 export function setTheme(theme: Theme) {
   localStorage.setItem(key, theme);
-  apply(document.documentElement, window.matchMedia('(prefers-color-scheme: dark)').matches);
+  apply(
+    document.documentElement,
+    window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+  );
 }
 export function followSystemColorScheme(root = document.documentElement) {
   const media = window.matchMedia('(prefers-color-scheme: dark)');

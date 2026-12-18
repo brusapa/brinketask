@@ -299,7 +299,7 @@ it('creates from resolved chips in the profile zone and preserves unknown shortc
     'Remove tag Planning',
     'Remove list Roadmap',
     'Remove priority High',
-    /Remove due date Dec 14, 2026.*9:00/,
+    new RegExp('Remove due date 14/12/2026.*09:00'),
   ]) {
     expect(screen.getByRole('button', { name })).toBeVisible();
   }
@@ -338,7 +338,7 @@ it('restores dismissed text and scopes date dismissals to each input revision', 
   const input = screen.getByLabelText('Add a task…');
   const form = input.closest('form')!;
   fireEvent.change(input, { target: { value: 'Meet monday' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Remove due date Dec 21, 2026' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove due date 21/12/2026' }));
   expect(input).toHaveFocus();
   fireEvent.change(input, { target: { value: 'Meet monday after lunch' } });
   expect(screen.queryByRole('button', { name: /Remove due date/ })).toBeNull();
@@ -351,7 +351,7 @@ it('restores dismissed text and scopes date dismissals to each input revision', 
     title: 'Meet monday after lunch',
   });
   fireEvent.change(input, { target: { value: 'Meet friday' } });
-  expect(screen.getByRole('button', { name: 'Remove due date Dec 18, 2026' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Remove due date 18/12/2026' })).toBeVisible();
   mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
   fireEvent.submit(form);
   await waitFor(() => expect(input).toHaveValue(''));
@@ -706,7 +706,7 @@ it.each([
     expect(screen.queryByRole('option', { name: 'Completion' })).toBeNull();
   if (preset === 'daily')
     expect(
-      screen.getByText('Upcoming dates: Jan 1, 2026, Jan 2, 2026, and Jan 3, 2026'),
+      screen.getByText('Upcoming dates: 01/01/2026, 02/01/2026, and 03/01/2026'),
     ).toBeVisible();
   expect(screen.getByText(summary, { exact: true })).toBeVisible();
   await expectPatch({ rrule, repeatFrom: 'due' });
@@ -722,7 +722,7 @@ it.each([
   changeField('Repeat from', 'completion');
   expect(
     screen.getByText(
-      end === 'count' ? 'Every day for 4 occurrences' : 'Every day until Feb 1, 2026',
+      end === 'count' ? 'Every day for 4 occurrences' : 'Every day until 01/02/2026',
     ),
   ).toBeVisible();
   await expectPatch({ rrule: 'FREQ=DAILY;' + suffix, repeatFrom: 'completion' });
@@ -984,8 +984,8 @@ it('saves a valid sparse series with only two dates inside the horizon', async (
   changeField('Frequency', 'YEARLY');
   changeField('Interval', '150');
   const preview = screen.getByText(/Upcoming dates:/);
-  expect(preview).toHaveTextContent('Jan 1, 2026');
-  expect(preview).toHaveTextContent('Jan 1, 2176');
+  expect(preview).toHaveTextContent('01/01/2026');
+  expect(preview).toHaveTextContent('01/01/2176');
   expect(preview).not.toHaveTextContent('2326');
   await expectPatch({
     rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;INTERVAL=150',
@@ -1001,7 +1001,7 @@ it('previews completion-based months from each constrained civil day', async () 
     repeatFrom: 'completion',
   });
   const preview = screen.getByText(/Upcoming dates:/);
-  for (const date of ['Jan 31, 2026', 'Feb 28, 2026', 'Mar 28, 2026'])
+  for (const date of ['31/01/2026', '28/02/2026', '28/03/2026'])
     expect(preview).toHaveTextContent(date);
 });
 it.each([
@@ -1009,7 +1009,7 @@ it.each([
   ['FREQ=DAILY;COUNT=1', 1],
 ] as const)('omits the current due date after the bound of %s', async (rrule, occurrenceCount) => {
   await openEditor({ ...repeating, rrule, occurrenceCount });
-  expect(screen.queryByText(/Upcoming dates:.*Jan 1, 2026/)).toBeNull();
+  expect(screen.queryByText(new RegExp('Upcoming dates:.*01/01/2026'))).toBeNull();
   await expectPatch({});
 });
 it('explains the civil end date limit inline', async () => {
@@ -1483,7 +1483,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
     await screen.findByText('Subtask of Project draft');
     go('Next 7 Days');
-    await screen.findByRole('heading', { name: 'Friday, January 2, 2026' });
+    await screen.findByRole('heading', { name: '02/01/2026' });
     expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
     expect(within(screen.getByRole('main')).getAllByRole('status')).toHaveLength(1);
     go('Tomorrow');
@@ -1554,7 +1554,7 @@ it('refreshes only unpaged completion history and restarts after invalid_cursor'
   const start = reads.length;
   fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
   const first = await screen.findByRole('button', { name: 'First entry' });
-  expect(screen.getByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', entry.completedAt);
+  expect(screen.getByText('02/01/2026, 00:30')).toHaveAttribute('datetime', entry.completedAt);
   first.focus();
   refreshing = true;
   showTab();
@@ -1614,7 +1614,7 @@ it('announces the next recurring occurrence in profile time and undoes that comp
       }),
     );
   fireEvent.click(screen.getByRole('checkbox', { name: 'Complete Review draft' }));
-  const next = await screen.findByText(/Next: Jan 2, 2026.*9:00.*AM/);
+  const next = await screen.findByText(new RegExp('Next: 02/01/2026.*09:00'));
   const notice = within(next.closest('[role=status]')!);
   expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled();
   fireEvent.click(notice.getByRole('button', { name: 'Undo' }));
@@ -1950,9 +1950,9 @@ it('formats pinned and floating times and all-day dates for the profile in Today
       return todayRows(pinned, floating, { ...dated, title: 'All day', id: eventId });
   });
   clickButton('Today');
-  expect(await screen.findByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
-  expect(screen.getByText('1 Jan 2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
-  expect(screen.getByText('1 Jan 2026')).toHaveAttribute('datetime', '2026-01-01');
+  expect(await screen.findByText('02/01/2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
+  expect(screen.getByText('01/01/2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
+  expect(screen.getByText('01/01/2026')).toHaveAttribute('datetime', '2026-01-01');
 });
 
 it('opens search with slash outside editing fields and restores focus on Escape', async () => {
@@ -2024,4 +2024,31 @@ it('refreshes search after completing and undoing a result', async () => {
     [taskPath + '/complete', 'POST', { version: 1 }],
     [taskPath + '/undo', 'POST', { completionId: eventId }],
   ]);
+});
+
+it.each([400, 409])('restores preferences after a rejected save (%i)', async (status) => {
+  await workspace();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const format = screen.getByLabelText('Date format');
+  expect(format).toHaveValue('dd/MM/yyyy');
+  let respond!: (r: Response) => void;
+  mutations.mockReturnValueOnce(
+    new Promise((resolve) => {
+      respond = resolve;
+    }),
+  );
+  fireEvent.change(format, { target: { value: 'yyyy-MM-dd' } });
+  expect(format).toHaveValue('yyyy-MM-dd');
+  expect(mutations).toHaveBeenCalledWith('/api/v1/me', 'PATCH', {
+    dateFormat: 'yyyy-MM-dd',
+    version: 1,
+  });
+  respond(
+    Response.json(
+      { error: status === 409 ? 'version_conflict' : 'invalid_date_format' },
+      { status },
+    ),
+  );
+  await screen.findByText(status === 409 ? /changed elsewhere/ : /value is invalid/);
+  expect(format).toHaveValue('dd/MM/yyyy');
 });

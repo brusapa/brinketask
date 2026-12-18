@@ -183,3 +183,11 @@ it('clears the sync error after a successful retry', async () => {
     ['POST', subscriptions],
   ]);
 });
+
+it('preserves a replacement subscription when discarding a stale device', async () => {
+  manager.getSubscription.mockResolvedValue({ ...sub, endpoint: sub.endpoint + '/replacement' });
+  responses(enabled, { subscriptions: [] });
+  await mount();
+  expect(device(id)).toBeNull();
+  expect(sub.unsubscribe).not.toHaveBeenCalled();
+});

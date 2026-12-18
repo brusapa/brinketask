@@ -50,9 +50,29 @@ export function device(user: string) {
 }
 export function defaultLabel(t: TFunction) {
   const ua = navigator.userAgent;
-  const browser = /Edg/.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '';
-  const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
-  return browser && os ? t('push.browserDevice', {browser, os}) : browser || os || t('push.unnamed');
+  const browser = /Edg/.test(ua)
+    ? 'Edge'
+    : /Firefox|FxiOS/.test(ua)
+      ? 'Firefox'
+      : /Chrome|CriOS/.test(ua)
+        ? 'Chrome'
+        : /Safari/.test(ua)
+          ? 'Safari'
+          : '';
+  const os = /Android/.test(ua)
+    ? 'Android'
+    : /iPhone|iPad/.test(ua)
+      ? 'iOS'
+      : /Windows/.test(ua)
+        ? 'Windows'
+        : /Macintosh/.test(ua)
+          ? 'macOS'
+          : /Linux/.test(ua)
+            ? 'Linux'
+            : '';
+  return browser && os
+    ? t('push.browserDevice', { browser, os })
+    : browser || os || t('push.unnamed');
 }
 async function unsubscribe(manager: PushManager, sub: PushSubscription) {
   if (!(await sub.unsubscribe()) && (await manager.getSubscription())) throw new Error();
@@ -70,7 +90,8 @@ async function unsubscribeBrowser(registration?: ServiceWorkerRegistration, fing
   if (!reg) return;
   const manager = reg.pushManager;
   const sub = await manager.getSubscription();
-  if (sub && (!fingerprint || fingerprint === await subscriptionFingerprint(sub))) await unsubscribe(manager, sub);
+  if (sub && fingerprint && fingerprint === (await subscriptionFingerprint(sub)))
+    await unsubscribe(manager, sub);
 }
 
 export async function discardDevice(user: string, registration?: ServiceWorkerRegistration) {

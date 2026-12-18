@@ -26,13 +26,19 @@ try {
       const page = await browser.newPage({
         viewport: { width, height: 900 },
         colorScheme: theme,
+        timezoneId: 'Europe/Paris',
         serviceWorkers: 'block',
       });
       let state = 'ready';
       await page.route('**/*', async (route) => {
         const path = new URL(route.request().url()).pathname;
         if (path.startsWith('/api/')) {
-          const response = auditResponse(path, state);
+          let response = auditResponse(path, state);
+          if (path.endsWith('/me') && route.request().method() === 'PATCH')
+            response = Response.json({
+              ...(await response.json()),
+              ...route.request().postDataJSON(),
+            });
           return route.fulfill({
             status: response.status,
             contentType: 'application/json',
@@ -172,7 +178,7 @@ try {
       );
       for (const [view, marker] of [
         ['Today', 'Overdue'],
-        ['Next 7 Days', 'Thursday, January 1, 2026'],
+        ['Next 7 Days', '01/01/2026'],
         ['Completed', 'Finished draft'],
         ['Roadmap', 'Review draft'],
         ['Planning', 'Planning'],
@@ -180,9 +186,20 @@ try {
       ]) {
         await nav();
         await button(view).click();
-        await expect(page.getByRole('main').getByText(marker, { exact: true })).toBeVisible();
+        await expect(
+          view === 'Next 7 Days'
+            ? page.getByRole('heading', { name: marker })
+            : page.getByRole('main').getByText(marker, { exact: true }),
+        ).toBeVisible();
         if (view === 'Planning') await expect(row).toBeVisible();
         await audit(view);
+        if (view === 'Settings' && width === 1280 && process.env.PREFS_SCREENSHOTS)
+          await page.screenshot({
+            path: join(
+              import.meta.dirname,
+              '../../../design/shots/impl/preferences-' + theme + '.png',
+            ),
+          });
       }
       for (state of ['empty', 'error']) {
         await load();

@@ -19,7 +19,7 @@ import { QuickAdd } from './QuickAdd';
 import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { sections, type OpenView } from './api/views';
-import { dueLabel } from './view-format';
+import { dateLabel, dueLabel } from './view-format';
 import type { SnoozedFirings } from './Snooze';
 import { Search } from './Search';
 import { Detail } from './Detail';
@@ -471,9 +471,7 @@ export function TaskList({
                     {group.heading === 'today' || group.heading === 'overdue'
                       ? t(`views.${group.heading}`)
                       : group.heading
-                        ? Temporal.PlainDate.from(group.heading).toLocaleString(profile.locale, {
-                            dateStyle: 'full',
-                          })
+                        ? dateLabel(Temporal.PlainDate.from(group.heading), profile.dateFormat)
                         : t('shell.count', { count: tasks.length })}
                   </h2>
                   <ul aria-busy={refreshing}>

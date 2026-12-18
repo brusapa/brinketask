@@ -29,7 +29,7 @@ for (const theme of ['light', 'dark']) {
     ['Inbox', 'Review draft'],
     ['Search tasks', 'Proofread draft'],
     ['Today', 'Overdue'],
-    ['Next 7 Days', 'Thursday, January 1, 2026'],
+    ['Next 7 Days', '01/01/2026'],
     ['Completed', 'Finished draft'],
     ['Roadmap', 'Review draft'],
     ['Planning', 'Planning'],
@@ -78,6 +78,7 @@ for (const theme of ['light', 'dark']) {
         fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
       if (view === 'Planning')
         await screen.findByRole('checkbox', { name: 'Complete Review draft' });
+      else if (view === 'Next 7 Days') await screen.findByRole('heading', { name: marker });
       else await screen.findByText(marker, { exact: true });
       if (view === 'Inbox') {
         fireEvent.change(screen.getByLabelText('Add a task…'), {

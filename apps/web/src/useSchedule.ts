@@ -1,3 +1,4 @@
+import { dateLabel } from './view-format';
 import { useState } from 'react';
 import {
   assertHasOccurrence,
@@ -117,7 +118,7 @@ function ruleFor(d: Draft, task: TaskDto) {
   }
   return buildEditorRRule({ ...preset, ...bounds });
 }
-function evaluate(d: Draft, task: TaskDto, locale: string) {
+function evaluate(d: Draft, task: TaskDto, dateFormat: string) {
   try {
     let rule = ruleFor(d, task);
     if (!rule) return { error: null, rule, dates: [], completion: false, from: null, parsed: null };
@@ -149,7 +150,7 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
       occurrenceCount < (parsed.count ?? Infinity) &&
       (!parsed.until || Temporal.PlainDate.compare(date, parsed.until) <= 0)
     ) {
-      dates.push(date.toLocaleString(locale, { dateStyle: 'medium' }));
+      dates.push(dateLabel(date, dateFormat));
       if (dates.length === 3) break;
       const next = nextOccurrence(
         {
@@ -178,7 +179,7 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
     return { error, rule: null, parsed: null, dates: [], completion: false, from: null } as const;
   }
 }
-export function useSchedule(task: TaskDto, locale: string) {
+export function useSchedule(task: TaskDto, dateFormat: string) {
   const key = task.id + ':' + task.version;
   const [savedKey, setKey] = useState(key);
   const [draft, setDraft] = useState(() => initial(task));
@@ -186,7 +187,7 @@ export function useSchedule(task: TaskDto, locale: string) {
     setKey(key);
     setDraft(initial(task));
   }
-  const result = evaluate(draft, task, locale);
+  const result = evaluate(draft, task, dateFormat);
   function patch(): Partial<UpdateTaskInput> | null {
     if (result.error) return null;
     const p: Partial<UpdateTaskInput> = {};
