@@ -188,9 +188,15 @@ proxy in front of it:
           --format '{{range .Subnets}}{{.Gateway}} ({{.Subnet}}){{end}}'
         ```
         Depending on the rootless network backend (`pasta` / `slirp4netns` vs. bridge), the
-        published-port peer may be that network gateway or the rootless forwarder address; confirm
-        the peer address observed by the container (for example in debug logs when testing login)
-        and set `TRUST_PROXY` to that exact IP or CIDR.
+        published-port peer may be that network gateway or the rootless forwarder address. To
+        confirm the exact peer address observed by the container, start with `BRINKETASK_TRUST_PROXY`
+        empty (so BrinkeTask records the direct TCP peer instead of `X-Forwarded-For`), sign in
+        once through the reverse proxy, and read the recorded peer from PostgreSQL:
+        ```sql
+        SELECT ip FROM sessions ORDER BY created_at DESC LIMIT 1;
+        ```
+        Then set `BRINKETASK_TRUST_PROXY` (or `TRUST_PROXY` in `.env`) to that exact IP or CIDR
+        and recreate/restart the container.
       - *Reverse proxy in a container on the same network:* attach the proxy container to the
         Compose/Podman network and set `TRUST_PROXY` to the proxy container's static IP (or
         dedicated proxy subnet).
@@ -389,10 +395,15 @@ services.brinketask = {
      ```sh
      sudo nixos-rebuild switch --rollback
      ```
-   - If the release **did** apply a schema migration, stop `brinketask.service`, restore the
-     pre-upgrade `pg_dump` backup into a **fresh** database owned by `brinketask` (with
-     `--role=brinketask`) and verify an application query as that role (see [Backups](#backups)),
-     then run `sudo nixos-rebuild switch --rollback`.
+   - If the release **did** apply a schema migration, run the NixOS restore procedure in
+     [Backups](#backups) (which verifies the archive before dropping the database, stops
+     `brinketask.service`, restores into a fresh database owned by `brinketask`, verifies an
+     application query as role `brinketask`, and **leaves `brinketask.service` stopped**). Only
+     after that verification succeeds, switch back to the previous NixOS generation (which switches
+     the binary and starts the rolled-back service — never restart the newer release first):
+     ```sh
+     sudo nixos-rebuild switch --rollback
+     ```
 
 ---
 
@@ -508,7 +519,7 @@ instead so you do not regenerate the PostgreSQL password.
    DEFAULT_TIME_ZONE=Europe/Madrid
    # Set to the immediate reverse-proxy peer IP/CIDR seen inside the container (NOT 127.0.0.1;
    # see Section 3 to inspect your Compose bridge/rootless gateway). Leave empty until verified.
-   TRUST_PROXY=<proxy-gateway-ip-or-cidr>
+   TRUST_PROXY=
    VAPID_PUBLIC_KEY=<your-base64url-vapid-public-key>
    VAPID_SUBJECT=mailto:admin@example.com
    ```
@@ -603,8 +614,8 @@ Environment=BRINKETASK_OIDC_CLIENT_SECRET_FILE=/run/secrets/brinketask_oidc_secr
 Environment=BRINKETASK_OIDC_ALLOWED_GROUP=brinketask
 Environment=BRINKETASK_DEFAULT_TIME_ZONE=Europe/Madrid
 # Set to the immediate reverse-proxy peer IP/CIDR seen inside the container (NOT 127.0.0.1;
-# see Section 3 and `podman network inspect systemd-brinketask`). Omit until verified.
-Environment=BRINKETASK_TRUST_PROXY=<proxy-gateway-ip-or-cidr>
+# see Section 3 and `podman network inspect systemd-brinketask`). Uncomment after verifying the peer IP.
+# Environment=BRINKETASK_TRUST_PROXY=<proxy-gateway-ip-or-cidr>
 Environment=BRINKETASK_VAPID_PUBLIC_KEY=<your-base64url-vapid-public-key>
 Environment=BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/secrets/brinketask_vapid_private_key
 Environment=BRINKETASK_VAPID_SUBJECT=mailto:admin@example.com
@@ -693,9 +704,20 @@ volume, migrate to file secrets **without** regenerating credentials:
    migrations automatically (`BRINKETASK_MIGRATE=true`). Set `BRINKETASK_MIGRATE=false` only if you
    manage migrations externally.
 4. Check `curl --fail http://127.0.0.1:8080/healthz` and `curl --fail http://127.0.0.1:8080/api/v1/meta`.
-   If an upgrade fails after applying a migration, stop `app`, restore the pre-upgrade `pg_dump`
-   backup into a **fresh** database owned by `brinketask` and verify an application query (see
-   [Backups](#backups)), then revert `BRINKETASK_IMAGE` and start `app`.
+   If an upgrade fails after applying a migration, run the Compose restore procedure in
+   [Backups](#backups) (which verifies the archive before dropping the database, stops `app`,
+   restores into a fresh database owned by `brinketask`, verifies an application query, and
+   **leaves `app` stopped**). Only after that verification succeeds, revert `BRINKETASK_IMAGE` in
+   `.env` to the previous release (tag or digest) and recreate `app` so the previous image is
+   started — never restart the newer release first, and do **not** use `docker compose start app`
+   (which reuses the existing container):
+   ```sh
+   docker compose up -d --force-recreate app
+   # Or with Podman Compose:
+   podman compose up -d --force-recreate app
+   ```
+   (For Podman Quadlet, revert `Image=` in `brinketask.container`, run
+   `systemctl --user daemon-reload`, and then `systemctl --user start brinketask.service`.)
 
 ---
 
@@ -723,40 +745,82 @@ docker compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketa
   > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
 ```
 
-Restore into a **fresh** database owned by the application role (`brinketask`), stop BrinkeTask
-first, and verify with an application query before starting the service again. Do **not** rely on
-`pg_restore --clean`: `--clean` only drops objects present in the dump, so tables, columns, or
-indexes introduced by a later migration would remain after a rollback. Passing `--role=brinketask`
-ensures every restored schema, table, sequence, and index is owned by the application role rather
-than the database administrator (`postgres`):
+Restore into a **fresh** database owned by the application role (`brinketask`). Each procedure
+below runs inside a fail-fast `bash` block (`set -euo pipefail`) that verifies the dump archive is
+readable and valid **before** stopping the service or dropping the database, and **ends with the
+application stopped** so any error leaves BrinkeTask stopped and a rollback never restarts the
+newer release before switching versions. Do **not** rely on `pg_restore --clean`: `--clean` only
+drops objects present in the dump, so tables, columns, or indexes introduced by a later migration
+would remain after a rollback. Passing `--role=brinketask` ensures every restored schema, table,
+sequence, and index is owned by the application role rather than the database administrator
+(`postgres`):
 
 ```sh
 # NixOS (local PostgreSQL — role "brinketask" is a non-superuser DynamicUser role):
+bash <<'EOF'
+set -euo pipefail
+DUMP="brinketask-YYYYMMDDTHHMMSSZ.dump"
+# Verify the archive is readable and valid BEFORE stopping the service or dropping the database:
+test -r "$DUMP"
+sudo -u postgres pg_restore --list < "$DUMP" > /dev/null
+
 sudo systemctl stop brinketask.service
 sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS brinketask;" \
   -c "CREATE DATABASE brinketask OWNER brinketask;"
-sudo -u postgres pg_restore -d brinketask --no-owner --no-acl --role=brinketask --exit-on-error \
-  brinketask-YYYYMMDDTHHMMSSZ.dump
-# Verify ownership and readability as the application role before restarting:
+sudo -u postgres pg_restore -d brinketask \
+  --no-owner --no-acl --role=brinketask --exit-on-error \
+  < "$DUMP"
+# Verify ownership and readability as the non-superuser application role:
 sudo -u postgres psql -d brinketask -v ON_ERROR_STOP=1 \
   -c "SET ROLE brinketask; SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
-sudo systemctl start brinketask.service
+EOF
+```
 
+```sh
 # Docker Compose (or replace `docker` with `podman`):
+bash <<'EOF'
+set -euo pipefail
+DUMP="brinketask-YYYYMMDDTHHMMSSZ.dump"
+# Verify the archive is readable and valid BEFORE stopping the app or dropping the database:
+test -r "$DUMP"
+docker compose exec -T db pg_restore --list < "$DUMP" > /dev/null
+
 docker compose stop app
 docker compose exec -T db psql -U brinketask -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS brinketask;" \
   -c "CREATE DATABASE brinketask OWNER brinketask;"
 docker compose exec -T db pg_restore -U brinketask -d brinketask \
   --no-owner --no-acl --role=brinketask --exit-on-error \
-  < brinketask-YYYYMMDDTHHMMSSZ.dump
-# Verify with an application query before restarting (if using an external DB with a separate
-# admin role, prepend `SET ROLE <app_role>;` just like the NixOS check above):
+  < "$DUMP"
+# Verify ownership and readability (if using an external DB with a separate admin role,
+# prepend `SET ROLE <app_role>;` just like the NixOS check above):
 docker compose exec -T db psql -U brinketask -d brinketask -v ON_ERROR_STOP=1 \
   -c "SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
-docker compose start app
+EOF
 ```
+
+Both blocks intentionally leave BrinkeTask **stopped**. **Only after** the block exits `0` and
+the verification counts look right, bring the right release back up:
+
+- **Rolling back to a previous release** (never restart the release being rolled back first, or
+  automatic startup migrations can re-apply the schema change):
+  - **NixOS:** switch to the previous generation (switches the binary and starts
+    `brinketask.service`):
+    ```sh
+    sudo nixos-rebuild switch --rollback
+    ```
+  - **Docker / Podman Compose:** select the previous `BRINKETASK_IMAGE` in `.env`, then recreate
+    the `app` container so it runs the previous image (do **not** use `docker compose start app`,
+    which reuses the existing container):
+    ```sh
+    docker compose up -d --force-recreate app
+    # Or with Podman Compose:
+    podman compose up -d --force-recreate app
+    ```
+- **In-place restore on the same release** (no binary or image version change):
+  - **NixOS:** `sudo systemctl start brinketask.service`
+  - **Docker / Podman Compose:** `docker compose start app` (or `podman compose start app`)
 
 > If another client session holds a connection to `brinketask`, `DROP DATABASE` refuses to drop it;
 > close that session first (or use `DROP DATABASE IF EXISTS brinketask WITH (FORCE);` on PostgreSQL
