@@ -2,6 +2,7 @@ import {
   NOTIFICATION_ACTIONS,
   type NotificationAction,
   type NotificationActionResponse,
+  type NotificationClickResponse,
   type SnoozePreset,
 } from '@brinketask/core';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
@@ -35,6 +36,8 @@ const SNOOZE_ACTION_TO_PRESET: Record<Exclude<NotificationAction, 'complete'>, S
 
 /**
  * Issues a single-use action token for one `(job, delivery)` inside an existing transaction.
+ * Replaces any prior unused token for the same `(job, subscription)` delivery so retries keep at
+ * most one active token per `(job, subscription)` rather than accumulating one per attempt.
  * Stores only its SHA-256 hash; returns the raw 256-bit base64url token for inclusion in the
  * encrypted push payload (never stored, never logged).
  */
@@ -52,6 +55,15 @@ export async function issueActionTokenInTx(
   const rawToken = randomToken();
   const tokenHash = hashToken(rawToken);
   const expiresAt = params.now.add({ seconds: ACTION_TOKEN_TTL_SECONDS });
+
+  await tx
+    .delete(notificationActionTokens)
+    .where(
+      and(
+        eq(notificationActionTokens.deliveryId, params.deliveryId),
+        isNull(notificationActionTokens.usedAt),
+      ),
+    );
 
   await tx.insert(notificationActionTokens).values({
     tokenHash,
@@ -203,7 +215,7 @@ export async function executeNotificationAction(
         throw badRequest('unsupported_action');
       }
 
-      const markSiblingsAndDelivery = async () => {
+      const invalidateSiblings = async () => {
         await tx
           .update(notificationActionTokens)
           .set({ usedAt: nowTs })
@@ -213,23 +225,23 @@ export async function executeNotificationAction(
               isNull(notificationActionTokens.usedAt),
             ),
           );
+      };
+
+      const nowIso = now.toString();
+      const markSiblingsAndDelivery = async () => {
+        await invalidateSiblings();
         await tx
           .update(notificationDeliveries)
-          .set({ clickedAt: nowTs, action: params.action })
+          .set({
+            clickedAt: sql`COALESCE(${notificationDeliveries.clickedAt}, ${nowIso}::timestamptz)`,
+            action: params.action,
+          })
           .where(eq(notificationDeliveries.id, consumed.deliveryId));
       };
 
       // 4. Re-check durable handled state under the job lock before applying any effects.
       if (lockedJob && lockedJob.handledAt !== null) {
-        await tx
-          .update(notificationActionTokens)
-          .set({ usedAt: nowTs })
-          .where(
-            and(
-              eq(notificationActionTokens.jobId, consumed.jobId),
-              isNull(notificationActionTokens.usedAt),
-            ),
-          );
+        await invalidateSiblings();
         return { status: 'already_handled' };
       }
 
@@ -278,11 +290,12 @@ export async function executeNotificationAction(
         preset,
         now,
       });
-      await markSiblingsAndDelivery();
 
       if (snoozeResult.status === 'already_handled') {
+        await invalidateSiblings();
         return { status: 'already_handled' };
       }
+      await markSiblingsAndDelivery();
       return {
         status: 'handled',
         action,
@@ -301,6 +314,91 @@ export async function executeNotificationAction(
     }
     throw error;
   }
+}
+
+/**
+ * Records a notification body click (user opened the app from the notification without pressing an
+ * action button). Idempotent per `(job, device)` delivery; never consumes `used_at` or invalidates
+ * sibling action tokens. Acquires locks in global order (`reminder_jobs FOR SHARE` ->
+ * `notification_deliveries FOR UPDATE`).
+ */
+export async function recordNotificationClick(
+  db: Db,
+  params: {
+    readonly token: string;
+    /** Present only if the caller also sent a valid session cookie; must match `token.userId`. */
+    readonly sessionUserId: string | null;
+  },
+  now: Temporal.Instant,
+): Promise<NotificationClickResponse> {
+  if (!isTokenShaped(params.token)) {
+    throw new ApiError(401, 'invalid_token');
+  }
+  const tokenHash = hashToken(params.token);
+  const nowTs = instantToDbTimestamp(now);
+
+  return db.transaction(async (tx) => {
+    const [meta] = await tx
+      .select({
+        userId: notificationActionTokens.userId,
+        jobId: notificationActionTokens.jobId,
+        deliveryId: notificationActionTokens.deliveryId,
+        expiresAt: notificationActionTokens.expiresAt,
+      })
+      .from(notificationActionTokens)
+      .where(eq(notificationActionTokens.tokenHash, tokenHash))
+      .limit(1);
+
+    if (!meta) {
+      throw new ApiError(401, 'invalid_token');
+    }
+    if (params.sessionUserId !== null && params.sessionUserId !== meta.userId) {
+      throw new ApiError(401, 'invalid_token');
+    }
+
+    const [lockedJob] = await tx
+      .select({ id: reminderJobs.id })
+      .from(reminderJobs)
+      .where(eq(reminderJobs.id, meta.jobId))
+      .for('share')
+      .limit(1);
+    if (!lockedJob) {
+      throw new ApiError(401, 'invalid_token');
+    }
+
+    const [delivery] = await tx
+      .select({
+        id: notificationDeliveries.id,
+        clickedAt: notificationDeliveries.clickedAt,
+      })
+      .from(notificationDeliveries)
+      .where(
+        and(
+          eq(notificationDeliveries.id, meta.deliveryId),
+          eq(notificationDeliveries.jobId, meta.jobId),
+        ),
+      )
+      .for('update')
+      .limit(1);
+    if (!delivery) {
+      throw new ApiError(401, 'invalid_token');
+    }
+
+    if (delivery.clickedAt !== null) {
+      return { status: 'already_recorded' };
+    }
+    if (meta.expiresAt.getTime() <= nowTs.getTime()) {
+      throw new ApiError(401, 'token_expired');
+    }
+
+    await tx
+      .update(notificationDeliveries)
+      .set({ clickedAt: nowTs })
+      .where(
+        and(eq(notificationDeliveries.id, delivery.id), isNull(notificationDeliveries.clickedAt)),
+      );
+    return { status: 'recorded' };
+  });
 }
 
 /**
