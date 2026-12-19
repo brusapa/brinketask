@@ -58,6 +58,7 @@ function InlineText({
       placeholder={label}
       value={draft}
       maxLength={500}
+      data-inline-editing={editing || undefined}
       autoFocus={editing}
       readOnly={busy}
       onChange={(e) => setDraft(e.target.value)}
@@ -66,6 +67,7 @@ function InlineText({
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && editing) {
+          e.preventDefault();
           e.stopPropagation();
           restoreFocus.current = true;
           edit(false);
@@ -97,13 +99,22 @@ export function TaskParts({
   const recent = useRef(new Map<string, { id: string; version: number; until: number }>());
   const dragging = useRef<string | null>(null);
   const [line, setLine] = useState<number>();
-  const focusAfterMove = useRef<HTMLElement | null>(null);
+  const restorePartFocus = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
-    if (!busy && focusAfterMove.current) {
-      focusAfterMove.current.focus();
-      focusAfterMove.current = null;
+    if (!busy) {
+      restorePartFocus.current?.();
+      restorePartFocus.current = null;
     }
-  }, [busy, task.checklist]);
+  }, [busy, task]);
+  function focusAfterDelete(button: HTMLElement, index: number) {
+    const section = button.closest('section')!;
+    restorePartFocus.current = () => {
+      const remaining = section.querySelectorAll<HTMLElement>('[role="checkbox"]');
+      const target =
+        remaining[index] ?? remaining[index - 1] ?? section.querySelector(':scope > input');
+      if (target instanceof HTMLElement) target.focus();
+    };
+  }
   const openMenu = useRef<HTMLDetailsElement | null>(null);
   useEffect(() => {
     function dismiss(event: PointerEvent) {
@@ -124,7 +135,7 @@ export function TaskParts({
   }
   function reorder(from: number, to: number, focus?: HTMLElement | null) {
     if (busy || from < 0 || to < 0 || to >= items.length || from === to) return;
-    focusAfterMove.current = focus ?? null;
+    restorePartFocus.current = () => focus?.focus();
     const ordered = [...items];
     ordered.splice(to, 0, ...ordered.splice(from, 1));
     change(
@@ -153,7 +164,7 @@ export function TaskParts({
         <section className="mt-5 space-y-2">
           <h2 title={t('parts.childHint')}>{t('detail.subtasks')}</h2>
           <p className="text-sm text-muted-foreground">{t('parts.childHint')}</p>
-          {children.map((row) => (
+          {children.map((row, index) => (
             <div key={row.id} className="rounded-md border bg-card p-2">
               <div className="flex items-center gap-1">
                 <Checkbox
@@ -221,7 +232,12 @@ export function TaskParts({
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {row.dueDate && (
-                  <time className="rounded-full bg-secondary px-2" dateTime={row.dueDate}>
+                  <time
+                    className="rounded-full bg-secondary px-2"
+                    dateTime={
+                      row.dueAt ?? (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
+                    }
+                  >
                     {dueLabel(row, profile, t)}
                   </time>
                 )}
@@ -240,7 +256,8 @@ export function TaskParts({
                   className="ml-auto"
                   disabled={busy}
                   aria-label={t('parts.remove', { name: row.title })}
-                  onClick={() => {
+                  onClick={(e) => {
+                    focusAfterDelete(e.currentTarget, index);
                     let version: number;
                     change(
                       { ...task, subtasks: children.filter((r) => r.id !== row.id) },
@@ -355,7 +372,7 @@ export function TaskParts({
           >
             <span
               draggable={!busy}
-              className="cursor-grab"
+              className="inline-grid size-6 shrink-0 cursor-grab place-items-center"
               onDragStart={(e) => {
                 dragging.current = item.id;
                 e.dataTransfer.setData('text/plain', item.id);
@@ -365,7 +382,7 @@ export function TaskParts({
                 setLine(undefined);
               }}
             >
-              <GripVertical size={16} />
+              <GripVertical size={16} aria-hidden="true" />
             </span>
             <Checkbox
               className="rounded-full"
@@ -383,11 +400,15 @@ export function TaskParts({
             <details
               className="relative"
               name={'options-' + task.id}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+              }}
               onToggle={(e) => {
                 if (e.currentTarget.open) openMenu.current = e.currentTarget;
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape' && e.currentTarget.open) {
+                  e.preventDefault();
                   e.stopPropagation();
                   e.currentTarget.open = false;
                   e.currentTarget.querySelector('summary')?.focus();
@@ -418,7 +439,8 @@ export function TaskParts({
                 <Button
                   variant="ghost"
                   disabled={busy}
-                  onClick={() => {
+                  onClick={(e) => {
+                    focusAfterDelete(e.currentTarget, index);
                     const id = api.newTaskId();
                     change(
                       { ...task, checklist: items.filter((r) => r.id !== item.id) },

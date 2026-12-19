@@ -2688,3 +2688,98 @@ it('keeps the breadcrumb parent open in Today when Undo reports a deleted child'
   expect(screen.queryByLabelText('Complete ' + child.title)).toBeNull();
   expect(screen.queryByLabelText('Open ' + child.title)).toBeNull();
 });
+
+function checklistItem(id: string, text: string, sortKey = 'a0'): TaskDto['checklist'][number] {
+  return {
+    id,
+    taskId,
+    text,
+    sortKey,
+    checked: false,
+    checkedAt: null,
+    version: 1,
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+}
+
+it('keeps the mobile sheet open when Escape cancels a rename or closes checklist options', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(max-width: 760px)',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const child = { ...other, parentId: task.id };
+  await workspace([{ ...task, subtasks: [child], checklist: [checklistItem(eventId, 'Outline')] }]);
+  clickButton(task.title);
+  const sheet = screen.getByRole('dialog');
+  for (const name of [child.title, 'Outline']) {
+    const label = 'Rename ' + name;
+    clickButton(label);
+    changeField(label, 'Discard this');
+    fireEvent.keyDown(screen.getByRole('textbox', { name: label }), { key: 'Escape' });
+    expect(within(sheet).getByRole('button', { name: label })).toHaveFocus();
+  }
+  const options = within(sheet).getByLabelText('Options for Outline');
+  fireEvent.click(options);
+  const menu = options.closest('details')!;
+  const remove = within(menu).getByRole('button', { name: 'Delete' });
+  remove.focus();
+  fireEvent.keyDown(remove, { key: 'Escape' });
+  expect(menu.open).toBe(false);
+  expect(options).toHaveFocus();
+  fireEvent.click(options);
+  remove.focus();
+  within(sheet).getByLabelText('Add checklist item').focus();
+  expect(menu.open).toBe(false);
+  expect(mutations).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByLabelText('Add checklist item'), { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it.each(['subtask', 'checklist item'])(
+  'focuses the next, previous or add control after deleting a %s',
+  async (kind) => {
+    const names = ['First', 'Middle', 'Last'];
+    const ids = [eventId, other.id, profileId];
+    let parent = {
+      ...task,
+      subtasks:
+        kind === 'subtask'
+          ? names.map((title, i) => ({ ...task, id: ids[i]!, parentId: task.id, title }))
+          : [],
+      checklist:
+        kind === 'checklist item'
+          ? names.map((text, i) => checklistItem(ids[i]!, text, 'a' + i))
+          : [],
+    };
+    await workspace([parent], () => Response.json(parent));
+    clickButton(task.title);
+    for (const [name, next] of [
+      ['Middle', 'Last'],
+      ['Last', 'First'],
+      ['First', ''],
+    ] as const) {
+      mutations.mockImplementationOnce(() => {
+        parent = {
+          ...parent,
+          subtasks: parent.subtasks.filter((r) => r.title !== name),
+          checklist: parent.checklist.filter((r) => r.text !== name),
+        };
+        return Response.json({ id: ids[names.indexOf(name)], version: 2, deletedAt: stamp });
+      });
+      let remove: HTMLElement;
+      if (kind === 'checklist item') {
+        const options = screen.getByLabelText('Options for ' + name);
+        fireEvent.click(options);
+        remove = within(options.closest('details')!).getByRole('button', { name: 'Delete' });
+      } else remove = screen.getByRole('button', { name: 'Delete ' + name });
+      remove.focus();
+      fireEvent.click(remove);
+      await screen.findByText('Deleted ' + name);
+      expect(
+        next ? screen.getByRole('checkbox', { name: next }) : screen.getByLabelText('Add ' + kind),
+      ).toHaveFocus();
+    }
+  },
+);

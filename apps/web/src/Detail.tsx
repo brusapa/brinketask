@@ -306,7 +306,10 @@ export function Detail({
           className="detail"
           aria-describedby={undefined}
           onEscapeKeyDown={(event) => {
-            if (event.target instanceof Element && event.target.closest('[data-calendar-open]'))
+            if (
+              event.target instanceof Element &&
+              event.target.closest('[data-calendar-open],[data-inline-editing],details[open]')
+            )
               event.preventDefault();
           }}
           onOpenAutoFocus={(event) => {
