@@ -103,13 +103,21 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - `kind text` (completed|skipped|reverted); `reverts_id null` → task_completions (for kind=reverted)
 - `snapshot jsonb not null`: previous state of the task, subtasks, checklist and pending reminders/notifications,
   + `task_version` at the time of completion (Undo only if the task is still at `task_version + 1`)
-- Concurrent completion/skip of an occurrence is serialized in the transaction with `FOR UPDATE` on `tasks` plus
-  `version` and `status = 'open'` checks (covered by concurrency tests). Reopening a completed task via
-  `POST /tasks/:id/reopen` leaves `task_completions` untouched (append-only; nothing appended), and re-completing
-  a reopened task appends a new `kind = 'completed'` row.
-- Completed view: `kind = 'completed'` with no associated reversal, excluding reopened tasks/occurrences and
-  superseded completions from earlier complete → reopen cycles. Indexes `(completed_by, completed_at DESC)`
-  and partial `(completed_at DESC, id DESC) WHERE kind='completed'`.
+- At most one current (non-reverted, non-superseded) completion/skip per `(task_id, occurrence_date, occurrence_time)`,
+  with `NULLS NOT DISTINCT` semantics; guaranteed in the transaction with `FOR UPDATE` on `tasks` plus the
+  per-occurrence guard (covered by concurrency tests). Reopening a completed task via `POST /tasks/:id/reopen`
+  leaves `task_completions` untouched (append-only; nothing appended) and supersedes the prior completion: for an
+  open non-recurring task/subtask, prior non-recurring completions are superseded; for a reopened series-ended
+  recurring task, the superseded completion is the task's latest non-reverted completion/skip whose
+  `snapshot.task.occurrenceCount` equals the restored `tasks.occurrence_count` (with matching `rrule` and
+  `series_start`, whereas a normal advance leaves `occurrence_count > snapshot.task.occurrenceCount`).
+  Re-completing or skipping a reopened task appends a new row.
+- Completed view: `kind = 'completed'` with no associated reversal, excluding reopened tasks/occurrences
+  (non-recurring tasks and dated subtasks when not the task's current completion, undated subtasks of recurring
+  parents while still on the parent's current occurrence, and reopened series-ending recurring completions
+  identified by the same latest + restored `occurrence_count` marker) and earlier completions superseded by a
+  newer non-reverted completion/skip for the same `(task_id, occurrence_date, occurrence_time)`. Indexes
+  `(completed_by, completed_at DESC)` and partial `(completed_at DESC, id DESC) WHERE kind='completed'`.
 
 **checklist_items**
 - id, task_id → tasks, `text`, `checked boolean`, `checked_at null`, `sort_key`; index `(task_id, sort_key)`;
