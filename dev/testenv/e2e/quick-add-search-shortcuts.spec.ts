@@ -1,7 +1,7 @@
 // E2E tests for Quick Add with chips (fixed Playwright clock), Search (title, description,
 // checklist) and keyboard shortcuts (/, Esc, ArrowDown/ArrowUp).
-import { expect, test } from '@playwright/test';
-import { apiGetJson, apiPostJson, loginAsAlice, newUuidV7, uniqueLabel } from './helpers.js';
+import { expect } from '@playwright/test';
+import { apiGetJson, apiPostJson, loginAsAlice, newUuidV7, test, uniqueLabel } from './helpers.js';
 
 interface TaskRow {
   id: string;
@@ -16,8 +16,9 @@ interface TaskRow {
 
 test('quick add chips with fixed clock, search across title/description/checklist, and keyboard shortcuts', async ({
   browser,
+  aliceSessionCookie,
 }) => {
-  const { context, page, cleanup } = await loginAsAlice(browser);
+  const { context, page, cleanup } = await loginAsAlice(browser, aliceSessionCookie);
   try {
     // Freeze browser clock to Monday 2026-06-15 12:00 Europe/Madrid (10:00Z).
     await page.clock.install({ time: new Date('2026-06-15T10:00:00Z') });
@@ -189,7 +190,10 @@ test('quick add chips with fixed clock, search across title/description/checklis
     await page.keyboard.press('Escape');
     await expect(searchDialog).toBeHidden();
   } finally {
-    await cleanup.run();
-    await context.close();
+    try {
+      await cleanup.run();
+    } finally {
+      await context.close();
+    }
   }
 });

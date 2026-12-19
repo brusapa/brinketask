@@ -1,7 +1,7 @@
 // E2E tests for organization flows against the test environment with real OIDC login:
 // folders, lists, tags CRUD, Inbox immutability, keyboard + drag reordering, and moving tasks.
-import { expect, test } from '@playwright/test';
-import { apiGetJson, loginAsAlice, uniqueLabel } from './helpers.js';
+import { expect } from '@playwright/test';
+import { apiGetJson, loginAsAlice, test, uniqueLabel } from './helpers.js';
 
 interface OrgResponse {
   folders?: { id: string; name: string; sortKey: string }[];
@@ -11,8 +11,9 @@ interface OrgResponse {
 
 test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox protection', async ({
   browser,
+  aliceSessionCookie,
 }) => {
-  const { context, page, cleanup } = await loginAsAlice(browser);
+  const { context, page, cleanup } = await loginAsAlice(browser, aliceSessionCookie);
   try {
     const folderA = uniqueLabel('FolderA');
     const folderB = uniqueLabel('FolderB');
@@ -207,6 +208,7 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
     const deleteFolderDialog = page.getByRole('dialog');
     await expect(deleteFolderDialog).toContainText('Its lists stay without a folder.');
+    cleanup.allowAlreadyDeleted('folder', rowFolderA!.id);
     await deleteFolderDialog.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(deleteFolderDialog).toBeHidden();
     await expect(page.getByRole('button', { name: folderA, exact: true })).toBeHidden();
@@ -236,6 +238,7 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     await expect(deleteListDialog).toContainText(
       'Its tasks are deleted and their reminders are cancelled.',
     );
+    cleanup.allowAlreadyDeleted('list', rowListBeta!.id);
     await deleteListDialog.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(deleteListDialog).toBeHidden();
     await expect(page.getByRole('button', { name: listBetaRenamed, exact: true })).toBeHidden();
@@ -248,6 +251,7 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     await page.getByLabel(`Options for ${tagWorkRenamed}`).click();
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
     const deleteTagDialog = page.getByRole('dialog');
+    cleanup.allowAlreadyDeleted('tag', rowTag!.id);
     await deleteTagDialog.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(deleteTagDialog).toBeHidden();
     await expect(page.getByRole('button', { name: tagWorkRenamed, exact: true })).toBeHidden();
@@ -258,7 +262,10 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     );
     expect(taskAfterTagDelete.tagIds).not.toContain(rowTag!.id);
   } finally {
-    await cleanup.run();
-    await context.close();
+    try {
+      await cleanup.run();
+    } finally {
+      await context.close();
+    }
   }
 });

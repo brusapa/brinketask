@@ -1,7 +1,7 @@
 // E2E tests for Smart Lists (Today with Overdue, Tomorrow, Next 7 Days, sort modes, dated
 // subtasks with parent references) against the live Podman pod with real OIDC login, verifying
 // civil midnight rollover across a profile time zone transition.
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import {
   addCivilDays,
   apiGetJson,
@@ -10,16 +10,18 @@ import {
   findMidnightZonePair,
   loginAsAlice,
   newUuidV7,
+  test,
   uniqueLabel,
   type MeProfile,
 } from './helpers.js';
 
 test('smart lists (Today, Tomorrow, Next 7 Days, sort, dated subtask) roll across civil midnight', async ({
   browser,
+  aliceSessionCookie,
 }) => {
-  const { context, page, cleanup } = await loginAsAlice(browser);
+  const { context, page, cleanup } = await loginAsAlice(browser, aliceSessionCookie);
   try {
-    cleanup.trackPreferences();
+    await cleanup.trackPreferences();
 
     const { beforeZone, afterZone, beforeDate, afterDate } = findMidnightZonePair(Date.now());
     const dayAfterNext = addCivilDays(afterDate, 1);
@@ -172,7 +174,10 @@ test('smart lists (Today, Tomorrow, Next 7 Days, sort, dated subtask) roll acros
     await expect(page.getByRole('button', { name: new RegExp(thirdDayTitle) })).toBeVisible();
     await expect(page.getByRole('button', { name: new RegExp(tomorrowTitle) })).toHaveCount(0);
   } finally {
-    await cleanup.run();
-    await context.close();
+    try {
+      await cleanup.run();
+    } finally {
+      await context.close();
+    }
   }
 });

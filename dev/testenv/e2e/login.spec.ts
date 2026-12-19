@@ -3,6 +3,10 @@
 import { expect, test } from '@playwright/test';
 import { APP_URL, SESSION_COOKIE, loginToApp, newAppContext, signInToPocketId } from './helpers.js';
 
+// Disable retained browser artifacts in this spec so the credential-bearing Pocket ID one-time
+// login navigation (/lc/<code>) is never written to traces, screenshots, or videos on failure.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
 function sessionSetCookie(headers: string | null): string {
   const line = (headers ?? '')
     .split('\n')

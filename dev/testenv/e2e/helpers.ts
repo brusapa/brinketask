@@ -1,10 +1,14 @@
 // Shared helpers for Playwright E2E specs against the rootless Podman test environment.
 // Uses real OIDC login against the test Pocket ID via one-time access tokens (no passkeys,
 // no auth bypass). Never logs secrets, cookies, or one-time codes.
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import {
+  test as base,
   expect,
   type Browser,
   type BrowserContext,
@@ -14,6 +18,13 @@ import {
   type Response,
 } from '@playwright/test';
 
+// Guarded Temporal bootstrap for Node 24 (nix develop); no-op on runtimes with native Temporal.
+if (typeof globalThis.Temporal === 'undefined') {
+  createRequire(resolve(import.meta.dirname, '../../../apps/server/package.json'))(
+    'temporal-polyfill/global',
+  );
+}
+
 export const APP_URL = 'http://localhost:8080';
 export const POCKET_ID_URL = 'http://localhost:1411';
 /** The scripts talk to the published port through IPv4 loopback, like dev/testenv/lib.sh. */
@@ -21,19 +32,7 @@ const POCKET_ID_API = 'http://127.0.0.1:1411';
 export const SESSION_COOKIE = '__Host-brinketask-session';
 const stateDir = resolve(import.meta.dirname, '../.state');
 
-export const DEFAULT_PROFILE_PREFS = {
-  timeZone: 'Europe/Madrid',
-  weekStart: 1,
-  dateFormat: 'dd/MM/yyyy',
-  timeFormat24h: true,
-  defaultAlldayReminderTime: '06:00',
-  theme: 'system',
-} as const;
-
-export interface MeProfile {
-  id: string;
-  displayName: string | null;
-  email: string | null;
+export interface ProfilePrefs {
   timeZone: string;
   locale: string;
   weekStart: number;
@@ -41,6 +40,22 @@ export interface MeProfile {
   timeFormat24h: boolean;
   defaultAlldayReminderTime: string;
   theme: string;
+}
+
+export const DEFAULT_PROFILE_PREFS: ProfilePrefs = {
+  timeZone: 'Europe/Madrid',
+  locale: 'en',
+  weekStart: 1,
+  dateFormat: 'dd/MM/yyyy',
+  timeFormat24h: true,
+  defaultAlldayReminderTime: '06:00',
+  theme: 'system',
+};
+
+export interface MeProfile extends ProfilePrefs {
+  id: string;
+  displayName: string | null;
+  email: string | null;
   version: number;
 }
 
@@ -84,6 +99,10 @@ async function oneTimeLoginUrl(username: string): Promise<string> {
  * Signs `username` in to Pocket ID in this browser context. Pocket ID v2 sends /lc/<code> to its
  * login code page (/login/alternative/code?code=...), which redeems the code by itself
  * (POST /api/one-time-access-token/<code>).
+ *
+ * Navigation and redemption failures raise sanitized errors without the credential-bearing URL or
+ * original error cause, and callers must only invoke this outside traced/artifact-capturing test
+ * contexts (see the worker-scoped `aliceSessionCookie` fixture and `login.spec.ts`).
  */
 export async function signInToPocketId(page: Page, username: string): Promise<void> {
   const url = await oneTimeLoginUrl(username);
@@ -92,8 +111,26 @@ export async function signInToPocketId(page: Page, username: string): Promise<vo
       new URL(response.url()).pathname.startsWith('/api/one-time-access-token/') &&
       response.request().method() === 'POST',
   );
-  await page.goto(url);
-  expect((await redeemed).status()).toBe(200);
+  try {
+    await page.goto(url);
+  } catch {
+    redeemed.catch(() => {});
+    await page.goto('about:blank').catch(() => {});
+    throw new Error(`Pocket ID one-time login navigation failed for ${username}`);
+  }
+  let response: Response;
+  try {
+    response = await redeemed;
+  } catch {
+    await page.goto('about:blank').catch(() => {});
+    throw new Error(`Pocket ID one-time login redemption did not complete for ${username}`);
+  }
+  if (response.status() !== 200) {
+    await page.goto('about:blank').catch(() => {});
+    throw new Error(
+      `Pocket ID one-time login redemption returned HTTP ${response.status()} for ${username}`,
+    );
+  }
 }
 
 /**
@@ -128,35 +165,63 @@ export async function newAppContext(
   });
 }
 
-let cachedAliceSessionCookie: Cookie | undefined;
+const execFileAsync = promisify(execFile);
+
+async function acquireAliceSessionCookie(): Promise<Cookie> {
+  const helperPath = resolve(import.meta.dirname, 'alice-login-helper.mjs');
+  let stdout = '';
+  let failureMessage: string | undefined;
+  try {
+    const res = await execFileAsync(process.execPath, [helperPath], {
+      env: process.env,
+      maxBuffer: 1024 * 1024,
+    });
+    stdout = res.stdout;
+  } catch (err) {
+    const stderr =
+      typeof err === 'object' && err !== null && 'stderr' in err && typeof err.stderr === 'string'
+        ? err.stderr.trim()
+        : '';
+    failureMessage = stderr || 'Alice OIDC login helper failed';
+  }
+  if (failureMessage !== undefined) {
+    throw new Error(failureMessage);
+  }
+  const line = stdout.trim().split('\n').at(-1);
+  if (!line) throw new Error(`missing ${SESSION_COOKIE} from Alice OIDC login helper`);
+  return JSON.parse(line) as Cookie;
+}
 
 /**
- * Signs in as Alice via real OIDC against Pocket ID once per worker (avoiding Pocket ID's
- * one-time-token rate limit across many flow specs), injects only the `__Host-brinketask-session`
- * cookie into a fresh `BrowserContext` (clean localStorage, timezoneId, and clock), and waits
- * for the BrinkeTask workspace (Inbox) to render.
+ * Playwright test fixture extending `@playwright/test` with a worker-scoped `aliceSessionCookie`.
+ *
+ * Performing Alice's real OIDC login in an isolated child process (`alice-login-helper.mjs`)
+ * outside Playwright's test runner keeps the credential-bearing Pocket ID `/lc/<code>` navigation
+ * completely out of retained failure artifacts (traces, screenshots, and video), while also
+ * staying well below Pocket ID's one-time-token rate limit.
+ */
+export const test = base.extend<Record<never, never>, { aliceSessionCookie: Cookie }>({
+  aliceSessionCookie: [
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture arguments.
+    async ({}, use) => {
+      const cookie = await acquireAliceSessionCookie();
+      await use(cookie);
+    },
+    { scope: 'worker' },
+  ],
+});
+
+/**
+ * Injects only Alice's `__Host-brinketask-session` cookie into a fresh `BrowserContext` (clean
+ * localStorage, timezoneId, and clock) and waits for the BrinkeTask workspace (Inbox) to render.
  */
 export async function loginAsAlice(
   browser: Browser,
+  aliceSessionCookie: Cookie,
   options: BrowserContextOptions = {},
 ): Promise<{ context: BrowserContext; page: Page; cleanup: CleanupTracker }> {
-  if (!cachedAliceSessionCookie) {
-    const authContext = await newAppContext(browser);
-    try {
-      const authPage = await authContext.newPage();
-      await signInToPocketId(authPage, 'alice');
-      const callback = await loginToApp(authPage);
-      expect(callback.status()).toBe(302);
-      await authPage.waitForURL(`${APP_URL}/`);
-      const cookie = (await authContext.cookies(APP_URL)).find((c) => c.name === SESSION_COOKIE);
-      if (!cookie) throw new Error(`missing ${SESSION_COOKIE} after OIDC login`);
-      cachedAliceSessionCookie = cookie;
-    } finally {
-      await authContext.close();
-    }
-  }
   const context = await newAppContext(browser, options);
-  await context.addCookies([cachedAliceSessionCookie]);
+  await context.addCookies([aliceSessionCookie]);
   const page = await context.newPage();
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
@@ -229,28 +294,63 @@ export async function apiPatchJson<T>(
   return (await res.json()) as T;
 }
 
-export async function resetAlicePreferences(page: Page, origin = APP_URL): Promise<MeProfile> {
-  const me = await apiGetJson<MeProfile>(page, '/api/v1/me');
-  const needsUpdate =
-    me.timeZone !== DEFAULT_PROFILE_PREFS.timeZone ||
-    me.weekStart !== DEFAULT_PROFILE_PREFS.weekStart ||
-    me.dateFormat !== DEFAULT_PROFILE_PREFS.dateFormat ||
-    me.timeFormat24h !== DEFAULT_PROFILE_PREFS.timeFormat24h ||
-    me.defaultAlldayReminderTime !== DEFAULT_PROFILE_PREFS.defaultAlldayReminderTime ||
-    me.theme !== DEFAULT_PROFILE_PREFS.theme;
-  if (!needsUpdate) return me;
-  return apiPatchJson<MeProfile>(
-    page,
-    '/api/v1/me',
-    { ...DEFAULT_PROFILE_PREFS, version: me.version },
-    200,
-    origin,
+export function snapshotProfilePrefs(me: MeProfile): ProfilePrefs {
+  return {
+    timeZone: me.timeZone,
+    locale: me.locale,
+    weekStart: me.weekStart,
+    dateFormat: me.dateFormat,
+    timeFormat24h: me.timeFormat24h,
+    defaultAlldayReminderTime: me.defaultAlldayReminderTime,
+    theme: me.theme,
+  };
+}
+
+function profilePrefsEqual(me: MeProfile, target: ProfilePrefs): boolean {
+  return (
+    me.timeZone === target.timeZone &&
+    me.locale === target.locale &&
+    me.weekStart === target.weekStart &&
+    me.dateFormat === target.dateFormat &&
+    me.timeFormat24h === target.timeFormat24h &&
+    me.defaultAlldayReminderTime === target.defaultAlldayReminderTime &&
+    me.theme === target.theme
   );
 }
 
 /**
- * Tracks test-created entities and deletes them cleanly in `finally` so consecutive non-destructive
- * runs of `dev/testenv/e2e.sh` stay isolated and leave Alice's workspace clean.
+ * Ensures the signed-in user's preferences match `target`, fetching the latest profile version
+ * before patching so optimistic concurrency always succeeds.
+ */
+export async function applyProfilePreferences(
+  page: Page,
+  target: ProfilePrefs,
+  origin = APP_URL,
+): Promise<{ profile: MeProfile; changed: boolean }> {
+  const meRes = await page.request.get('/api/v1/me');
+  if (meRes.status() !== 200) {
+    throw new Error(`GET /api/v1/me returned HTTP ${meRes.status()}`);
+  }
+  const me = (await meRes.json()) as MeProfile;
+  if (profilePrefsEqual(me, target)) {
+    return { profile: me, changed: false };
+  }
+  const patchRes = await page.request.patch('/api/v1/me', {
+    headers: mutationHeaders(origin),
+    data: { ...target, version: me.version },
+  });
+  if (patchRes.status() !== 200) {
+    throw new Error(`PATCH /api/v1/me returned HTTP ${patchRes.status()}`);
+  }
+  return { profile: (await patchRes.json()) as MeProfile, changed: true };
+}
+
+export type TrackedResourceKind = 'task' | 'list' | 'folder' | 'tag' | 'subscription';
+
+/**
+ * Tracks test-created entities and preference snapshots, cleaning them up in `finally` so
+ * consecutive non-destructive runs of `dev/testenv/e2e.sh` stay isolated and preserve any
+ * pre-existing profile preferences.
  */
 export class CleanupTracker {
   private readonly taskIds = new Set<string>();
@@ -258,12 +358,17 @@ export class CleanupTracker {
   private readonly folderIds = new Set<string>();
   private readonly tagIds = new Set<string>();
   private readonly subscriptionIds = new Set<string>();
-  private restorePrefs = false;
+  private readonly expectedDeleted = new Set<string>();
+  private savedPrefs: ProfilePrefs | null = null;
 
   constructor(
     private readonly page: Page,
     private readonly origin = APP_URL,
   ) {}
+
+  private resourceKey(kind: TrackedResourceKind, id: string): string {
+    return `${kind}:${id}`;
+  }
 
   trackTask(id: string): void {
     this.taskIds.add(id);
@@ -285,31 +390,82 @@ export class CleanupTracker {
     this.subscriptionIds.add(id);
   }
 
-  trackPreferences(): void {
-    this.restorePrefs = true;
+  /**
+   * Marks a tracked resource that the spec deletes intentionally, allowing cleanup to accept
+   * HTTP 404 (already deleted) as well as HTTP 200 (if the spec failed prior to the delete).
+   */
+  allowAlreadyDeleted(kind: TrackedResourceKind, id: string): void {
+    this.expectedDeleted.add(this.resourceKey(kind, id));
+  }
+
+  /**
+   * Snapshots the signed-in user's profile preferences before the first mutation so cleanup
+   * restores those exact values using the latest profile version.
+   */
+  async trackPreferences(): Promise<ProfilePrefs> {
+    if (!this.savedPrefs) {
+      const me = await apiGetJson<MeProfile>(this.page, '/api/v1/me');
+      this.savedPrefs = snapshotProfilePrefs(me);
+    }
+    return this.savedPrefs;
+  }
+
+  private async deleteResource(
+    kind: TrackedResourceKind,
+    path: string,
+    id: string,
+    headers: Record<string, string>,
+    failures: string[],
+  ): Promise<void> {
+    try {
+      const res = await this.page.request.delete(path, { headers });
+      const status = res.status();
+      const alreadyDeletedOk = this.expectedDeleted.has(this.resourceKey(kind, id));
+      if (status !== 200 && !(alreadyDeletedOk && status === 404)) {
+        failures.push(`DELETE ${path} returned HTTP ${status}`);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      failures.push(`DELETE ${path} failed: ${message}`);
+    }
   }
 
   async run(): Promise<void> {
     const headers = { Origin: this.origin };
+    const failures: string[] = [];
+
     for (const id of [...this.taskIds].reverse()) {
-      await this.page.request.delete(`/api/v1/tasks/${id}`, { headers }).catch(() => {});
+      await this.deleteResource('task', `/api/v1/tasks/${id}`, id, headers, failures);
     }
     for (const id of [...this.listIds].reverse()) {
-      await this.page.request.delete(`/api/v1/lists/${id}`, { headers }).catch(() => {});
+      await this.deleteResource('list', `/api/v1/lists/${id}`, id, headers, failures);
     }
     for (const id of [...this.folderIds].reverse()) {
-      await this.page.request.delete(`/api/v1/folders/${id}`, { headers }).catch(() => {});
+      await this.deleteResource('folder', `/api/v1/folders/${id}`, id, headers, failures);
     }
     for (const id of [...this.tagIds].reverse()) {
-      await this.page.request.delete(`/api/v1/tags/${id}`, { headers }).catch(() => {});
+      await this.deleteResource('tag', `/api/v1/tags/${id}`, id, headers, failures);
     }
     for (const id of [...this.subscriptionIds].reverse()) {
-      await this.page.request
-        .delete(`/api/v1/push/subscriptions/${id}`, { headers })
-        .catch(() => {});
+      await this.deleteResource(
+        'subscription',
+        `/api/v1/push/subscriptions/${id}`,
+        id,
+        headers,
+        failures,
+      );
     }
-    if (this.restorePrefs) {
-      await resetAlicePreferences(this.page, this.origin).catch(() => {});
+    if (this.savedPrefs !== null) {
+      try {
+        await applyProfilePreferences(this.page, this.savedPrefs, this.origin);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        failures.push(`restore preferences failed: ${message}`);
+      }
+    }
+
+    if (failures.length > 0) {
+      throw new Error(`E2E cleanup failed:\n- ${failures.join('\n- ')}`);
     }
   }
 }
@@ -321,31 +477,19 @@ interface CivilParts {
 }
 
 export function formatCivilInZone(epochMs: number, timeZone: string): CivilParts {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(epochMs));
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  const zdt = Temporal.Instant.fromEpochMilliseconds(epochMs).toZonedDateTimeISO(timeZone);
   return {
-    date: `${get('year')}-${get('month')}-${get('day')}`,
-    hour: Number(get('hour')),
-    minute: Number(get('minute')),
+    date: zdt.toPlainDate().toString(),
+    hour: zdt.hour,
+    minute: zdt.minute,
   };
 }
 
 /**
- * Adds whole days to an ISO `YYYY-MM-DD` civil date using pure UTC day arithmetic
- * (test helper only; no production calendar code).
+ * Adds whole days to an ISO `YYYY-MM-DD` civil date using Temporal civil-date arithmetic.
  */
 export function addCivilDays(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const dt = new Date(Date.UTC(y!, m! - 1, d! + days));
-  return dt.toISOString().slice(0, 10);
+  return Temporal.PlainDate.from(isoDate).add({ days }).toString();
 }
 
 const CANDIDATE_ZONES = [

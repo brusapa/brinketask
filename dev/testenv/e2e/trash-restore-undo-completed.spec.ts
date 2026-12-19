@@ -1,6 +1,6 @@
 // E2E tests for completion Undo (non-recurring and recurring), Completed view,
 // and soft-delete (trash) + restore via Undo toast.
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import {
   addCivilDays,
   apiGetJson,
@@ -8,6 +8,7 @@ import {
   formatCivilInZone,
   loginAsAlice,
   newUuidV7,
+  test,
   uniqueLabel,
 } from './helpers.js';
 
@@ -25,8 +26,9 @@ function formatDmy(isoDate: string): string {
 
 test('undo complete, recurring undo, Completed view, soft-delete and restore', async ({
   browser,
+  aliceSessionCookie,
 }) => {
-  const { context, page, cleanup } = await loginAsAlice(browser);
+  const { context, page, cleanup } = await loginAsAlice(browser, aliceSessionCookie);
   try {
     const listsRes = await apiGetJson<{ lists: { id: string; kind: string }[] }>(
       page,
@@ -133,12 +135,16 @@ test('undo complete, recurring undo, Completed view, soft-delete and restore', a
 
     // Delete again without undoing -> deep link shows "Task not found." and task stays absent.
     await page.getByRole('button', { name: trashTitle }).click();
+    cleanup.allowAlreadyDeleted('task', trashTask.id);
     await detail.getByRole('button', { name: 'Delete task', exact: true }).click();
     await expect(page.getByText('Task deleted')).toBeVisible();
     await page.goto(`/tasks/${trashTask.id}`);
     await expect(page.getByRole('heading', { name: 'Task not found.' })).toBeVisible();
   } finally {
-    await cleanup.run();
-    await context.close();
+    try {
+      await cleanup.run();
+    } finally {
+      await context.close();
+    }
   }
 });
