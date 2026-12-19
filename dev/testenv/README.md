@@ -271,10 +271,12 @@ suite in `dev/testenv/e2e/` with headless Chromium:
     zero retained trace/screenshot/video files and zero occurrences of the synthetic cookie or
     one-time login URL in any retained file or output. Also verifies the fail-closed `--trace on`
     and `recordVideo` guards, `revokeSessionCookie` (`POST /auth/logout` -> 204, `GET /api/v1/me`
-    -> 401, sanitized errors on failure), and `revokeContextSessionCookie` on a forced
-    `login.spec.ts`-style header assertion failure right after `/auth/callback` (confirming the
-    issued cookie is fetched from the context in `finally`, revoked before closing, and receives
-    `401` afterward).
+    -> 401, sanitized errors on failure), host-scoped `revokeContextSessionCookie` (ignoring
+    same-named cookies on other hosts), Chromium's rejection of invalid `__Host-` cookies, and
+    the shared `runLoginCallbackFlow` helper used by `login.spec.ts` (capturing the issued
+    `Set-Cookie` value before status/attribute assertions so forced failures on `SameSite=Strict`,
+    browser-rejected `Domain`, browser-rejected missing `Secure`, bad HTTP status, or leaked
+    `403` cookies all revoke the session with replay returning `401`).
 
 Afterwards `e2e.sh` checks the pod database through `podman exec`: exactly one user (alice, by
 issuer and Pocket ID user id), no user for bob, exactly one Inbox, owned by alice. The data is
