@@ -606,6 +606,7 @@ export function TaskList({
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
+          onExpired={onExpired}
           profile={profile}
           folders={folders}
           lists={lists}

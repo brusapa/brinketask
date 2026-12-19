@@ -77,6 +77,7 @@ export function Detail({
   lists,
   tags,
   move,
+  onExpired,
   profile,
   skip,
   snooze,
@@ -93,6 +94,7 @@ export function Detail({
   lists: ListDto[];
   tags: TagDto[];
   move: (id: string) => void;
+  onExpired: () => void;
   profile: Me;
   skip: () => void;
   snooze: (id: string, preset: SnoozePreset, original: number) => void;
@@ -228,7 +230,7 @@ export function Detail({
             ))}
           </fieldset>
         )}
-        <Schedule editor={editor} task={task} profile={profile} />
+        <Schedule onExpired={onExpired} editor={editor} task={task} profile={profile} />
       </form>
       <Button className="mt-4 w-full" type="submit" form={formId} aria-disabled={busy}>
         {t('detail.save')}

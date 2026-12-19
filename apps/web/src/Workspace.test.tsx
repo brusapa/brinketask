@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
+import * as push from './push';
 import { type TaskDto } from '@brinketask/core';
 
 const listId = '0193b5a0-0000-7000-8000-000000000001';
@@ -2051,4 +2052,26 @@ it.each([400, 409])('restores preferences after a rejected save (%i)', async (st
   );
   await screen.findByText(status === 409 ? /changed elsewhere/ : /value is invalid/);
   expect(format).toHaveValue('dd/MM/yyyy');
+});
+
+it('enrolls from Add reminder after a grant and confirms subscription', async () => {
+  await openEditor();
+  vi.spyOn(push, 'supported').mockReturnValue(true);
+  const requestPermission = vi.fn().mockResolvedValue('granted');
+  vi.stubGlobal('Notification', { permission: 'default', requestPermission });
+  vi.spyOn(push, 'config').mockResolvedValue({ configured: true, publicKey: 'fixture' });
+  const registration = {} as ServiceWorkerRegistration;
+  vi.spyOn(push, 'register').mockResolvedValue(registration);
+  const subscribe = vi
+    .spyOn(push, 'subscribe')
+    .mockResolvedValue({} as Awaited<ReturnType<typeof push.subscribe>>);
+  expect(screen.queryByText('Enable notifications')).toBeNull();
+  clickButton('Add reminder');
+  const enable = await screen.findByRole('button', { name: 'Enable notifications' });
+  await waitFor(() => expect(enable).toBeEnabled());
+  fireEvent.click(enable);
+  const confirmation = await screen.findByText('Device settings saved.');
+  expect(confirmation).toHaveAttribute('role', 'status');
+  expect(requestPermission).toHaveBeenCalledTimes(1);
+  expect(subscribe.mock.calls).toEqual([[profileId, 'fixture', expect.any(String), registration]]);
 });

@@ -31,10 +31,12 @@ const weekdays = Object.keys(WEEKDAY_TO_ISO) as WeekdayCode[];
 export function Schedule({
   editor,
   task,
+  onExpired,
   profile,
 }: {
   editor: ReturnType<typeof useSchedule>;
   task: TaskDto;
+  onExpired: () => void;
   profile: Me;
 }) {
   const { t } = useTranslation();
@@ -349,7 +351,7 @@ export function Schedule({
               );
             })}
             {d.reminders.some((r) => !task.reminders.some((saved) => saved.id === r.id)) &&
-              supported() && <ReminderPrompt user={profile.id} />}
+              supported() && <ReminderPrompt onExpired={onExpired} user={profile.id} />}
             <Button
               type="button"
               variant="outline"

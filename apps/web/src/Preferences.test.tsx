@@ -7,6 +7,8 @@ import { CalendarField } from './CalendarField';
 import { ReminderPrompt } from './ReminderPrompt';
 import { initI18n } from './i18n';
 import { auditResponse } from './audit-fixture.test-data';
+import * as push from './push';
+import { ApiError } from './api/tasks';
 import type { ReactNode } from 'react';
 async function mount(child: ReactNode) {
   return render(<I18nextProvider i18n={await initI18n()}>{child}</I18nextProvider>);
@@ -14,6 +16,7 @@ async function mount(child: ReactNode) {
 afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 it('remembers Keep for a zone pair and switches only on request', async () => {
   const initial = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
@@ -59,10 +62,11 @@ it.each(['default', 'granted', 'denied'])(
   async (permission) => {
     const requestPermission = vi.fn().mockResolvedValue('denied');
     vi.stubGlobal('Notification', { permission, requestPermission });
-    await mount(<ReminderPrompt user="fixture" />);
+    vi.spyOn(push, 'config').mockResolvedValue({ configured: true, publicKey: 'fixture' });
+    await mount(<ReminderPrompt user="fixture" onExpired={vi.fn()} />);
     const button = screen.queryByText('Enable notifications');
     if (permission === 'default') {
-      expect(button).toBeVisible();
+      await waitFor(() => expect(button).toBeEnabled());
       fireEvent.click(button!);
       await waitFor(() =>
         expect(screen.getByText(/Allow notifications in your browser/)).toBeVisible(),
@@ -75,3 +79,42 @@ it.each(['default', 'granted', 'denied'])(
     }
   },
 );
+
+it.each(['missing key', 'push_not_configured', 'expired'])(
+  'handles %s before requesting permission',
+  async (failure) => {
+    const requestPermission = vi.fn();
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission });
+    const expired = vi.fn();
+    const config = vi.spyOn(push, 'config');
+    if (failure === 'missing key') config.mockResolvedValue({ configured: true, publicKey: null });
+    else
+      config.mockRejectedValue(new ApiError('failed', failure === 'expired' ? 401 : 503, failure));
+    await mount(<ReminderPrompt user="fixture" onExpired={expired} />);
+    if (failure === 'expired') await waitFor(() => expect(expired).toHaveBeenCalledTimes(1));
+    else {
+      expect(
+        await screen.findByText('Push notifications are not configured on this server.'),
+      ).toBeVisible();
+      expect(screen.queryByText('Enable notifications')).toBeNull();
+    }
+    expect(requestPermission).not.toHaveBeenCalled();
+  },
+);
+
+it('refreshes inline permission when the window regains focus', async () => {
+  const notification = { permission: 'denied' };
+  vi.stubGlobal('Notification', notification);
+  const config = vi
+    .spyOn(push, 'config')
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValue({ configured: true, publicKey: 'fixture' });
+  await mount(<ReminderPrompt user="fixture" onExpired={vi.fn()} />);
+  expect(screen.getByText(/Allow notifications in your browser/)).toBeVisible();
+  notification.permission = 'default';
+  fireEvent.focus(window);
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+  expect(config).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(screen.getByText('Enable notifications')).toBeEnabled());
+  expect(screen.queryByText(/Allow notifications in your browser/)).toBeNull();
+});
