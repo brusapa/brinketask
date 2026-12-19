@@ -1,25 +1,35 @@
 // E2E tests for user preferences, browser time zone notice (Keep + Switch), theme switching,
-// notification settings, test notification, and Notification Report on the test environment.
-import { expect, test } from '@playwright/test';
+// notification settings controls, and Notification Report on the test environment.
+// Actual test push sending is exercised only in the isolated FakePushServer clock harness
+// (`midnight-clock.spec.ts`) so routine live runs never notify or revoke existing devices.
+import { expect } from '@playwright/test';
 import {
+  DEFAULT_PROFILE_PREFS,
   apiGetJson,
   apiPostJson,
+  applyProfilePreferences,
   loginAsAlice,
   newUuidV7,
-  resetAlicePreferences,
+  test,
   uniqueLabel,
   type MeProfile,
 } from './helpers.js';
 
 test('browser time zone notice (Keep and Switch), preferences, theme, and notification settings', async ({
   browser,
+  aliceSessionCookie,
 }) => {
-  // Context 1: browser reports America/New_York while Alice profile is Europe/Madrid -> test Keep.
-  const first = await loginAsAlice(browser, { timezoneId: 'America/New_York' });
+  // Context 1: browser reports America/New_York while profile is Europe/Madrid -> test Keep.
+  const first = await loginAsAlice(browser, aliceSessionCookie, {
+    timezoneId: 'America/New_York',
+  });
   try {
-    first.cleanup.trackPreferences();
-    await resetAlicePreferences(first.page);
-    await first.page.reload();
+    await first.cleanup.trackPreferences();
+    const { changed } = await applyProfilePreferences(first.page, DEFAULT_PROFILE_PREFS);
+    if (changed) {
+      await first.page.reload();
+      await expect(first.page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+    }
 
     const zoneBanner = first.page.getByRole('complementary', {
       name: 'Switch to America/New_York?',
@@ -33,15 +43,25 @@ test('browser time zone notice (Keep and Switch), preferences, theme, and notifi
     await expect(first.page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
     await expect(zoneBanner).toHaveCount(0);
   } finally {
-    await first.cleanup.run();
-    await first.context.close();
+    try {
+      await first.cleanup.run();
+    } finally {
+      await first.context.close();
+    }
   }
 
-  // Context 2: fresh storage in America/New_York -> Switch, then configure all Preferences & Notifications.
-  const second = await loginAsAlice(browser, { timezoneId: 'America/New_York' });
+  // Context 2: fresh storage in America/New_York -> Switch, then configure Preferences & Notifications.
+  const second = await loginAsAlice(browser, aliceSessionCookie, {
+    timezoneId: 'America/New_York',
+  });
   try {
     const { page, cleanup } = second;
-    cleanup.trackPreferences();
+    await cleanup.trackPreferences();
+    const { changed } = await applyProfilePreferences(page, DEFAULT_PROFILE_PREFS);
+    if (changed) {
+      await page.reload();
+      await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+    }
 
     // Switch via the browser zone notice.
     const zoneBanner = page.getByRole('complementary', { name: 'Switch to America/New_York?' });
@@ -121,19 +141,18 @@ test('browser time zone notice (Keep and Switch), preferences, theme, and notifi
       /0?3:45\s*PM/i,
     );
 
-    // --- Notification settings + Send test notification + Notification Report ---
+    // --- Notification settings controls + Notification Report (no live push send) ---
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible();
     await expect(page.getByText(/Browser permission/)).toBeVisible();
     await expect(page.getByLabel('Device name', { exact: true })).toHaveValue(/.+/);
     await expect(page.getByRole('heading', { name: 'Subscribed devices' })).toBeVisible();
 
+    // Verify the test push control is rendered and enabled without invoking it on the live pod
+    // (real push send + RFC 8291 payload assertion runs in `midnight-clock.spec.ts`).
     const testPushBtn = page.getByRole('button', { name: 'Send test notification', exact: true });
     await expect(testPushBtn).toBeVisible();
-    await testPushBtn.click();
-    await expect(
-      page.getByText(/Attempted \d+, accepted \d+, failed \d+, gone \d+\./),
-    ).toBeVisible();
+    await expect(testPushBtn).toBeEnabled();
 
     // Notification report expands and fetches range metrics cleanly.
     const reportToggle = page.getByRole('button', { name: 'Report', exact: true });
@@ -142,7 +161,10 @@ test('browser time zone notice (Keep and Switch), preferences, theme, and notifi
     await page.getByLabel('Report range').selectOption('30');
     await expect(page.getByRole('table', { name: 'Daily notification activity' })).toBeVisible();
   } finally {
-    await second.cleanup.run();
-    await second.context.close();
+    try {
+      await second.cleanup.run();
+    } finally {
+      await second.context.close();
+    }
   }
 });
