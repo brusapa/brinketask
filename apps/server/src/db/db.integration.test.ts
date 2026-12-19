@@ -40,7 +40,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     const rows = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
     `;
-    expect(rows[0]?.count).toBe(8);
+    expect(rows[0]?.count).toBe(9);
   });
 
   it('applies migrations cleanly on an empty database and upgrades from 0003 with existing data', async () => {
@@ -85,7 +85,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await emptySql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(8);
+        expect(countRow?.count).toBe(9);
         const tables = await emptySql<{ table_name: string }[]>`
           SELECT table_name FROM information_schema.tables
           WHERE table_schema = 'public'
@@ -161,7 +161,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await upgradeSql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(8);
+        expect(countRow?.count).toBe(9);
         const [existingUser] = await upgradeSql<{ version: number; updated_at: Date }[]>`
           SELECT version, updated_at FROM users WHERE id = ${userId}
         `;
@@ -188,6 +188,8 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
               'list_members_user_id_idx',
               'lists_folder_id_idx',
               'lists_owner_sort_key_idx',
+              'notification_action_tokens_active_delivery_id_key',
+              'reminder_jobs_user_id_fire_at_idx',
               'tags_owner_id_idx',
               'tags_owner_lower_name_key',
               'task_completions_completed_at_id_idx',
@@ -203,6 +205,8 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           'list_members_user_id_idx',
           'lists_folder_id_idx',
           'lists_owner_sort_key_idx',
+          'notification_action_tokens_active_delivery_id_key',
+          'reminder_jobs_user_id_fire_at_idx',
           'tags_owner_id_idx',
           'tags_owner_lower_name_key',
           'task_completions_completed_at_id_idx',
@@ -360,6 +364,114 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         ]);
       } finally {
         await upgradeAppSql.end({ timeout: 5 });
+        await upgradeSql.end({ timeout: 5 });
+      }
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
+      await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
+    }
+  });
+
+  it('upgrades from 0007 to 0008, deduplicating legacy per-attempt unused action tokens and adding report indexes', async () => {
+    const baseUrl = databaseUrl ?? '';
+    const upgradeDbName = 'brinketask_test_upgrade_0007_0008';
+    const stageDir = mkdtempSync(join(tmpdir(), 'brinketask-mig-0007-'));
+
+    try {
+      const pre0008Files = [
+        '0000_baseline.sql',
+        '0001_identity_and_lists.sql',
+        '0002_tasks_and_reminders.sql',
+        '0003_push_and_notifications.sql',
+        '0004_organization.sql',
+        '0005_smart_lists_indexes.sql',
+        '0006_search_indexes.sql',
+        '0007_user_preferences_version.sql',
+      ];
+      for (const file of pre0008Files) {
+        cpSync(join(migrationsFolder, file), join(stageDir, file));
+      }
+      cpSync(join(migrationsFolder, 'meta'), join(stageDir, 'meta'), { recursive: true });
+      const journalPath = join(stageDir, 'meta', '_journal.json');
+      const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
+        entries: Array<{ idx: number }>;
+      };
+      journal.entries = journal.entries.filter((entry) => entry.idx <= 7);
+      writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+
+      await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
+      await sql.unsafe(`CREATE DATABASE "${upgradeDbName}"`);
+
+      const upgradeUrl = databaseUrlFor(baseUrl, upgradeDbName);
+      await runMigrations(upgradeUrl, stageDir, logger);
+
+      const upgradeSql = createSql(upgradeUrl, { max: 2 });
+      try {
+        const userId = '01950000-0000-7000-8000-000000000201';
+        const inboxId = '01950000-0000-7000-8000-000000000202';
+        const taskId = '01950000-0000-7000-8000-000000000203';
+        const remId = '01950000-0000-7000-8000-000000000204';
+        const jobId = '01950000-0000-7000-8000-000000000205';
+        const subId = '01950000-0000-7000-8000-000000000206';
+        const delivId = '01950000-0000-7000-8000-000000000207';
+
+        await upgradeSql`
+          INSERT INTO users (id, oidc_issuer, oidc_subject, time_zone)
+          VALUES (${userId}, 'https://idp.example', 'upgrade-0008', 'Europe/Madrid')
+        `;
+        await upgradeSql`
+          INSERT INTO lists (id, owner_id, name, sort_key, kind)
+          VALUES (${inboxId}, ${userId}, 'Inbox', 'a0', 'inbox')
+        `;
+        await upgradeSql`
+          INSERT INTO list_members (list_id, user_id, role)
+          VALUES (${inboxId}, ${userId}, 'owner')
+        `;
+        await upgradeSql`
+          INSERT INTO tasks (id, list_id, created_by, title, sort_key, date_kind, due_date, due_time)
+          VALUES (${taskId}, ${inboxId}, ${userId}, 'Legacy retry task', 'a0', 'datetime', '2026-06-15', '09:00:00')
+        `;
+        await upgradeSql`
+          INSERT INTO reminders (id, task_id, trigger_type, offset_minutes)
+          VALUES (${remId}, ${taskId}, 'time', 0)
+        `;
+        await upgradeSql`
+          INSERT INTO reminder_jobs (id, reminder_id, task_id, user_id, occurrence_date, occurrence_time, fire_at, status, generation, idempotency_key)
+          VALUES (${jobId}, ${remId}, ${taskId}, ${userId}, '2026-06-15', '09:00:00', '2026-06-15T07:00:00Z', 'done', 1, 'upgrade-0008-job')
+        `;
+        await upgradeSql`
+          INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent)
+          VALUES (${subId}, ${userId}, 'https://push.example/0008', 'key', 'auth', 'UA')
+        `;
+        await upgradeSql`
+          INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, sent_at, status_code, tag)
+          VALUES (${delivId}, ${jobId}, ${subId}, 'accepted', 2, '2026-06-15T07:00:35Z', 201, ${`reminder:${jobId}`})
+        `;
+        await upgradeSql`
+          INSERT INTO notification_action_tokens (token_hash, user_id, job_id, delivery_id, generation, allowed_actions, expires_at, used_at)
+          VALUES
+            ('legacy-attempt-1', ${userId}, ${jobId}, ${delivId}, 1, ARRAY['complete'], '2026-06-16T07:00:05Z', NULL),
+            ('legacy-attempt-2', ${userId}, ${jobId}, ${delivId}, 1, ARRAY['complete'], '2026-06-16T07:00:35Z', NULL),
+            ('legacy-used-row', ${userId}, ${jobId}, ${delivId}, 1, ARRAY['complete'], '2026-06-16T07:00:00Z', '2026-06-15T07:01:00Z')
+        `;
+
+        await runMigrations(upgradeUrl, migrationsFolder, logger);
+
+        const remainingTokens = await upgradeSql<{ token_hash: string; used_at: Date | null }[]>`
+          SELECT token_hash, used_at FROM notification_action_tokens
+          WHERE delivery_id = ${delivId}
+          ORDER BY token_hash ASC
+        `;
+        expect(remainingTokens.map((r) => r.token_hash)).toEqual([
+          'legacy-attempt-2',
+          'legacy-used-row',
+        ]);
+
+        const [delivAfter] = await upgradeSql<{ first_attempt_at: Date | null }[]>`
+          SELECT first_attempt_at FROM notification_deliveries WHERE id = ${delivId}
+        `;
+        expect(delivAfter).toEqual({ first_attempt_at: null });
+      } finally {
         await upgradeSql.end({ timeout: 5 });
       }
     } finally {
