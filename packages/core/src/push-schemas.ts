@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isoPlainDateSchema } from './schemas.js';
 import { uuidSchema } from './task-schemas.js';
 
 function strictObjectError(invalidObjectCode: string) {
@@ -204,3 +205,118 @@ export const notificationActionResponseSchema = z.discriminatedUnion('status', [
   }),
 ]);
 export type NotificationActionResponse = z.infer<typeof notificationActionResponseSchema>;
+
+/** Request body for `POST /api/v1/notification-clicks` (body click opened the app). */
+export const notificationClickRequestSchema = z.strictObject(
+  {
+    token: z.string({ error: 'invalid_token' }),
+  },
+  { error: strictObjectError('invalid_notification_click') },
+);
+export type NotificationClickRequest = z.infer<typeof notificationClickRequestSchema>;
+
+export const notificationClickResponseSchema = z.strictObject(
+  {
+    status: z.enum(['recorded', 'already_recorded']),
+  },
+  { error: strictObjectError('invalid_notification_click_response') },
+);
+export type NotificationClickResponse = z.infer<typeof notificationClickResponseSchema>;
+
+// --- Notification delivery report (`GET /api/v1/notifications/report`) --------------------------
+
+export const NOTIFICATION_REPORT_DEFAULT_DAYS = 14;
+export const NOTIFICATION_REPORT_MAX_DAYS = 90;
+export const NOTIFICATION_SLA_THRESHOLD_MS = 60_000;
+
+export const notificationReportQuerySchema = z.strictObject(
+  {
+    from: isoPlainDateSchema.optional(),
+    to: isoPlainDateSchema.optional(),
+  },
+  { error: strictObjectError('invalid_report_query') },
+);
+export type NotificationReportQuery = z.infer<typeof notificationReportQuerySchema>;
+
+export const notificationActionCountsSchema = z.strictObject(
+  {
+    complete: z.number().int().min(0),
+    snooze_10m: z.number().int().min(0),
+    snooze_1h: z.number().int().min(0),
+    snooze_tomorrow: z.number().int().min(0),
+  },
+  { error: strictObjectError('invalid_action_counts') },
+);
+export type NotificationActionCountsDto = z.infer<typeof notificationActionCountsSchema>;
+
+export const notificationReportCountsSchema = z.strictObject(
+  {
+    scheduled: z.number().int().min(0),
+    accepted: z.number().int().min(0),
+    failed: z.number().int().min(0),
+    gone: z.number().int().min(0),
+    expired: z.number().int().min(0),
+    cancelled: z.number().int().min(0),
+    clicked: z.number().int().min(0),
+    actioned: z.number().int().min(0),
+    actionedByAction: notificationActionCountsSchema,
+  },
+  { error: strictObjectError('invalid_report_counts') },
+);
+export type NotificationReportCountsDto = z.infer<typeof notificationReportCountsSchema>;
+
+export const notificationReportLatencySchema = z.strictObject(
+  {
+    sampleCount: z.number().int().min(0),
+    p50Ms: z.number().int().min(0).nullable(),
+    p95Ms: z.number().int().min(0).nullable(),
+    maxMs: z.number().int().min(0).nullable(),
+    slaThresholdMs: z.literal(NOTIFICATION_SLA_THRESHOLD_MS),
+    within60sCount: z.number().int().min(0),
+    eligibleCount: z.number().int().min(0),
+    within60sShare: z.number().min(0).max(1).nullable(),
+    slaMet: z.boolean().nullable(),
+  },
+  { error: strictObjectError('invalid_report_latency') },
+);
+export type NotificationReportLatencyDto = z.infer<typeof notificationReportLatencySchema>;
+
+export const notificationReportDailyEntrySchema = z.strictObject(
+  {
+    date: isoPlainDateSchema,
+    scheduled: z.number().int().min(0),
+    accepted: z.number().int().min(0),
+    failed: z.number().int().min(0),
+    gone: z.number().int().min(0),
+    expired: z.number().int().min(0),
+    cancelled: z.number().int().min(0),
+    clicked: z.number().int().min(0),
+    actioned: z.number().int().min(0),
+    within60sCount: z.number().int().min(0),
+    eligibleCount: z.number().int().min(0),
+  },
+  { error: strictObjectError('invalid_report_daily_entry') },
+);
+export type NotificationReportDailyEntryDto = z.infer<typeof notificationReportDailyEntrySchema>;
+
+export const notificationReportRangeSchema = z.strictObject(
+  {
+    from: isoPlainDateSchema,
+    to: isoPlainDateSchema,
+    timeZone: z.string().min(1),
+    days: z.number().int().min(1).max(NOTIFICATION_REPORT_MAX_DAYS),
+  },
+  { error: strictObjectError('invalid_report_range') },
+);
+export type NotificationReportRangeDto = z.infer<typeof notificationReportRangeSchema>;
+
+export const notificationReportResponseSchema = z.strictObject(
+  {
+    range: notificationReportRangeSchema,
+    counts: notificationReportCountsSchema,
+    latency: notificationReportLatencySchema,
+    daily: z.array(notificationReportDailyEntrySchema),
+  },
+  { error: strictObjectError('invalid_report_response') },
+);
+export type NotificationReportResponse = z.infer<typeof notificationReportResponseSchema>;
