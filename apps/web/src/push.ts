@@ -1,6 +1,6 @@
+import type { TFunction } from 'i18next';
 import {
   type PushSubscriptionDto,
-  MAX_DEVICE_LABEL_LENGTH,
   MAX_USER_AGENT_LENGTH,
   pushConfigResponseSchema,
   pushSubscriptionResponseSchema,
@@ -48,26 +48,57 @@ export function device(user: string) {
     return null;
   }
 }
-export const defaultLabel = () =>
-  navigator.userAgent
-    .split(' ')
-    .findLast((part) => part.includes('/'))
-    ?.slice(0, MAX_DEVICE_LABEL_LENGTH) || navigator.userAgent.slice(0, MAX_DEVICE_LABEL_LENGTH);
+export function defaultLabel(t: TFunction) {
+  const ua = navigator.userAgent;
+  const browser = /Edg/.test(ua)
+    ? 'Edge'
+    : /Firefox|FxiOS/.test(ua)
+      ? 'Firefox'
+      : /Chrome|CriOS/.test(ua)
+        ? 'Chrome'
+        : /Safari/.test(ua)
+          ? 'Safari'
+          : '';
+  const os = /Android/.test(ua)
+    ? 'Android'
+    : /iPhone|iPad/.test(ua)
+      ? 'iOS'
+      : /Windows/.test(ua)
+        ? 'Windows'
+        : /Macintosh/.test(ua)
+          ? 'macOS'
+          : /Linux/.test(ua)
+            ? 'Linux'
+            : '';
+  return browser && os
+    ? t('push.browserDevice', { browser, os })
+    : browser || os || t('push.unnamed');
+}
 async function unsubscribe(manager: PushManager, sub: PushSubscription) {
   if (!(await sub.unsubscribe()) && (await manager.getSubscription())) throw new Error();
 }
 
-async function unsubscribeBrowser(registration?: ServiceWorkerRegistration) {
+async function subscriptionFingerprint(subscription: PushSubscription) {
+  const { keys } = subscription.toJSON();
+  const material = JSON.stringify([subscription.endpoint, keys?.p256dh, keys?.auth]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
+async function unsubscribeBrowser(registration?: ServiceWorkerRegistration, fingerprint?: string) {
   const reg = registration ?? (await navigator.serviceWorker.getRegistration('/'));
   if (!reg) return;
   const manager = reg.pushManager;
   const sub = await manager.getSubscription();
-  if (sub) await unsubscribe(manager, sub);
+  if (sub && fingerprint && fingerprint === (await subscriptionFingerprint(sub)))
+    await unsubscribe(manager, sub);
 }
 
 export async function discardDevice(user: string, registration?: ServiceWorkerRegistration) {
+  const saved = device(user);
+  if (!saved) return;
+  await unsubscribeBrowser(registration, saved.fingerprint);
   forgetDevice(user);
-  await unsubscribeBrowser(registration);
 }
 
 // A load, worker message and Settings action may all refer to the same browser subscription.
@@ -111,9 +142,7 @@ export async function subscribe(
   const reused = !!subscription;
   subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
   const { keys } = subscription.toJSON();
-  const material = JSON.stringify([subscription.endpoint, keys?.p256dh, keys?.auth]);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
-  const fingerprint = btoa(String.fromCharCode(...new Uint8Array(digest)));
+  const fingerprint = await subscriptionFingerprint(subscription);
   if (reused && unchangedRow && previous?.fingerprint === fingerprint) return unchangedRow;
   const { subscription: row } = await request(
     '/push/subscriptions',
@@ -152,7 +181,6 @@ async function revoke(id: string) {
 export async function removeDevice(user: string, id: string) {
   await revoke(id);
   if (device(user)?.id === id) {
-    await unsubscribeBrowser();
-    forgetDevice(user);
+    await discardDevice(user);
   }
 }

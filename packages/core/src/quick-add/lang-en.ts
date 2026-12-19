@@ -8,11 +8,7 @@ import type {
   QuickAddWord,
 } from './types.js';
 
-const WEEK_START_TO_ISO: Readonly<Record<QuickAddWeekStart, number>> = {
-  monday: 1,
-  saturday: 6,
-  sunday: 7,
-};
+import { QUICK_ADD_WEEK_STARTS } from './types.js';
 
 const ENGLISH_WEEKDAYS: ReadonlyMap<string, number> = new Map([
   ['monday', 1],
@@ -160,7 +156,8 @@ function startOfNextWeek(
   today: Temporal.PlainDate,
   weekStart: QuickAddWeekStart,
 ): Temporal.PlainDate | null {
-  const daysSinceWeekStart = (today.dayOfWeek - WEEK_START_TO_ISO[weekStart] + 7) % 7;
+  const firstDay = QUICK_ADD_WEEK_STARTS.indexOf(weekStart) + 1;
+  const daysSinceWeekStart = (today.dayOfWeek - firstDay + 7) % 7;
   return addDaysOrNull(today, 7 - daysSinceWeekStart);
 }
 
@@ -201,7 +198,7 @@ function matchDateAt(
     if (targetDow !== undefined) {
       const nextWeekStart = startOfNextWeek(today, ctx.weekStart);
       if (nextWeekStart === null) return { kind: 'unrepresentable', wordCount: 2 };
-      const offsetInWeek = (targetDow - WEEK_START_TO_ISO[ctx.weekStart] + 7) % 7;
+      const offsetInWeek = (targetDow - nextWeekStart.dayOfWeek + 7) % 7;
       const date = addDaysOrNull(nextWeekStart, offsetInWeek);
       return date !== null
         ? { kind: 'matched', value: date, wordCount: 2 }

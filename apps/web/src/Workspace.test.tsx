@@ -1,16 +1,39 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
-import { type TaskDto } from '@brinketask/core';
+import * as push from './push';
+import { useSchedule } from './useSchedule';
+import { type Me, type TaskDto } from '@brinketask/core';
 
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
 const eventId = '0193b5a0-0000-7000-8000-000000000003';
 const profileId = '0193b5a0-0000-7000-8000-000000000005';
 const stamp = '2026-01-01T00:00:00Z';
+const profile: Me = {
+  id: profileId,
+  email: null,
+  displayName: null,
+  timeZone: 'UTC',
+  locale: 'en',
+  weekStart: 1,
+  dateFormat: 'dd/MM/yyyy',
+  timeFormat24h: true,
+  defaultAlldayReminderTime: '06:00',
+  theme: 'system',
+  version: 1,
+};
 const inbox = {
   id: listId,
   name: 'Inbox',
@@ -83,20 +106,7 @@ async function workspace(
     reads.push(path);
     const override = readOverride?.(path);
     if (override) return override;
-    if (path === '/api/v1/me')
-      return Response.json({
-        id: profileId,
-        email: null,
-        displayName: null,
-        timeZone: 'UTC',
-        locale: 'en',
-        weekStart: 1,
-        dateFormat: 'dd/MM/yyyy',
-        timeFormat24h: true,
-        defaultAlldayReminderTime: '06:00',
-        theme: 'system',
-        version: 1,
-      });
+    if (path === '/api/v1/me') return Response.json(profile);
     if (path === '/api/v1/folders')
       return Response.json({
         folders: withOrganization
@@ -299,7 +309,7 @@ it('creates from resolved chips in the profile zone and preserves unknown shortc
     'Remove tag Planning',
     'Remove list Roadmap',
     'Remove priority High',
-    /Remove due date Dec 14, 2026.*9:00/,
+    new RegExp('Remove due date 14/12/2026.*09:00'),
   ]) {
     expect(screen.getByRole('button', { name })).toBeVisible();
   }
@@ -338,7 +348,7 @@ it('restores dismissed text and scopes date dismissals to each input revision', 
   const input = screen.getByLabelText('Add a task…');
   const form = input.closest('form')!;
   fireEvent.change(input, { target: { value: 'Meet monday' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Remove due date Dec 21, 2026' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove due date 21/12/2026' }));
   expect(input).toHaveFocus();
   fireEvent.change(input, { target: { value: 'Meet monday after lunch' } });
   expect(screen.queryByRole('button', { name: /Remove due date/ })).toBeNull();
@@ -351,7 +361,7 @@ it('restores dismissed text and scopes date dismissals to each input revision', 
     title: 'Meet monday after lunch',
   });
   fireEvent.change(input, { target: { value: 'Meet friday' } });
-  expect(screen.getByRole('button', { name: 'Remove due date Dec 18, 2026' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Remove due date 18/12/2026' })).toBeVisible();
   mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
   fireEvent.submit(form);
   await waitFor(() => expect(input).toHaveValue(''));
@@ -706,7 +716,7 @@ it.each([
     expect(screen.queryByRole('option', { name: 'Completion' })).toBeNull();
   if (preset === 'daily')
     expect(
-      screen.getByText('Upcoming dates: Jan 1, 2026, Jan 2, 2026, and Jan 3, 2026'),
+      screen.getByText('Upcoming dates: 01/01/2026, 02/01/2026, and 03/01/2026'),
     ).toBeVisible();
   expect(screen.getByText(summary, { exact: true })).toBeVisible();
   await expectPatch({ rrule, repeatFrom: 'due' });
@@ -722,7 +732,7 @@ it.each([
   changeField('Repeat from', 'completion');
   expect(
     screen.getByText(
-      end === 'count' ? 'Every day for 4 occurrences' : 'Every day until Feb 1, 2026',
+      end === 'count' ? 'Every day for 4 occurrences' : 'Every day until 01/02/2026',
     ),
   ).toBeVisible();
   await expectPatch({ rrule: 'FREQ=DAILY;' + suffix, repeatFrom: 'completion' });
@@ -984,8 +994,8 @@ it('saves a valid sparse series with only two dates inside the horizon', async (
   changeField('Frequency', 'YEARLY');
   changeField('Interval', '150');
   const preview = screen.getByText(/Upcoming dates:/);
-  expect(preview).toHaveTextContent('Jan 1, 2026');
-  expect(preview).toHaveTextContent('Jan 1, 2176');
+  expect(preview).toHaveTextContent('01/01/2026');
+  expect(preview).toHaveTextContent('01/01/2176');
   expect(preview).not.toHaveTextContent('2326');
   await expectPatch({
     rrule: 'RSCALE=GREGORIAN;SKIP=BACKWARD;FREQ=YEARLY;INTERVAL=150',
@@ -1001,7 +1011,7 @@ it('previews completion-based months from each constrained civil day', async () 
     repeatFrom: 'completion',
   });
   const preview = screen.getByText(/Upcoming dates:/);
-  for (const date of ['Jan 31, 2026', 'Feb 28, 2026', 'Mar 28, 2026'])
+  for (const date of ['31/01/2026', '28/02/2026', '28/03/2026'])
     expect(preview).toHaveTextContent(date);
 });
 it.each([
@@ -1009,7 +1019,7 @@ it.each([
   ['FREQ=DAILY;COUNT=1', 1],
 ] as const)('omits the current due date after the bound of %s', async (rrule, occurrenceCount) => {
   await openEditor({ ...repeating, rrule, occurrenceCount });
-  expect(screen.queryByText(/Upcoming dates:.*Jan 1, 2026/)).toBeNull();
+  expect(screen.queryByText(new RegExp('Upcoming dates:.*01/01/2026'))).toBeNull();
   await expectPatch({});
 });
 it('explains the civil end date limit inline', async () => {
@@ -1483,7 +1493,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
     await screen.findByText('Subtask of Project draft');
     go('Next 7 Days');
-    await screen.findByRole('heading', { name: 'Friday, January 2, 2026' });
+    await screen.findByRole('heading', { name: 'Friday, 02/01/2026' });
     expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
     expect(within(screen.getByRole('main')).getAllByRole('status')).toHaveLength(1);
     go('Tomorrow');
@@ -1554,7 +1564,7 @@ it('refreshes only unpaged completion history and restarts after invalid_cursor'
   const start = reads.length;
   fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
   const first = await screen.findByRole('button', { name: 'First entry' });
-  expect(screen.getByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', entry.completedAt);
+  expect(screen.getByText('02/01/2026, 00:30')).toHaveAttribute('datetime', entry.completedAt);
   first.focus();
   refreshing = true;
   showTab();
@@ -1614,7 +1624,7 @@ it('announces the next recurring occurrence in profile time and undoes that comp
       }),
     );
   fireEvent.click(screen.getByRole('checkbox', { name: 'Complete Review draft' }));
-  const next = await screen.findByText(/Next: Jan 2, 2026.*9:00.*AM/);
+  const next = await screen.findByText(new RegExp('Next: 02/01/2026.*09:00'));
   const notice = within(next.closest('[role=status]')!);
   expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled();
   fireEvent.click(notice.getByRole('button', { name: 'Undo' }));
@@ -1950,9 +1960,9 @@ it('formats pinned and floating times and all-day dates for the profile in Today
       return todayRows(pinned, floating, { ...dated, title: 'All day', id: eventId });
   });
   clickButton('Today');
-  expect(await screen.findByText('2 Jan 2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
-  expect(screen.getByText('1 Jan 2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
-  expect(screen.getByText('1 Jan 2026')).toHaveAttribute('datetime', '2026-01-01');
+  expect(await screen.findByText('02/01/2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
+  expect(screen.getByText('01/01/2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
+  expect(screen.getByText('01/01/2026')).toHaveAttribute('datetime', '2026-01-01');
 });
 
 it('opens search with slash outside editing fields and restores focus on Escape', async () => {
@@ -2024,4 +2034,272 @@ it('refreshes search after completing and undoing a result', async () => {
     [taskPath + '/complete', 'POST', { version: 1 }],
     [taskPath + '/undo', 'POST', { completionId: eventId }],
   ]);
+});
+
+it.each([400, 409])('restores preferences after a rejected save (%i)', async (status) => {
+  const latest = { ...profile, dateFormat: 'MM/dd/yyyy', version: 3 };
+  const reads = await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me' && mutations.mock.calls.length ? Response.json(latest) : undefined,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const format = screen.getByLabelText('Date format');
+  expect(format).toHaveValue('dd/MM/yyyy');
+  let respond!: (r: Response) => void;
+  mutations.mockReturnValueOnce(
+    new Promise((resolve) => {
+      respond = resolve;
+    }),
+  );
+  fireEvent.change(format, { target: { value: 'yyyy-MM-dd' } });
+  expect(format).toHaveValue('yyyy-MM-dd');
+  expect(mutations).toHaveBeenCalledWith('/api/v1/me', 'PATCH', {
+    dateFormat: 'yyyy-MM-dd',
+    version: 1,
+  });
+  respond(
+    Response.json(
+      { error: status === 409 ? 'version_conflict' : 'invalid_date_format' },
+      { status },
+    ),
+  );
+  await screen.findByText(status === 409 ? /changed elsewhere/ : /value is invalid/);
+  const card = screen.getByRole('group', { name: 'Preferences' });
+  expect(within(card).getByRole('alert')).toBeVisible();
+  expect(format).toHaveValue(status === 409 ? latest.dateFormat : profile.dateFormat);
+  clickButton('Dismiss');
+  expect(within(card).queryByRole('alert')).toBeNull();
+  expect(reads.filter((p) => p === '/api/v1/me')).toHaveLength(status === 409 ? 2 : 1);
+  if (status === 409) {
+    mutations.mockReturnValueOnce(Response.json({ ...latest, theme: 'dark', version: 4 }));
+    changeField('Appearance', 'dark');
+    await waitFor(() => expect(card).toHaveAttribute('aria-busy', 'false'));
+    expect(mutations.mock.calls[1]).toEqual(['/api/v1/me', 'PATCH', { version: 3, theme: 'dark' }]);
+  }
+});
+
+it('preserves preference focus and sibling drafts through successive versioned saves', async () => {
+  await workspace();
+  clickButton('Settings');
+  const zone = screen.getByLabelText('Time zone');
+  const time = screen.getByLabelText('Default all-day reminder time');
+  changeField('Default all-day reminder time', '07:15');
+  changeField('Time zone', 'US/Eastern');
+  const apply = screen.getByRole('button', { name: 'Save time zone' });
+  apply.focus();
+  const gate = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(gate.promise);
+  fireEvent.click(apply);
+  expect(apply).toHaveFocus();
+  expect(apply).toBeEnabled();
+  expect(zone).toHaveValue('America/New_York');
+  expect(time).toHaveValue('07:15');
+  fireEvent.click(apply);
+  const updated = { ...profile, timeZone: 'America/New_York', version: 2 };
+  gate.resolve(Response.json(updated));
+  await waitFor(() =>
+    expect(screen.getByRole('group', { name: 'Preferences' })).toHaveAttribute(
+      'aria-busy',
+      'false',
+    ),
+  );
+  expect(apply).toHaveFocus();
+  expect(apply).toHaveAttribute('aria-disabled', 'true');
+  mutations.mockReturnValueOnce(
+    Response.json({ ...updated, defaultAlldayReminderTime: '07:15', version: 3 }),
+  );
+  time.focus();
+  fireEvent.submit(time.closest('form')!);
+  await waitFor(() =>
+    expect(screen.getByRole('group', { name: 'Preferences' })).toHaveAttribute(
+      'aria-busy',
+      'false',
+    ),
+  );
+  expect(time).toHaveFocus();
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/me', 'PATCH', { timeZone: 'America/New_York', version: 1 }],
+    ['/api/v1/me', 'PATCH', { defaultAlldayReminderTime: '07:15', version: 2 }],
+  ]);
+});
+
+it('shows invalid time zones inline and keeps the task list usable', async () => {
+  await workspace();
+  clickButton('Settings');
+  changeField('Time zone', 'Mars/Phobos');
+  clickButton('Save time zone');
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose a valid regional time zone or UTC.');
+  expect(mutations).not.toHaveBeenCalled();
+  clickButton('Inbox');
+  expect(await screen.findByText('1 open task')).toBeVisible();
+});
+
+it('switches browser zone, focuses the main heading and refetches tasks after confirmation', async () => {
+  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const other = browser === 'Asia/Tokyo' ? 'UTC' : 'Asia/Tokyo';
+  const reads = await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me' ? Response.json({ ...profile, timeZone: other }) : undefined,
+  );
+  const gate = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(gate.promise);
+  const start = reads.length;
+  clickButton('Switch');
+  expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
+  expect(reads.slice(start)).toEqual([]);
+  gate.resolve(Response.json({ ...profile, timeZone: browser, version: 2 }));
+  await waitFor(() => expect(reads.slice(start)).toEqual(['/api/v1/lists/' + listId + '/tasks']));
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/me', 'PATCH', { timeZone: browser, version: 1 }],
+  ]);
+});
+
+it.each([
+  ['MM/dd/yyyy', '01/15/2026', '01/04/2026'],
+  ['yyyy-MM-dd', '2026-01-15', '2026-01-04'],
+])(
+  'applies %s, a Sunday week, a 12-hour clock, reminder defaults and the server theme',
+  async (dateFormat, label, sunday) => {
+    const timed: TaskDto = {
+      ...dated,
+      dateKind: 'datetime',
+      dueDate: '2026-01-15',
+      dueTime: '13:45:00',
+    };
+    const allDay = {
+      ...dated,
+      id: eventId,
+      title: 'All day',
+      reminders: [{ ...reminder, taskId: eventId, atTime: null }],
+    };
+    localStorage.setItem('brinketask.theme', 'light');
+    await workspace([timed, allDay], undefined, false, (path) =>
+      path === '/api/v1/me'
+        ? Response.json({
+            ...profile,
+            dateFormat,
+            weekStart: 7,
+            timeFormat24h: false,
+            defaultAlldayReminderTime: '07:15',
+            theme: 'dark',
+          })
+        : undefined,
+    );
+    expect(document.documentElement).toHaveClass('dark');
+    expect(localStorage.getItem('brinketask.theme')).toBe('dark');
+    expect(screen.getByText(label + ', 01:45 PM')).toHaveAttribute(
+      'datetime',
+      '2026-01-15T13:45:00',
+    );
+    changeField('Add a task…', 'Plan next week');
+    expect(screen.getByText(sunday)).toBeVisible();
+    if (dateFormat === 'MM/dd/yyyy') {
+      changeField('Add a task…', 'Plan 02/03/2026');
+      expect(screen.getByText('02/03/2026')).toBeVisible();
+    }
+    fireEvent.click(screen.getByRole('button', { name: /All day/ }));
+    expect(
+      screen.getByRole('group', {
+        name:
+          'Reminder for ' +
+          (dateFormat === 'MM/dd/yyyy' ? '12/31/2025' : '2025-12-31') +
+          ', 07:15 AM',
+      }),
+    ).toBeVisible();
+    expect(screen.getByLabelText('Reminder time')).toHaveValue('07:15 AM');
+    clickButton('Add reminder');
+    expect(
+      screen.getAllByLabelText('Reminder time').map((field) => (field as HTMLInputElement).value),
+    ).toEqual(['07:15 AM', '07:15 AM']);
+    clickButton('Choose Due date');
+    expect(screen.getByText('Sun').nextElementSibling).toHaveTextContent('Mon');
+  },
+);
+
+it('keeps a partial due date editable when selecting a repeat preset', async () => {
+  await openEditor();
+  changeField('Due date', '15/01/202');
+  changeField('Repeat', 'monthly_on_day');
+  expect(screen.getByLabelText('Due date')).toHaveValue('15/01/202');
+  expect(screen.getByLabelText('Due date')).toBeInvalid();
+  expect(screen.getByLabelText('Repeat')).toHaveValue('monthly_on_day');
+});
+
+it('guards recurrence preset defaults when a draft contains a partial date', () => {
+  const { result } = renderHook(() => useSchedule(dated, profile));
+  act(() => result.current.update({ date: '15/01/202', preset: 'monthly_on_day' }));
+  expect(result.current.draft.date).toBe('15/01/202');
+  expect(result.current.result.error).toBe('invalid_rrule');
+});
+
+it('enrolls from Add reminder after a grant and confirms subscription', async () => {
+  await openEditor();
+  vi.spyOn(push, 'supported').mockReturnValue(true);
+  const requestPermission = vi.fn().mockResolvedValue('granted');
+  vi.stubGlobal('Notification', { permission: 'default', requestPermission });
+  vi.spyOn(push, 'config').mockResolvedValue({ configured: true, publicKey: 'fixture' });
+  const registration = {} as ServiceWorkerRegistration;
+  vi.spyOn(push, 'register').mockResolvedValue(registration);
+  const subscribe = vi
+    .spyOn(push, 'subscribe')
+    .mockResolvedValue({} as Awaited<ReturnType<typeof push.subscribe>>);
+  expect(screen.queryByText('Enable notifications')).toBeNull();
+  clickButton('Add reminder');
+  const enable = await screen.findByRole('button', { name: 'Enable notifications' });
+  await waitFor(() => expect(enable).toBeEnabled());
+  fireEvent.click(enable);
+  const confirmation = await screen.findByText('Device settings saved.');
+  expect(confirmation).toHaveAttribute('role', 'status');
+  expect(requestPermission).toHaveBeenCalledTimes(1);
+  expect(subscribe.mock.calls).toEqual([[profileId, 'fixture', expect.any(String), registration]]);
+});
+
+it('keeps focus on the date format select and applies its saved format to rows', async () => {
+  await workspace([{ ...dated, dueDate: '2026-01-15' }]);
+  clickButton('Settings');
+  const select = screen.getByLabelText('Date format');
+  select.focus();
+  const gate = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(gate.promise);
+  changeField('Date format', 'MM/dd/yyyy');
+  expect(select).toBeEnabled();
+  expect(select).toHaveFocus();
+  gate.resolve(Response.json({ ...profile, dateFormat: 'MM/dd/yyyy', version: 2 }));
+  await waitFor(() =>
+    expect(screen.getByRole('group', { name: 'Preferences' })).toHaveAttribute(
+      'aria-busy',
+      'false',
+    ),
+  );
+  expect(select).toHaveFocus();
+  clickButton('Inbox');
+  expect(await screen.findByText('01/15/2026')).toHaveAttribute('datetime', '2026-01-15');
+});
+
+it('shows the zone notice in Settings even when browser storage is unavailable', async () => {
+  const blocked = () => {
+    throw new DOMException('Storage unavailable', 'SecurityError');
+  };
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked);
+  const zone =
+    Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Tokyo' ? 'UTC' : 'Asia/Tokyo';
+  await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me'
+      ? Response.json({ ...profile, timeZone: zone, theme: 'dark' })
+      : undefined,
+  );
+  clickButton('Settings');
+  const main = within(screen.getByRole('main'));
+  expect(main.getByRole('button', { name: 'Switch' })).toBeVisible();
+  expect(document.documentElement).toHaveClass('dark');
+  fireEvent.click(main.getByRole('button', { name: 'Keep ' + zone }));
+  expect(main.getByRole('heading', { name: 'Settings' })).toHaveFocus();
+  expect(main.queryByRole('button', { name: 'Switch' })).toBeNull();
+});
+
+it('uses a midweek profile week start for Quick Add', async () => {
+  await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me' ? Response.json({ ...profile, weekStart: 3 }) : undefined,
+  );
+  changeField('Add a task…', 'Plan next week');
+  expect(screen.getByRole('button', { name: 'Remove due date 07/01/2026' })).toBeVisible();
 });

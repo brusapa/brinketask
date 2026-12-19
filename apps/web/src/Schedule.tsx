@@ -1,9 +1,14 @@
+import { TimeField } from './TimeField';
+import { CalendarField } from './CalendarField';
+import { dateLabel } from './view-format';
+import { zones } from './zones';
+import { supported } from './push';
+import { ReminderPrompt } from './ReminderPrompt';
 import { useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Button } from '@/components/ui/button';
 import {
-  normalizeRegionTimeZone,
   WEEKDAY_TO_ISO,
   MAX_REMINDERS_PER_TASK,
   MAX_RRULE_COUNT,
@@ -12,7 +17,7 @@ import {
   MAX_RRULE_INTERVAL_BY_FREQ,
   MAX_REMINDER_OFFSET_MINUTES,
   MAX_REMINDER_DAYS_BEFORE,
-  DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  type Me,
   type WeekdayCode,
   type ParsedRRule,
   type TaskDto,
@@ -23,25 +28,20 @@ import { presets, units, type Unit, type useSchedule } from './useSchedule';
 import { newTaskId } from './api/tasks';
 
 const weekdays = Object.keys(WEEKDAY_TO_ISO) as WeekdayCode[];
-const zones = [
-  ...new Set([
-    'UTC',
-    ...Intl.supportedValuesOf('timeZone')
-      .map(normalizeRegionTimeZone)
-      .filter((zone): zone is string => !!zone),
-  ]),
-].sort();
 export function Schedule({
   editor,
   task,
-  locale,
+  onExpired,
+  profile,
 }: {
   editor: ReturnType<typeof useSchedule>;
   task: TaskDto;
-  locale: string;
+  onExpired: () => void;
+  profile: Me;
 }) {
   const { t } = useTranslation();
   const { draft: d, update, result } = editor;
+  const { locale } = profile;
   const list = new Intl.ListFormat(locale);
   const weekdayLabel = (day: WeekdayCode, width: 'short' | 'long' = 'short') =>
     Temporal.PlainDate.from('2024-01-01')
@@ -78,7 +78,7 @@ export function Schedule({
       monthScope: rule.byMonth ? 'selected' : rule.byMonthDay ? 'all' : 'anchor',
       end: rule.count ? 'count' : rule.until ? 'until' : 'never',
       total: rule.count ?? 0,
-      until: rule.until?.toLocaleString(locale, { dateStyle: 'medium' }) ?? '',
+      until: rule.until ? dateLabel(rule.until, profile.dateFormat) : '',
     });
   }
   function select<K extends 'zone' | 'preset' | 'frequency' | 'nth' | 'weekday' | 'end'>(
@@ -132,6 +132,28 @@ export function Schedule({
     type: string,
     max?: number,
   ) {
+    if (key === 'time')
+      return (
+        <label>
+          {t('schedule.time')}
+          <TimeField
+            name={key}
+            profile={profile}
+            value={d.time}
+            change={(time) => update({ time })}
+          />
+        </label>
+      );
+    if (key === 'date' || key === 'until')
+      return (
+        <CalendarField
+          name={key}
+          label={t(`schedule.${key}`)}
+          value={d[key]}
+          profile={profile}
+          change={(value) => update({ [key]: value })}
+        />
+      );
     return (
       <label>
         {t(`schedule.${key}`)}
@@ -312,11 +334,11 @@ export function Schedule({
                   ) : (
                     <label>
                       {t('schedule.atTime')}
-                      <Input
-                        required
-                        type="time"
+                      <TimeField
+                        name={'reminder-time-' + r.id}
+                        profile={profile}
                         value={r.time}
-                        onChange={(e) => change({ time: e.target.value })}
+                        change={(time) => change({ time })}
                       />
                     </label>
                   )}
@@ -335,6 +357,8 @@ export function Schedule({
                 </fieldset>
               );
             })}
+            {d.reminders.some((r) => !task.reminders.some((saved) => saved.id === r.id)) &&
+              supported() && <ReminderPrompt onExpired={onExpired} user={profile.id} />}
             <Button
               type="button"
               variant="outline"
@@ -347,7 +371,7 @@ export function Schedule({
                       id: newTaskId(),
                       amount: '0',
                       unit: 'minutes',
-                      time: DEFAULT_ALLDAY_REMINDER_TIME_STR,
+                      time: profile.defaultAlldayReminderTime,
                     },
                   ],
                   remindersEdited: true,

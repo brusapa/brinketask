@@ -1,4 +1,4 @@
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { expect, it, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
@@ -188,14 +188,23 @@ it.each([true, false])(
   'forgets a missing device (worker still registered: %s)',
   async (registered) => {
     if (!registered) getRegistration.mockResolvedValue(undefined);
-    localStorage.setItem('push-device-' + user, JSON.stringify({ id, label: 'Laptop' }));
+    localStorage.setItem(
+      'push-device-' + user,
+      JSON.stringify({
+        id,
+        label: 'Laptop',
+        fingerprint: createHash('sha256')
+          .update(JSON.stringify([subscription.endpoint, keys.p256dh, keys.auth]))
+          .digest('base64'),
+      }),
+    );
     manager.getSubscription.mockResolvedValue(subscription);
     responses(config, { subscriptions: [] });
     await mount();
     await screen.findByText('No subscribed devices.');
     expect(screen.getByText('Enable notifications')).toBeEnabled();
     expect(screen.queryByText('Disable on this device')).toBeNull();
-    expect(localStorage.getItem('push-device-' + user)).toBeNull();
+    await waitFor(() => expect(localStorage.getItem('push-device-' + user)).toBeNull());
     expect(subscription.unsubscribe).toHaveBeenCalledTimes(registered ? 1 : 0);
     expect(manager.getSubscription).toHaveBeenCalledTimes(registered ? 1 : 0);
     expect(getRegistration).toHaveBeenCalledTimes(1);
@@ -211,7 +220,16 @@ it.each([true, false])(
   async (currentGone) => {
     const other = { ...row, id: '0193b5a0-0000-7000-8000-000000000002', deviceLabel: 'Tablet' };
     const working = { ...row, id: '0193b5a0-0000-7000-8000-000000000003', deviceLabel: 'Desktop' };
-    localStorage.setItem('push-device-' + user, JSON.stringify({ id, label: 'Laptop' }));
+    localStorage.setItem(
+      'push-device-' + user,
+      JSON.stringify({
+        id,
+        label: 'Laptop',
+        fingerprint: createHash('sha256')
+          .update(JSON.stringify([subscription.endpoint, keys.p256dh, keys.auth]))
+          .digest('base64'),
+      }),
+    );
     manager.getSubscription.mockResolvedValue(subscription);
     responses(
       config,
@@ -245,7 +263,9 @@ it.each([true, false])(
     expect(
       screen.getByText(currentGone ? 'Enable notifications' : 'Disable on this device'),
     ).toBeEnabled();
-    expect(Boolean(localStorage.getItem('push-device-' + user))).toBe(!currentGone);
+    await waitFor(() =>
+      expect(Boolean(localStorage.getItem('push-device-' + user))).toBe(!currentGone),
+    );
     expect(manager.getSubscription).toHaveBeenCalledTimes(currentGone ? 1 : 0);
     expect(subscription.unsubscribe).toHaveBeenCalledTimes(currentGone ? 1 : 0);
     expect(manager.subscribe).toHaveBeenCalledTimes(0);
@@ -256,3 +276,31 @@ it.each([true, false])(
     ]);
   },
 );
+
+it('explains denial after requesting permission with an empty label', async () => {
+  responses(config, { subscriptions: [] });
+  requestPermission.mockResolvedValueOnce('denied');
+  await mount('default');
+  fireEvent.change(await screen.findByLabelText('Device name'), { target: { value: '' } });
+  fireEvent.click(screen.getByText('Enable notifications'));
+  await screen.findByText(/Allow notifications in your browser/);
+  expect(manager.subscribe).not.toHaveBeenCalled();
+});
+it('removes a remote device without unsubscribing this browser', async () => {
+  responses(config, { subscriptions: [row] }, { id, revokedAt: stamp });
+  await mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove Laptop' }));
+  await screen.findByText('No subscribed devices.');
+  expect(manager.getSubscription).not.toHaveBeenCalled();
+});
+
+it('prefills an editable browser and OS label', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT Chrome/100 Safari/100');
+  try {
+    responses(config, { subscriptions: [] });
+    await mount();
+    expect(await screen.findByLabelText('Device name')).toHaveValue('Chrome on Windows');
+  } finally {
+    vi.restoreAllMocks();
+  }
+});

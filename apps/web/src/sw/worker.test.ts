@@ -2,11 +2,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 async function installWorker() {
   const events = new EventTarget();
+  const focus = vi.fn(() => Promise.reject(new Error('Focus denied')));
   const client = {
     url: location.origin + '/',
     postMessage: vi.fn(),
-    focus: vi.fn(() => Promise.reject(new Error('Focus denied'))),
-    navigate: vi.fn(() => Promise.resolve({})),
+    focus,
+    navigate: vi.fn(() => Promise.resolve({ focus })),
   };
   const clients = {
     claim: vi.fn(() => Promise.resolve()),
@@ -39,7 +40,7 @@ async function installWorker() {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-it('focuses once before navigating even if the existing window rejects focus', async () => {
+it('focuses during activation and keeps the existing window if focus rejects', async () => {
   const { client, clients, dispatch, showNotification } = await installWorker();
   const close = vi.fn();
   await dispatch('notificationclick', {
@@ -54,6 +55,17 @@ it('focuses once before navigating even if the existing window rejects focus', a
   expect(showNotification).toHaveBeenCalledTimes(0);
   expect(fetch).toHaveBeenCalledTimes(0);
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('opens one fallback window when navigation rejects', async () => {
+  const { client, clients, dispatch } = await installWorker();
+  client.navigate.mockRejectedValueOnce(new Error('Navigation failed'));
+  await dispatch('notificationclick', {
+    action: '',
+    notification: { data: { url: '/tasks/demo' }, close: vi.fn() },
+  });
+  expect(client.focus).toHaveBeenCalledTimes(1);
+  expect(clients.openWindow.mock.calls).toEqual([['/tasks/demo']]);
 });
 
 it('extends install and activate until the worker takes control', async () => {

@@ -1,3 +1,5 @@
+import type { Me } from '@brinketask/core';
+import { instantLabel } from './view-format';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -10,16 +12,15 @@ import {
 export type SnoozedFirings = Record<string, { original: number; fireAt: Temporal.Instant }>;
 export function Snooze({
   task,
-  zone,
+  profile,
   busy,
   snooze,
   snoozedFirings,
-  locale,
 }: {
   task: TaskDto;
-  zone: string;
+  profile: Me;
   busy: boolean;
-  locale: string;
+
   snooze: (id: string, preset: SnoozePreset, original: number) => void;
   snoozedFirings: SnoozedFirings;
 }) {
@@ -50,7 +51,10 @@ export function Snooze({
                   daysBefore: r.daysBefore ?? 0,
                   atTime: r.atTime ? Temporal.PlainTime.from(r.atTime) : null,
                 },
-            { userTimeZone: zone },
+            {
+              userTimeZone: profile.timeZone,
+              defaultAllDayReminderTime: Temporal.PlainTime.from(profile.defaultAlldayReminderTime),
+            },
           ).epochMilliseconds;
           const saved = snoozedFirings[r.id];
           const at =
@@ -74,9 +78,7 @@ export function Snooze({
       <fieldset key={job.id}>
         <legend>
           {t('schedule.fired', {
-            when: job.at
-              .toZonedDateTimeISO(task.timeZone ?? zone)
-              .toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }),
+            when: instantLabel(job.at.toString(), profile, t),
           })}
         </legend>
         <div className="flex flex-wrap gap-1">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MAX_DEVICE_LABEL_LENGTH, type PushSubscriptionDto } from '@brinketask/core';
 import { Button } from './components/ui/button';
@@ -11,7 +11,11 @@ export function Settings({
   onExpired,
   registration,
   deviceRevision,
+  children,
+  onSuccess,
 }: {
+  children?: ReactNode;
+  onSuccess?: () => void;
   user: string;
   onExpired: () => void;
   deviceRevision?: number;
@@ -23,12 +27,20 @@ export function Settings({
   );
   const [key, setKey] = useState<string | null>();
   const [rows, setRows] = useState<PushSubscriptionDto[]>([]);
-  const [label, setLabel] = useState(() => push.device(user)?.label ?? push.defaultLabel());
+  const [savedDevice] = useState(() => {
+    try {
+      return push.device(user);
+    } catch {
+      // Device identity may be unavailable when the browser restricts storage.
+      return null;
+    }
+  });
+  const [label, setLabel] = useState(() => savedDevice?.label ?? push.defaultLabel(t));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
-  const [current, setCurrent] = useState(() => push.device(user)?.id);
+  const [current, setCurrent] = useState(savedDevice?.id);
   useEffect(() => {
     if (!push.supported()) return;
     let live = true;
@@ -64,6 +76,7 @@ export function Settings({
     setMessage('');
     try {
       await operation();
+      onSuccess?.();
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) onExpired();
       else if (e instanceof ApiError && e.code === 'push_not_configured') setKey(null);
@@ -84,7 +97,7 @@ export function Settings({
       const row = await push.subscribe(
         user,
         key,
-        label.trim(),
+        label.trim() || push.defaultLabel(t),
         await (registration ?? push.register()),
       );
       setCurrent(row.id);
@@ -113,7 +126,8 @@ export function Settings({
   }
   return (
     <main className="task-list max-w-2xl space-y-6">
-      <h1>{t('push.settings')}</h1>
+      <h1 tabIndex={-1}>{t('push.settings')}</h1>
+      {children}
       <section className="grid gap-3 rounded-lg border p-5">
         <h2>{t('push.heading')}</h2>
         {!push.supported() ? (
@@ -136,10 +150,7 @@ export function Settings({
                   />
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    disabled={busy || permission === 'denied' || !label.trim()}
-                    onClick={() => void run(save)}
-                  >
+                  <Button disabled={busy || permission === 'denied'} onClick={() => void run(save)}>
                     {t(current ? 'push.save' : 'push.enable')}
                   </Button>
                   {current && (

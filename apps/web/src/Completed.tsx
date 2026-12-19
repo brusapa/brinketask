@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CompletedViewResponse, Me, TaskDto } from '@brinketask/core';
 import { Button } from '@/components/ui/button';
@@ -7,11 +7,13 @@ import { ApiError, get } from './api/tasks';
 import { instantLabel } from './view-format';
 
 export function Completed({
+  notice,
   revision,
   profile,
   expired,
   open,
 }: {
+  notice?: ReactNode;
   revision: number;
   profile: Me;
   expired: () => void;
@@ -78,7 +80,8 @@ export function Completed({
   }, [selected, open, expired, t]);
   return (
     <main className="task-list">
-      <h1>{t('views.completed')}</h1>
+      <h1 tabIndex={-1}>{t('views.completed')}</h1>
+      {notice}
       <p role="status">
         {busy
           ? t('session.loading')
@@ -104,7 +107,7 @@ export function Completed({
                 style={{ backgroundColor: item.listColor ?? undefined }}
               />
               {item.listName}
-              <time dateTime={item.completedAt}>{instantLabel(item.completedAt, profile)}</time>
+              <time dateTime={item.completedAt}>{instantLabel(item.completedAt, profile, t)}</time>
               {item.isRecurring && <span>{t('views.recurring')}</span>}
               {item.parent && t('views.parent', { title: item.parent.title })}
             </div>

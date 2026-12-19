@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { ClockAlert } from 'lucide-react';
 import {
@@ -19,7 +27,7 @@ import { QuickAdd } from './QuickAdd';
 import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { sections, type OpenView } from './api/views';
-import { dueLabel } from './view-format';
+import { dateLabel, dueLabel } from './view-format';
 import type { SnoozedFirings } from './Snooze';
 import { Search } from './Search';
 import { Detail } from './Detail';
@@ -36,6 +44,7 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 export function TaskList({
   list,
   search = false,
+  notice: zoneNotice,
   view,
   heading,
   invalidate,
@@ -50,6 +59,7 @@ export function TaskList({
 }: {
   profile: Me;
   search?: boolean;
+  notice?: ReactNode;
   list: ListDto;
   view: OpenView | undefined;
   heading: string;
@@ -65,7 +75,7 @@ export function TaskList({
   const { t } = useTranslation();
   const sortKey = 'brinketask.sort.' + profile.id + '.' + (view ?? list.id);
   const [sort, setSort] = useState<TaskSortMode>(() => {
-    const saved = localStorage.getItem(sortKey);
+    const saved = readBrowserPreference(sortKey);
     return saved === 'date' || saved === 'priority' ? saved : view ? 'date' : 'manual';
   });
   const [groups, setGroups] = useState<Awaited<ReturnType<typeof sections>>>([]);
@@ -290,7 +300,7 @@ export function TaskList({
     notify({
       text:
         message === 'shell.completed' && task.rrule && !result.seriesEnded && result.task.dueDate
-          ? t('views.next', { date: dueLabel(result.task, profile) })
+          ? t('views.next', { date: dueLabel(result.task, profile, t) })
           : t(message),
       duration: 10000,
       undo: () =>
@@ -393,6 +403,12 @@ export function TaskList({
       });
     }, task.id);
   }
+  function dayHeading(date: Temporal.PlainDate) {
+    return t('views.weekdayDate', {
+      weekday: date.toLocaleString(profile.locale, { weekday: 'long' }),
+      date: dateLabel(date, profile.dateFormat),
+    });
+  }
   function renderList() {
     if (search)
       return (
@@ -413,13 +429,14 @@ export function TaskList({
         <h1 id="list-heading" tabIndex={-1}>
           {heading}
         </h1>
+        {zoneNotice}
         <label className="my-3 flex items-center gap-2">
           {t('views.sort')}
           <NativeSelect
             value={sort}
             onChange={(event) => {
               const value = event.target.value as TaskSortMode;
-              localStorage.setItem(sortKey, value);
+              writeBrowserPreference(sortKey, value);
               setSort(value);
               setLoadedRevision(undefined);
               setLoadFailed(false);
@@ -471,9 +488,7 @@ export function TaskList({
                     {group.heading === 'today' || group.heading === 'overdue'
                       ? t(`views.${group.heading}`)
                       : group.heading
-                        ? Temporal.PlainDate.from(group.heading).toLocaleString(profile.locale, {
-                            dateStyle: 'full',
-                          })
+                        ? dayHeading(Temporal.PlainDate.from(group.heading))
                         : t('shell.count', { count: tasks.length })}
                   </h2>
                   <ul aria-busy={refreshing}>
@@ -538,7 +553,7 @@ export function TaskList({
                                     (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
                                   }
                                 >
-                                  {dueLabel(row, profile)}
+                                  {dueLabel(row, profile, t)}
                                 </time>
                               </small>
                             )}
@@ -608,6 +623,7 @@ export function TaskList({
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
+          onExpired={onExpired}
           profile={profile}
           folders={folders}
           lists={lists}

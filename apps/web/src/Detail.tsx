@@ -77,6 +77,7 @@ export function Detail({
   lists,
   tags,
   move,
+  onExpired,
   profile,
   skip,
   snooze,
@@ -93,6 +94,7 @@ export function Detail({
   lists: ListDto[];
   tags: TagDto[];
   move: (id: string) => void;
+  onExpired: () => void;
   profile: Me;
   skip: () => void;
   snooze: (id: string, preset: SnoozePreset, original: number) => void;
@@ -106,7 +108,7 @@ export function Detail({
 }) {
   const { t } = useTranslation();
   const formId = useId();
-  const editor = useSchedule(task, profile.locale);
+  const editor = useSchedule(task, profile);
   const heading = useRef<HTMLHeadingElement>(null);
   // Crossing the mobile breakpoint moves the form into or out of a portal.
   const draft = useRef<{ key: string; fields: FormData; focus: string | null }>(null);
@@ -228,7 +230,7 @@ export function Detail({
             ))}
           </fieldset>
         )}
-        <Schedule editor={editor} task={task} locale={profile.locale} />
+        <Schedule onExpired={onExpired} editor={editor} task={task} profile={profile} />
       </form>
       <Button className="mt-4 w-full" type="submit" form={formId} aria-disabled={busy}>
         {t('detail.save')}
@@ -277,8 +279,7 @@ export function Detail({
       )}
       <Snooze
         task={task}
-        zone={profile.timeZone}
-        locale={profile.locale}
+        profile={profile}
         busy={busy}
         snoozedFirings={snoozedFirings}
         snooze={snooze}
@@ -305,6 +306,10 @@ export function Detail({
         <SheetContent
           className="detail"
           aria-describedby={undefined}
+          onEscapeKeyDown={(event) => {
+            if (event.target instanceof Element && event.target.closest('[data-calendar-open]'))
+              event.preventDefault();
+          }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             heading.current?.focus();
@@ -317,7 +322,7 @@ export function Detail({
     );
   return (
     <aside
-      className="detail w-[min(31vw,23rem)] border-l bg-card p-6"
+      className="detail min-w-72 w-[min(31vw,23rem)] border-l bg-card p-6"
       aria-label={t('detail.heading')}
       onKeyDown={(event) => {
         if (event.key === 'Escape') close();

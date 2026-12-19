@@ -4,7 +4,16 @@ import type { TaskPriority } from '../task-schemas.js';
 export type QuickAddLocale = 'en';
 
 /** First day of the calendar week used for `next week` and `next <weekday>`. */
-export type QuickAddWeekStart = 'monday' | 'sunday' | 'saturday';
+export const QUICK_ADD_WEEK_STARTS = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+] as const;
+export type QuickAddWeekStart = (typeof QUICK_ADD_WEEK_STARTS)[number];
 
 /** Numeric date component order (`dd/mm[/yyyy]` vs `mm/dd[/yyyy]`). */
 export type QuickAddDateOrder = 'dmy' | 'mdy';

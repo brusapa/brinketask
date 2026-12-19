@@ -1,5 +1,6 @@
 export { applyDismissals, parseQuickAdd } from './parser.js';
 export { englishQuickAddLanguagePack } from './lang-en.js';
+export { QUICK_ADD_WEEK_STARTS } from './types.js';
 export type {
   QuickAddContext,
   QuickAddDate,

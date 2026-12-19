@@ -1,7 +1,13 @@
 import { useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { applyDismissals, parseQuickAdd, type Me, type QuickAddEntity } from '@brinketask/core';
+import {
+  applyDismissals,
+  parseQuickAdd,
+  QUICK_ADD_WEEK_STARTS,
+  type Me,
+  type QuickAddEntity,
+} from '@brinketask/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { CreateDraft } from './api/tasks';
@@ -35,6 +41,8 @@ export function QuickAdd({
     return parseQuickAdd(value, {
       now: at.toZonedDateTimeISO(profile.timeZone),
       locale: 'en',
+      dateOrder: profile.dateFormat === 'MM/dd/yyyy' ? 'mdy' : 'dmy',
+      weekStart: QUICK_ADD_WEEK_STARTS[Number(profile.weekStart) - 1] ?? 'monday',
       tags,
       lists,
     });
@@ -101,7 +109,7 @@ export function QuickAdd({
         {parsed.tokens.map((token) => {
           const value =
             token.type === 'date'
-              ? dueLabel({ dueDate: dueDate ?? null, dueTime, dueAt: null }, profile)
+              ? dueLabel({ dueDate: dueDate ?? null, dueTime, dueAt: null }, profile, t)
               : token.type === 'priority'
                 ? t(`priority.p${token.value}`)
                 : token.value.name;

@@ -1,3 +1,4 @@
+import { dateLabel } from './view-format';
 import { useState } from 'react';
 import {
   assertHasOccurrence,
@@ -8,7 +9,8 @@ import {
   parseRRule,
   formatRRule,
   validateRepeatFromRule,
-  DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  isValidIsoPlainDateString,
+  type Me,
   ISO_TO_WEEKDAY,
   type IsoWeekday,
   type WeekdayCode,
@@ -32,7 +34,7 @@ export const presets = [
 type Preset = (typeof presets)[number] | 'stored';
 export const units = { minutes: 1, hours: 60, days: 1440 };
 export type Unit = keyof typeof units;
-function initial(task: TaskDto) {
+function initial(task: TaskDto, defaultTime: string) {
   const stored = task.rrule ? parseRRule(task.rrule, { mode: 'stored' }) : null;
   const reminders = task.reminders.map<{ id: string; amount: string; unit: Unit; time: string }>(
     (r) => {
@@ -47,7 +49,7 @@ function initial(task: TaskDto) {
         id: r.id,
         amount: String(r.daysBefore ?? minutes / units[unit]),
         unit,
-        time: r.atTime?.slice(0, 5) ?? DEFAULT_ALLDAY_REMINDER_TIME_STR,
+        time: r.atTime?.slice(0, 5) ?? defaultTime,
       };
     },
   );
@@ -117,7 +119,7 @@ function ruleFor(d: Draft, task: TaskDto) {
   }
   return buildEditorRRule({ ...preset, ...bounds });
 }
-function evaluate(d: Draft, task: TaskDto, locale: string) {
+function evaluate(d: Draft, task: TaskDto, dateFormat: string) {
   try {
     let rule = ruleFor(d, task);
     if (!rule) return { error: null, rule, dates: [], completion: false, from: null, parsed: null };
@@ -149,7 +151,7 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
       occurrenceCount < (parsed.count ?? Infinity) &&
       (!parsed.until || Temporal.PlainDate.compare(date, parsed.until) <= 0)
     ) {
-      dates.push(date.toLocaleString(locale, { dateStyle: 'medium' }));
+      dates.push(dateLabel(date, dateFormat));
       if (dates.length === 3) break;
       const next = nextOccurrence(
         {
@@ -178,15 +180,15 @@ function evaluate(d: Draft, task: TaskDto, locale: string) {
     return { error, rule: null, parsed: null, dates: [], completion: false, from: null } as const;
   }
 }
-export function useSchedule(task: TaskDto, locale: string) {
+export function useSchedule(task: TaskDto, profile: Me) {
   const key = task.id + ':' + task.version;
   const [savedKey, setKey] = useState(key);
-  const [draft, setDraft] = useState(() => initial(task));
+  const [draft, setDraft] = useState(() => initial(task, profile.defaultAlldayReminderTime));
   if (key !== savedKey) {
     setKey(key);
-    setDraft(initial(task));
+    setDraft(initial(task, profile.defaultAlldayReminderTime));
   }
-  const result = evaluate(draft, task, locale);
+  const result = evaluate(draft, task, profile.dateFormat);
   function patch(): Partial<UpdateTaskInput> | null {
     if (result.error) return null;
     const p: Partial<UpdateTaskInput> = {};
@@ -226,7 +228,7 @@ export function useSchedule(task: TaskDto, locale: string) {
     update: (value: Partial<Draft>) => {
       setDraft((prev) => {
         const next = { ...prev, ...value };
-        if (value.preset && next.date) {
+        if (value.preset && isValidIsoPlainDateString(next.date)) {
           const due = Temporal.PlainDate.from(next.date);
           const weekday = ISO_TO_WEEKDAY[due.dayOfWeek as IsoWeekday];
           if (value.preset === 'weekly') next.days = [weekday];
