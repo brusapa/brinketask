@@ -6,7 +6,8 @@
 #   - Main flows (organization, task detail, quick add, search, shortcuts, trash/restore/undo,
 #     Completed, preferences + zone notice, notification settings controls, smart lists across
 #     midnight with both live zone rollover and the createApp({ nowInstant }) server clock hook
-#     covering midnight rollover, recurrence Skip, and isolated encrypted test push).
+#     covering midnight rollover, recurrence Skip, and isolated encrypted test push);
+#   - Artifact hygiene and teardown session revocation check (check-artifact-hygiene.mjs).
 # Finally it checks the database: exactly 1 user (alice) and 1 Inbox, and no user for bob.
 # Not destructive: data is kept and each spec cleans up its records so repeated runs stay clean.
 #
@@ -52,6 +53,8 @@ log "building the web assets for the fixed-clock server harness"
 (cd "$REPO_ROOT" && pnpm --filter @brinketask/web build)
 log "type-checking the e2e tests"
 (cd "$REPO_ROOT" && pnpm exec tsc -p dev/testenv/e2e)
+log "verifying E2E artifact hygiene and session revocation"
+(cd "$REPO_ROOT" && node dev/testenv/e2e/check-artifact-hygiene.mjs)
 
 log "running the Playwright tests"
 status=0
@@ -92,7 +95,7 @@ check "exactly 1 Inbox" 1 "$(psql_value "SELECT count(*) FROM lists WHERE kind =
 check "alice owns the Inbox" 1 "$(psql_value "SELECT count(*) FROM list_members m JOIN lists l ON l.id = m.list_id JOIN users u ON u.id = m.user_id WHERE l.kind = 'inbox' AND m.role = 'owner' AND u.oidc_subject = '$alice_id'")"
 
 if ((status != 0)); then
-  printf 'FAIL  Playwright tests (exit status %s); traces in dev/testenv/.e2e-results/\n' "$status"
+  printf 'FAIL  Playwright tests (exit status %s); failure output in dev/testenv/.e2e-results/\n' "$status"
   failures=$((failures + 1))
 fi
 if ((failures > 0)); then
