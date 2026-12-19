@@ -1,13 +1,15 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MAX_DEVICE_LABEL_LENGTH, type PushSubscriptionDto } from '@brinketask/core';
+import { MAX_DEVICE_LABEL_LENGTH, type Me, type PushSubscriptionDto } from '@brinketask/core';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { ApiError } from './api/tasks';
+import { NotificationReport } from './NotificationReport';
 import * as push from './push';
 
 export function Settings({
-  user,
+  profile,
+  revision,
   onExpired,
   registration,
   deviceRevision,
@@ -16,11 +18,14 @@ export function Settings({
 }: {
   children?: ReactNode;
   onSuccess?: () => void;
-  user: string;
+  profile: Pick<Me, 'id' | 'timeZone' | 'dateFormat'>;
+  revision: number;
   onExpired: () => void;
   deviceRevision?: number;
   registration: Promise<ServiceWorkerRegistration> | undefined;
 }) {
+  const user = profile.id;
+  const [reportOpen, setReportOpen] = useState(false);
   const { t } = useTranslation();
   const [permission, setPermission] = useState(() =>
     push.supported() ? Notification.permission : 'default',
@@ -128,7 +133,7 @@ export function Settings({
     <main className="task-list max-w-2xl space-y-6">
       <h1 tabIndex={-1}>{t('push.settings')}</h1>
       {children}
-      <section className="grid gap-3 rounded-lg border p-5">
+      <section className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border p-5">
         <h2>{t('push.heading')}</h2>
         {!push.supported() ? (
           <p>{t('push.unsupported')}</p>
@@ -169,6 +174,28 @@ export function Settings({
             )}
           </>
         )}
+        <div className="min-w-0 border-t pt-3">
+          <h3>
+            <Button
+              variant="secondary"
+              aria-expanded={reportOpen}
+              aria-controls="notification-report"
+              onClick={() => setReportOpen(!reportOpen)}
+            >
+              {t('report.title')}
+            </Button>
+          </h3>
+          <div id="notification-report" hidden={!reportOpen}>
+            {reportOpen && (
+              <NotificationReport
+                key={profile.id}
+                profile={profile}
+                revision={revision}
+                onExpired={onExpired}
+              />
+            )}
+          </div>
+        </div>
       </section>
       {key && (
         <section className="grid gap-3 rounded-lg border p-5">

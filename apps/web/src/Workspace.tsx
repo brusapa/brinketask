@@ -382,7 +382,8 @@ export function Workspace({
         <Settings
           onSuccess={() => setPushError(false)}
           deviceRevision={deviceRevision}
-          user={profile.id}
+          revision={taskRevision}
+          profile={profile}
           registration={registration}
           onExpired={onExpired}
         >

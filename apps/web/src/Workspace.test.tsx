@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
+import { emptyReport } from './notification-report.test-data';
 import { followSystemColorScheme } from './theme';
 import * as push from './push';
 import { useSchedule } from './useSchedule';
@@ -2075,6 +2076,70 @@ it.each([400, 409])('restores preferences after a rejected save (%i)', async (st
     await waitFor(() => expect(card).toHaveAttribute('aria-busy', 'false'));
     expect(mutations.mock.calls[1]).toEqual(['/api/v1/me', 'PATCH', { version: 3, theme: 'dark' }]);
   }
+});
+
+it('refreshes the open report for the selected range after a time-zone save commits', async () => {
+  vi.spyOn(Temporal.Now, 'plainDateISO').mockReturnValue(Temporal.PlainDate.from('2026-03-29'));
+  const updated = { ...profile, timeZone: 'Asia/Tokyo', version: 2 };
+  const patch = Promise.withResolvers<Response>();
+  const committedReport = Promise.withResolvers<Response>();
+  const reportPath = '/api/v1/notifications/report?';
+  const week = {
+    ...emptyReport,
+    range: { ...emptyReport.range, from: '2026-03-23', days: 7, timeZone: profile.timeZone },
+    daily: emptyReport.daily.slice(-7),
+  };
+  let committed = false;
+  const reads = await workspace(undefined, undefined, false, (path) => {
+    if (!path.startsWith(reportPath)) return;
+    if (committed) return committedReport.promise;
+    return Response.json(
+      path.includes('from=2026-03-23')
+        ? week
+        : {
+            ...emptyReport,
+            range: { ...emptyReport.range, timeZone: profile.timeZone },
+          },
+    );
+  });
+  mutations.mockReturnValueOnce(patch.promise);
+  clickButton('Settings');
+  const disclosure = screen.getByRole('button', { name: 'Report' });
+  const panel = document.getElementById(disclosure.getAttribute('aria-controls')!)!;
+  expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  expect(panel).not.toBeVisible();
+  fireEvent.click(disclosure);
+  expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  await within(panel).findByText('16/03/2026 – 29/03/2026 (UTC)');
+  changeField('Report range', '7');
+  await within(panel).findByText('23/03/2026 – 29/03/2026 (UTC)');
+
+  changeField('Time zone', updated.timeZone);
+  clickButton('Save time zone');
+  expect(within(panel).getByText('Loading report…')).toBeVisible();
+  expect(within(panel).queryByText(/\(UTC\)/)).toBeNull();
+  committed = true;
+  await act(async () => {
+    patch.resolve(Response.json(updated));
+    await patch.promise;
+  });
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/me', 'PATCH', { timeZone: updated.timeZone, version: 1 }],
+  ]);
+  expect(within(panel).getByText('Loading report…')).toBeVisible();
+  expect(within(panel).getByLabelText('Report range')).toHaveValue('7');
+  expect(reads.filter((path) => path.startsWith(reportPath))).toEqual(
+    ['2026-03-16', '2026-03-23', '2026-03-23', '2026-03-23'].map(
+      (from) => reportPath + 'from=' + from + '&to=2026-03-29',
+    ),
+  );
+  committedReport.resolve(
+    Response.json({ ...week, range: { ...week.range, timeZone: updated.timeZone } }),
+  );
+  expect(await within(panel).findByText('23/03/2026 – 29/03/2026 (Asia/Tokyo)')).toBeVisible();
+  fireEvent.click(disclosure);
+  expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  expect(panel).not.toBeVisible();
 });
 
 it('preserves preference focus and sibling drafts through successive versioned saves', async () => {

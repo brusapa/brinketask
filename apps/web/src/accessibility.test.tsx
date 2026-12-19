@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { auditResponse } from './audit-fixture.test-data';
+import { reportFixture } from './notification-report.test-data';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -57,7 +58,11 @@ for (const theme of ['light', 'dark']) {
         },
       );
       vi.stubGlobal('fetch', (path: string) =>
-        Promise.resolve(auditResponse(path.split('?')[0]!, view)),
+        Promise.resolve(
+          path.startsWith('/api/v1/notifications/report?')
+            ? Response.json(reportFixture)
+            : auditResponse(path.split('?')[0]!, view),
+        ),
       );
       document.documentElement.classList.toggle('dark', theme === 'dark');
       document.title = new DOMParser().parseFromString(shell, 'text/html').title;
@@ -85,6 +90,10 @@ for (const theme of ['light', 'dark']) {
           target: { value: 'Plan #planning ^roadmap !high tomorrow' },
         });
         expect(screen.getByRole('button', { name: 'Remove tag Planning' })).toBeVisible();
+      }
+      if (view === 'Settings') {
+        fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+        await screen.findByRole('table', { name: 'Daily notification activity' });
       }
       await audit();
     },

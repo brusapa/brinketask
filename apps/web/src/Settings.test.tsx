@@ -47,7 +47,12 @@ async function mount(permission: NotificationPermission = 'granted') {
   vi.stubGlobal('Notification', { permission, requestPermission });
   render(
     <I18nextProvider i18n={await initI18n()}>
-      <Settings user={user} onExpired={expired} registration={registration} />
+      <Settings
+        profile={{ id: user, timeZone: 'UTC', dateFormat: 'dd/MM/yyyy' }}
+        revision={0}
+        onExpired={expired}
+        registration={registration}
+      />
     </I18nextProvider>,
   );
 }
