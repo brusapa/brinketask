@@ -101,9 +101,14 @@ export function TaskList({
   const [writing, setBusy] = useState(false);
   const busy = writing || refreshing;
   const [notice, notify] = useState<Notice & { loadError?: true }>();
+  const containers = linkedTask ? [...rows, linkedTask] : rows;
+  const container = containers.find((r) => r.subtasks.some((child) => child.id === selected));
+  const nested = container?.subtasks.find((child) => child.id === selected);
   const active =
     rows.find((row) => row.id === selected) ??
-    (selected === linkedTask?.id ? linkedTask : undefined);
+    (selected === linkedTask?.id ? linkedTask : undefined) ??
+    (nested ? { ...nested, subtasks: [] } : undefined);
+  const activeId = active?.id;
   const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
   const modal = mobile && !!active;
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
@@ -119,10 +124,10 @@ export function TaskList({
     };
   }, [modal]);
   useLayoutEffect(() => {
-    if (!active && moveFocus.current) {
+    if (!activeId && moveFocus.current) {
       document.getElementById(moveFocus.current)?.focus();
       moveFocus.current = undefined;
-    } else if (!active && previousTask.current && document.activeElement === document.body) {
+    } else if (!activeId && previousTask.current && document.activeElement === document.body) {
       const row = document.getElementById(
         (search ? 'search-task-' : 'task-') + previousTask.current,
       );
@@ -133,8 +138,8 @@ export function TaskList({
         document.getElementById('list-heading')
       )?.focus();
     }
-    previousTask.current = active?.id;
-  }, [active, search]);
+    previousTask.current = activeId;
+  }, [activeId, search]);
   function report(e: unknown) {
     const kind = e instanceof api.ApiError ? e.kind : 'failed';
     if (kind === 'unauthenticated') onExpired();
@@ -166,7 +171,12 @@ export function TaskList({
         }
         if (live) {
           setRows(tasks);
-          select((id) => (id === linkedId || tasks.some((row) => row.id === id) ? id : undefined));
+          select((id) =>
+            id === linkedId ||
+            tasks.some((row) => row.id === id || row.subtasks.some((child) => child.id === id))
+              ? id
+              : undefined,
+          );
           notify((current) => (current?.loadError ? undefined : current));
           setLoadedRevision(revision);
           setLoadFailed(false);
@@ -198,10 +208,22 @@ export function TaskList({
     };
   }, [search, list.id, onExpired, t, attempt, linked, revision, view, sort, reloadOrganization]);
   function replace(task: TaskDto) {
-    if (search) {
-      setLinkedTask((current) => (current?.id === task.id ? task : current));
+    if (task.parentId) {
+      const update = (row: TaskDto) =>
+        row.id === task.id
+          ? { ...row, ...task }
+          : row.id === task.parentId
+            ? {
+                ...row,
+                subtasks: row.subtasks.map((child) => (child.id === task.id ? task : child)),
+              }
+            : row;
+      setRows((prev) => prev.map(update));
+      setLinkedTask((prev) => prev && update(prev));
       return;
     }
+    setLinkedTask((prev) => (prev?.id === task.id ? task : prev));
+    if (search) return;
     const visible = (view || task.listId === list.id) && task.status === 'open';
     if (!visible) select((current) => (current === task.id ? undefined : current));
     setRows((prev) => {
@@ -390,15 +412,17 @@ export function TaskList({
     void run(async () => {
       const deleted = await api.remove(task.id, task.version);
       removeFromGroups(task.id);
+      if (task.parentId) replace(await api.get(task.parentId));
       setRows((prev) => prev.filter((r) => r.id !== task.id));
       select((current) => (current === task.id ? undefined : current));
       notify({
         text: t('shell.deleted'),
-        duration: 60000,
+        duration: 10000,
         undo: () =>
           void run(async () => {
             notify(undefined);
-            replace(await api.restore(task.id, deleted.version));
+            const restored = await api.restore(task.id, deleted.version);
+            replace(restored.parentId ? await api.get(restored.parentId) : restored);
           }, task.id),
       });
     }, task.id);
@@ -649,6 +673,47 @@ export function TaskList({
           snooze={(id, preset, original) => snooze(active, id, preset, original)}
           mobile={mobile}
           noticeHostRef={setNoticeHost}
+          parentTitle={containers.find((row) => row.id === active.parentId)?.title}
+          openPart={(id) => {
+            if (
+              containers.some(
+                (row) => row.id === id || row.subtasks.some((child) => child.id === id),
+              )
+            )
+              select(id);
+            else
+              void run(async () => {
+                const parent = await api.get(id);
+                setLinkedTask(parent);
+                select(parent.id);
+              });
+          }}
+          changeParts={(preview, write, message, undo) => {
+            void run(async () => {
+              replace(preview);
+              let fresh: TaskDto;
+              try {
+                await write();
+                fresh = await api.get(active.id);
+                replace(fresh);
+              } catch (error) {
+                replace(active);
+                throw error;
+              }
+              notify({
+                text: message,
+                duration: undo ? 10000 : 3000,
+                ...(undo && {
+                  undo: () =>
+                    void run(async () => {
+                      await undo(fresh);
+                      replace(await api.get(fresh.id));
+                      notify(undefined);
+                    }, fresh.id),
+                }),
+              });
+            }, active.id);
+          }}
           task={active}
           busy={busy}
           close={() => select(undefined)}
