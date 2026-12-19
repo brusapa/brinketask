@@ -16,6 +16,11 @@ export default defineConfig({
     ...devices['Desktop Chrome'],
     baseURL: 'http://localhost:8080',
     headless: true,
-    trace: 'retain-on-failure',
+    // Disable retained browser artifacts by default so live-pod OIDC one-time login URLs and
+    // imported `__Host-brinketask-session` cookies are never written to traces, screenshots, or
+    // videos on failure. Isolated throwaway-server specs may opt in locally.
+    trace: 'off',
+    screenshot: 'off',
+    video: 'off',
   },
 });

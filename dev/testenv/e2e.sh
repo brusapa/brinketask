@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# End-to-end OIDC login test against the test environment (not run in CI). Starts (or updates)
-# the environment with up.sh, seeds it with seed.sh, then runs the Playwright tests in
-# dev/testenv/e2e/ with Chromium from nixpkgs:
-#   - alice (group brinketask) signs in through Pocket ID: /api/v1/me answers 200, the session
-#     cookie is __Host-, HttpOnly, Secure, SameSite=Lax, Path=/ without Domain; she signs out;
-#   - bob (no group) gets 403 and no session.
+# End-to-end Playwright suite against the test environment (not run in CI). Starts (or updates)
+# the environment with up.sh, seeds it with seed.sh, builds web assets for the fixed-clock server
+# harness, then runs the Playwright specs in dev/testenv/e2e/ with Chromium from nixpkgs:
+#   - OIDC login (alice in group brinketask -> 302 + __Host- cookie + sign out; bob -> 403);
+#   - Main flows (organization, task detail, quick add, search, shortcuts, trash/restore/undo,
+#     Completed, preferences + zone notice, notification settings controls, smart lists across
+#     midnight with both live zone rollover and the createApp({ nowInstant }) server clock hook
+#     covering midnight rollover, recurrence Skip, and isolated encrypted test push);
+#   - Artifact hygiene and teardown session revocation check (check-artifact-hygiene.mjs).
 # Finally it checks the database: exactly 1 user (alice) and 1 Inbox, and no user for bob.
-# Not destructive: data is kept, so it can run repeatedly (the counts must stay the same).
+# Not destructive: data is kept and each spec cleans up its records so repeated runs stay clean.
 #
 # Usage: e2e.sh [--skip-build]   (--skip-build is passed to up.sh)
 # Outside `nix develop` it re-runs itself inside the flake's devShell (Node.js, pnpm, browsers).
@@ -46,8 +49,12 @@ location=$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 10 "$APP_LOCAL/a
 
 log "installing the workspace dependencies (pnpm install --frozen-lockfile)"
 (cd "$REPO_ROOT" && pnpm install --frozen-lockfile --silent)
+log "building the web assets for the fixed-clock server harness"
+(cd "$REPO_ROOT" && pnpm --filter @brinketask/web build)
 log "type-checking the e2e tests"
 (cd "$REPO_ROOT" && pnpm exec tsc -p dev/testenv/e2e)
+log "verifying E2E artifact hygiene and session revocation"
+(cd "$REPO_ROOT" && node dev/testenv/e2e/check-artifact-hygiene.mjs)
 
 log "running the Playwright tests"
 status=0
@@ -88,7 +95,7 @@ check "exactly 1 Inbox" 1 "$(psql_value "SELECT count(*) FROM lists WHERE kind =
 check "alice owns the Inbox" 1 "$(psql_value "SELECT count(*) FROM list_members m JOIN lists l ON l.id = m.list_id JOIN users u ON u.id = m.user_id WHERE l.kind = 'inbox' AND m.role = 'owner' AND u.oidc_subject = '$alice_id'")"
 
 if ((status != 0)); then
-  printf 'FAIL  Playwright tests (exit status %s); traces in dev/testenv/.e2e-results/\n' "$status"
+  printf 'FAIL  Playwright tests (exit status %s); failure output in dev/testenv/.e2e-results/\n' "$status"
   failures=$((failures + 1))
 fi
 if ((failures > 0)); then
