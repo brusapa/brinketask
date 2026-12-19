@@ -969,6 +969,38 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
         expect(res.json).toEqual({ error: 'not_found' });
       },
     },
+    {
+      route: 'POST /api/v1/tasks/:id/reopen',
+      run: async ({ fixture, request }) => {
+        const res = await request('POST', `/api/v1/tasks/${fixture.aliceCompletedTask.id}/reopen`, {
+          body: { version: fixture.aliceCompletedTask.version + 1 },
+        });
+        expect(res.status).toBe(404);
+        expect(res.json).toEqual({ error: 'not_found' });
+      },
+    },
+    {
+      route: 'POST /api/v1/tasks/:id/duplicate',
+      run: async ({ fixture, request }) => {
+        const foreignSource = await request(
+          'POST',
+          `/api/v1/tasks/${fixture.aliceOpenTask.id}/duplicate`,
+          { body: {} },
+        );
+        expect(foreignSource.status).toBe(404);
+        expect(foreignSource.json).toEqual({ error: 'not_found' });
+
+        // Bob supplying Alice's task ID as the client idempotency ID on Bob's own task must return
+        // 404 (never 409 id_conflict or 500) and leave both Alice's and Bob's tasks untouched.
+        const foreignClientId = await request(
+          'POST',
+          `/api/v1/tasks/${fixture.bobTask.id}/duplicate`,
+          { body: { id: fixture.aliceOpenTask.id } },
+        );
+        expect(foreignClientId.status).toBe(404);
+        expect(foreignClientId.json).toEqual({ error: 'not_found' });
+      },
+    },
 
     // --- Checklist items ---
     {
