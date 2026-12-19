@@ -1228,6 +1228,46 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
       },
     },
     {
+      route: 'GET /api/v1/notifications/report',
+      run: async ({ request }) => {
+        const res = await request('GET', '/api/v1/notifications/report');
+        expect(res.status).toBe(200);
+        expect(res.json).toMatchObject({
+          counts: {
+            scheduled: 0,
+            accepted: 0,
+            failed: 0,
+            gone: 0,
+            expired: 0,
+            cancelled: 0,
+            clicked: 0,
+            actioned: 0,
+          },
+          latency: {
+            sampleCount: 0,
+            p50Ms: null,
+            p95Ms: null,
+            maxMs: null,
+            within60sCount: 0,
+            eligibleCount: 0,
+            within60sShare: null,
+            slaMet: null,
+          },
+        });
+      },
+    },
+    {
+      route: 'POST /api/v1/notification-clicks',
+      run: async ({ fixture, request }) => {
+        // Bob authenticated with Bob's session cookie cannot record a click on Alice's token.
+        const res = await request('POST', '/api/v1/notification-clicks', {
+          body: { token: fixture.aliceActionToken },
+        });
+        expect(res.status).toBe(401);
+        expect(res.json).toEqual({ error: 'invalid_token' });
+      },
+    },
+    {
       route: 'POST /api/v1/notification-actions',
       run: async ({ fixture, request }) => {
         // Bob authenticated with Bob's session cookie cannot act on Alice's action token.
@@ -1425,7 +1465,7 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
       `,
       sql<Record<string, unknown>[]>`
         SELECT nd.id, nd.job_id, nd.subscription_id, nd.status, nd.attempts,
-               nd.sent_at, nd.status_code, nd.error, nd.clicked_at, nd.action
+               nd.first_attempt_at, nd.sent_at, nd.status_code, nd.error, nd.clicked_at, nd.action
         FROM notification_deliveries nd
         JOIN reminder_jobs rj ON rj.id = nd.job_id
         JOIN tasks t ON t.id = rj.task_id

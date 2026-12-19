@@ -101,18 +101,38 @@ it.each([
 });
 
 it.each([true, false])(
-  'opens a body click without invalidating tasks (opened: %s)',
+  'opens a body click, reports click telemetry without blocking, and does not invalidate tasks (opened: %s)',
   async (opened) => {
     const deps = clickDeps();
+    deps.fetch.mockRejectedValue(new TypeError('Offline'));
     if (!opened) deps.open.mockRejectedValue(new Error('Navigation failed'));
     await handleClick({ action: '', data }, deps);
     expect(deps.open.mock.calls).toEqual([[data.url]]);
-    expect(deps.fetch).toHaveBeenCalledTimes(0);
+    expect(deps.fetch.mock.calls).toEqual([
+      [
+        '/api/v1/notification-clicks',
+        {
+          method: 'POST',
+          credentials: 'omit',
+          redirect: 'error',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: data.token }),
+        },
+      ],
+    ]);
     expect(deps.show).toHaveBeenCalledTimes(0);
     expect(deps.close).toHaveBeenCalledTimes(opened ? 1 : 0);
     expect(deps.changed).toHaveBeenCalledTimes(0);
   },
 );
+
+it('skips click telemetry when the notification has no token (e.g. test notification)', async () => {
+  const deps = clickDeps();
+  await handleClick({ action: '', data: { url: '/settings', token: null } }, deps);
+  expect(deps.open.mock.calls).toEqual([['/settings']]);
+  expect(deps.fetch).toHaveBeenCalledTimes(0);
+  expect(deps.close).toHaveBeenCalledTimes(1);
+});
 it('sanitizes the destination of a stale reminder follow-up', async () => {
   const deps = clickDeps();
   deps.fetch.mockResolvedValue(Response.json({ status: 'stale' }));
