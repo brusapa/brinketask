@@ -522,6 +522,38 @@ export async function listCompletedView(
             ? sql`AND t.completed_at <= ${decodedCursor.completedAtIso}::timestamptz`
             : sql`AND (t.completed_at, t.id) < (${decodedCursor.completedAtIso}::timestamptz, ${decodedCursor.id}::uuid)`;
 
+      const isCurrentTaskCompletion = sql`
+        t.status = 'completed'
+        AND t.completed_at = tc.completed_at
+        AND NOT EXISTS (
+          SELECT 1
+          FROM task_completions newer
+          WHERE newer.task_id = tc.task_id
+            AND newer.kind = 'completed'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM task_completions nrev
+              WHERE nrev.kind = 'reverted'
+                AND nrev.reverts_id = newer.id
+            )
+            AND (
+              newer.completed_at > tc.completed_at
+              OR (
+                newer.completed_at = tc.completed_at
+                AND (
+                  COALESCE((newer.snapshot->>'taskVersion')::int, -1)
+                    > COALESCE((tc.snapshot->>'taskVersion')::int, -1)
+                  OR (
+                    COALESCE((newer.snapshot->>'taskVersion')::int, -1)
+                      = COALESCE((tc.snapshot->>'taskVersion')::int, -1)
+                    AND newer.id > tc.id
+                  )
+                )
+              )
+            )
+        )
+      `;
+
       const rawRows = await tx.execute<CompletedQueryRow>(sql`
         WITH completed_entries AS (
           (
@@ -562,6 +594,28 @@ export async function listCompletedView(
                 FROM task_completions rev
                 WHERE rev.kind = 'reverted'
                   AND rev.reverts_id = tc.id
+              )
+              AND (
+                jsonb_typeof(tc.snapshot->'task') IS DISTINCT FROM 'object'
+                OR CASE
+                  WHEN tc.snapshot->'task'->>'rrule' IS NOT NULL THEN (
+                    t.rrule IS NULL
+                    OR tc.occurrence_date IS DISTINCT FROM t.due_date
+                    OR tc.occurrence_time IS DISTINCT FROM t.due_time
+                    OR (${isCurrentTaskCompletion})
+                  )
+                  ELSE (
+                    (
+                      t.parent_id IS NOT NULL
+                      AND p.rrule IS NOT NULL
+                      AND (
+                        tc.occurrence_date IS DISTINCT FROM p.due_date
+                        OR tc.occurrence_time IS DISTINCT FROM p.due_time
+                      )
+                    )
+                    OR (${isCurrentTaskCompletion})
+                  )
+                END
               )
               ${completionCursorFilter}
             ORDER BY tc.completed_at DESC, tc.id DESC

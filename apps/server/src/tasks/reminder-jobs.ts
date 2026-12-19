@@ -155,8 +155,9 @@ export async function cancelPendingReminderJobs(tx: Tx, taskIds: readonly string
  * Cancels any existing pending `reminder_jobs` for `task` and regenerates exactly one pending job
  * per active time reminder for the task's current occurrence, in the same transaction.
  *
- * Jobs whose `fire_at` is already in the past at creation time are still inserted as `pending`
- * (the P1-T3 scheduler applies the 1 h expiry rule).
+ * By default, jobs whose `fire_at` is already in the past at creation time are still inserted as
+ * `pending` (the P1-T3 scheduler applies the 1 h expiry rule). Pass `onlyFutureAfter` (e.g. on
+ * reopen) to skip reminders whose computed `fire_at <= onlyFutureAfter`.
  */
 export async function materializeReminderJobsForTask(
   tx: Tx,
@@ -166,9 +167,18 @@ export async function materializeReminderJobsForTask(
     readonly userId: string;
     readonly userTimeZone: string;
     readonly defaultAlldayReminderTime: string;
+    /** When set, only inserts jobs whose computed `fire_at` is strictly greater than this instant. */
+    readonly onlyFutureAfter?: Temporal.Instant | undefined;
   },
 ): Promise<void> {
-  const { task, activeReminders, userId, userTimeZone, defaultAlldayReminderTime } = params;
+  const {
+    task,
+    activeReminders,
+    userId,
+    userTimeZone,
+    defaultAlldayReminderTime,
+    onlyFutureAfter,
+  } = params;
   await cancelPendingReminderJobs(tx, [task.id]);
 
   if (
@@ -187,12 +197,18 @@ export async function materializeReminderJobsForTask(
 
   const rowsToInsert = activeReminders
     .filter((r) => r.triggerType === 'time')
-    .map((reminder) => {
+    .flatMap((reminder) => {
       const def = toCoreReminderDefinition(reminder);
       const fireAtInstant = computeReminderFireAt(occurrence, def, {
         userTimeZone,
         defaultAllDayReminderTime: defaultTime,
       });
+      if (
+        onlyFutureAfter !== undefined &&
+        Temporal.Instant.compare(fireAtInstant, onlyFutureAfter) <= 0
+      ) {
+        return [];
+      }
       const idempotencyKey = computeReminderJobIdempotencyKey({
         reminderId: reminder.id,
         occurrenceDate: task.dueDate!,
@@ -200,18 +216,20 @@ export async function materializeReminderJobsForTask(
         generation: task.version,
         snoozedFromJobId: null,
       });
-      return {
-        reminderId: reminder.id,
-        taskId: task.id,
-        userId,
-        occurrenceDate: task.dueDate!,
-        occurrenceTime: normalizedOccTime,
-        fireAt: instantToDbTimestamp(fireAtInstant),
-        status: 'pending',
-        generation: task.version,
-        snoozedFromJobId: null,
-        idempotencyKey,
-      };
+      return [
+        {
+          reminderId: reminder.id,
+          taskId: task.id,
+          userId,
+          occurrenceDate: task.dueDate!,
+          occurrenceTime: normalizedOccTime,
+          fireAt: instantToDbTimestamp(fireAtInstant),
+          status: 'pending',
+          generation: task.version,
+          snoozedFromJobId: null,
+          idempotencyKey,
+        },
+      ];
     });
 
   if (rowsToInsert.length > 0) {

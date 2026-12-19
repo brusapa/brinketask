@@ -4,8 +4,10 @@ import {
   createReminderInputSchema,
   createTaskInputSchema,
   DEFAULT_COMPLETED_LIMIT,
+  duplicateTaskInputSchema,
   MAX_COMPLETED_LIMIT,
   meInputSchema,
+  reopenTaskInputSchema,
   reorderChecklistInputSchema,
   restoreTaskInputSchema,
   searchQueryInputSchema,
@@ -36,9 +38,11 @@ import {
   deleteChecklistItem,
   deleteReminder,
   deleteTask,
+  duplicateTask,
   getTaskById,
   listOpenTasksInList,
   listUserLists,
+  reopenTask,
   reorderChecklistItems,
   restoreTask,
   skipTask,
@@ -86,6 +90,26 @@ export async function parseJsonBody<T>(c: Context<AppEnv>, schema: z.ZodType<T>)
     raw = await c.req.json();
   } catch {
     throw badRequest('invalid_json');
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw badRequest(first?.message ?? 'invalid_request');
+  }
+  return parsed.data;
+}
+
+async function parseOptionalJsonBody<T>(c: Context<AppEnv>, schema: z.ZodType<T>): Promise<T> {
+  const text = await c.req.text();
+  let raw: unknown;
+  if (text.trim() === '') {
+    raw = {};
+  } else {
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw badRequest('invalid_json');
+    }
   }
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
@@ -351,6 +375,22 @@ export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<A
     const input = await parseJsonBody(c, restoreTaskInputSchema);
     const task = await restoreTask(db, userId, taskId, input, now());
     return c.json(task, 200);
+  });
+
+  router.post('/tasks/:id/reopen', async (c) => {
+    const userId = requireUserId(c);
+    const taskId = parseUuidParam(c.req.param('id'));
+    const input = await parseJsonBody(c, reopenTaskInputSchema);
+    const task = await reopenTask(db, userId, taskId, input, now());
+    return c.json(task, 200);
+  });
+
+  router.post('/tasks/:id/duplicate', async (c) => {
+    const userId = requireUserId(c);
+    const taskId = parseUuidParam(c.req.param('id'));
+    const input = await parseOptionalJsonBody(c, duplicateTaskInputSchema);
+    const { task, created } = await duplicateTask(db, userId, taskId, input, now());
+    return c.json(task, created ? 201 : 200);
   });
 
   // --- Checklist items ---
