@@ -1,7 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { dueLabel } from './view-format';
-import type { Me, TaskDto, ChecklistItemDto, SubtaskDto } from '@brinketask/core';
+import {
+  UNDO_WINDOW_SECONDS,
+  type Me,
+  type TaskDto,
+  type ChecklistItemDto,
+  type SubtaskDto,
+} from '@brinketask/core';
 import { ChevronRight, GripVertical, MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -12,7 +18,7 @@ export type PartsEdit = (
   preview: TaskDto,
   write: () => Promise<unknown>,
   message: string,
-  undo?: (fresh: TaskDto) => Promise<unknown>,
+  undo?: () => Promise<unknown>,
 ) => void;
 
 function InlineText({
@@ -156,7 +162,16 @@ export function TaskParts({
     const key = kind + name;
     const id = addIds.current.get(key) ?? api.newTaskId();
     addIds.current.set(key, id);
-    return { id, done: () => addIds.current.delete(key) };
+    async function submit(request: Promise<unknown>) {
+      try {
+        await request;
+      } catch (error) {
+        if (api.isDefinitiveCreateFailure(error)) addIds.current.delete(key);
+        throw error;
+      }
+      addIds.current.delete(key);
+    }
+    return { id, submit };
   }
   return (
     <>
@@ -187,12 +202,14 @@ export function TaskParts({
                           ),
                         },
                         async () => {
+                          // Leave five seconds for the Undo request to reach the server.
+                          const until = performance.now() + (UNDO_WINDOW_SECONDS - 5) * 1000;
                           const result = await api.complete(row.id, row.version);
                           completionId = result.completion.id;
                           recent.current.set(row.id, {
                             id: completionId,
                             version: result.task.version,
-                            until: performance.now() + 55000,
+                            until,
                           });
                         },
                         t('shell.completed'),
@@ -278,7 +295,7 @@ export function TaskParts({
             label={t('parts.addChild')}
             busy={busy}
             save={(title, clear) => {
-              const { id, done } = createId('child', title);
+              const { id, submit } = createId('child', title);
               change(
                 {
                   ...task,
@@ -315,8 +332,7 @@ export function TaskParts({
                   ],
                 },
                 async () => {
-                  await api.create({ id, title, parentId: task.id });
-                  done();
+                  await submit(api.create({ id, title, parentId: task.id }));
                   clear();
                 },
                 t('parts.added', { name: title }),
@@ -446,13 +462,18 @@ export function TaskParts({
                       { ...task, checklist: items.filter((r) => r.id !== item.id) },
                       () => api.checklist(task, '/' + item.id, 'DELETE', {}),
                       t('parts.deleted', { name: item.text }),
-                      (fresh) =>
-                        api.checklist(fresh, '', 'POST', {
+                      async () => {
+                        const fresh = await api.get(task.id);
+                        const occupied = fresh.checklist.some(
+                          (row) => row.sortKey === item.sortKey,
+                        );
+                        await api.checklist(fresh, '', 'POST', {
                           id,
                           text: item.text,
                           checked: item.checked,
-                          sortKey: item.sortKey,
-                        }),
+                          ...(occupied ? {} : { sortKey: item.sortKey }),
+                        });
+                      },
                     );
                   }}
                 >
@@ -466,7 +487,7 @@ export function TaskParts({
           label={t('parts.addItem')}
           busy={busy}
           save={(text, clear) => {
-            const { id, done } = createId('item', text);
+            const { id, submit } = createId('item', text);
             change(
               {
                 ...task,
@@ -486,8 +507,7 @@ export function TaskParts({
                 ],
               },
               async () => {
-                await api.checklist(task, '', 'POST', { id, text });
-                done();
+                await submit(api.checklist(task, '', 'POST', { id, text }));
                 clear();
               },
               t('parts.added', { name: text }),

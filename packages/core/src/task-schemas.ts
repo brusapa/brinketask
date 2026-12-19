@@ -378,6 +378,9 @@ export const skipTaskInputSchema = z.strictObject(
 );
 export type SkipTaskInput = z.infer<typeof skipTaskInputSchema>;
 
+/** Maximum age of a completion that the server accepts for Undo. */
+export const UNDO_WINDOW_SECONDS = 60;
+
 export const undoTaskInputSchema = z.strictObject(
   {
     completionId: uuidSchema,

@@ -319,8 +319,7 @@ export function TaskList({
       try {
         replace(await api.create({ ...body, id: pendingCreate.current.id }));
       } catch (e) {
-        if (e instanceof api.ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)
-          pendingCreate.current = null;
+        if (api.isDefinitiveCreateFailure(e)) pendingCreate.current = null;
         throw e;
       }
       pendingCreate.current = null;
@@ -749,7 +748,7 @@ export function TaskList({
                     undo: () =>
                       void run(
                         async () => {
-                          await undo(fresh);
+                          await undo();
                           replace(await api.get(fresh.id));
                           notify(undefined);
                         },

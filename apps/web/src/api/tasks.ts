@@ -44,6 +44,12 @@ export class ApiError extends Error {
   }
 }
 
+export function isDefinitiveCreateFailure(error: unknown) {
+  return (
+    error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408
+  );
+}
+
 export async function request<T>(
   path: string,
   schema: { parse(value: unknown): T },

@@ -2783,3 +2783,58 @@ it.each(['subtask', 'checklist item'])(
     }
   },
 );
+
+it('appends a restored checklist item when a sibling now occupies its old sort key', async () => {
+  const item = checklistItem(eventId, 'Review');
+  const sibling = checklistItem(profileId, 'Proofread');
+  let parent = { ...task, checklist: [item] };
+  await workspace([parent], () => Response.json(parent));
+  clickButton(task.title);
+  fireEvent.click(screen.getByLabelText('Options for Review'));
+  mutations.mockImplementationOnce(() => {
+    parent = { ...parent, version: 2, checklist: [] };
+    return Response.json({});
+  });
+  clickButton('Delete');
+  await screen.findByText('Deleted Review');
+  parent = { ...parent, version: 3, checklist: [sibling] };
+  mutations.mockImplementationOnce((_path, _method, body) => {
+    parent = {
+      ...parent,
+      version: 4,
+      checklist: [sibling, { ...item, id: String(body.id), sortKey: 'a1' }],
+    };
+    return Response.json({});
+  });
+  clickButton('Undo');
+  await screen.findByRole('checkbox', { name: 'Review' });
+  expect(mutations.mock.calls.at(-1)).toEqual([
+    taskPath + '/checklist',
+    'POST',
+    { id: expect.any(String) as unknown, text: item.text, checked: false, taskVersion: 3 },
+  ]);
+});
+
+it.each([
+  ['Add subtask', 409, 'id_conflict'],
+  ['Add checklist item', 409, 'id_conflict'],
+  ['Add subtask', 408, 'failed'],
+  ['Add checklist item', 500, 'failed'],
+] as const)('retries %s with the appropriate create ID after %i', async (label, status, error) => {
+  await workspace([task], () => Response.json(task));
+  clickButton(task.title);
+  const input = screen.getByLabelText(label);
+  changeField(label, 'First draft');
+  mutations.mockReturnValueOnce(Response.json({ error }, { status }));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByRole('alert');
+  const first = mutations.mock.calls[0]![2].id;
+  expect(first).toEqual(expect.any(String));
+  expect(input).toHaveValue('First draft');
+  mutations.mockReturnValueOnce(Response.json(task));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByText('Added First draft');
+  const retry = mutations.mock.calls[1]![2].id;
+  if (status === 409) expect(retry).not.toBe(first);
+  else expect(retry).toBe(first);
+});

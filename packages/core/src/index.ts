@@ -154,6 +154,7 @@ export {
   tasksResponseSchema,
   taskStatusSchema,
   taskTitleSchema,
+  UNDO_WINDOW_SECONDS,
   undoTaskInputSchema,
   undoTaskResponseSchema,
   updateChecklistItemInputSchema,

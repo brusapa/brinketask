@@ -1,10 +1,9 @@
-import { parseIsoPlainTime } from '@brinketask/core';
+import { parseIsoPlainTime, UNDO_WINDOW_SECONDS } from '@brinketask/core';
 
 /** Injected wall clock returning the current UTC instant (no calendar logic on `Date`). */
 export type InstantClock = () => Temporal.Instant;
 
-/** Server-side undo window in seconds (UI toast is 10 s; 60 s margin absorbs latency). */
-export const UNDO_WINDOW_SECONDS = 60;
+export { UNDO_WINDOW_SECONDS } from '@brinketask/core';
 
 /**
  * Converts a `Temporal.Instant` to a Postgres `timestamptz` Drizzle binding value (epoch ms only;
