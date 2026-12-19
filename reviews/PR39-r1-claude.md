@@ -101,7 +101,7 @@ None.
 - `pnpm --filter @brinketask/core exec vitest run src/version.test.ts`: 1 test passed.
 - `actionlint .github/workflows/*.yml`: no findings. `shellcheck dev/compose-smoke.sh`: no findings.
 - `git diff --check origin/main...HEAD`: clean.
-- Diff grep for private IPs, home paths, `file://`, and emails: no hits.
+- Diff grep for private IPs, home paths, file URIs, and emails: no hits.
 - `gh pr checks 39`: "OCI Image build & verify" and "nix flake check" were both pending, so I couldn't confirm the dry-run result.
 
 VERDICT: CHANGES_REQUESTED
