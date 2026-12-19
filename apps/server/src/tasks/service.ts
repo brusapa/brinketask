@@ -1818,8 +1818,9 @@ export async function reopenTask(
  *
  * - Copies title (or applies optional `title`), description, priority, active tags, date fields,
  *   recurrence (restarting `seriesStart = dueDate`, `occurrenceCount = 0`), unchecked checklist items,
- *   reminders (+ pending `reminder_jobs`), and (for top-level tasks) open subtasks with their tags,
- *   unchecked checklist items, and reminders (+ pending `reminder_jobs`).
+ *   reminders (materializing pending `reminder_jobs` only for strictly future fire times), and — for
+ *   top-level tasks — all non-deleted subtasks (including completed ones), each recreated as `open`
+ *   with its tags, unchecked checklist items, and reminders (+ future-only pending `reminder_jobs`).
  * - Idempotent on retry when a client UUIDv7 `id` is supplied (same semantics as `POST /tasks`).
  */
 export async function duplicateTask(
@@ -1852,13 +1853,9 @@ export async function duplicateTask(
           .limit(1);
         if (!sourceMeta) throw notFound();
 
-        // Global lock order: sort-key advisory lock -> users (FOR SHARE) -> lists (FOR SHARE)
-        // -> tags (FOR SHARE, id ASC) -> parent task (FOR SHARE) -> source task (FOR SHARE)
-        // -> subtasks (FOR SHARE, id ASC).
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`brinketask:sort_key:tasks:${sourceMeta.listId}:${sourceMeta.parentId ?? 'root'}`}, 0))`,
-        );
-
+        // Global lock order: users (FOR SHARE) -> lists (FOR SHARE) -> tags (FOR SHARE, id ASC)
+        // -> parent task (FOR SHARE) -> source task (FOR SHARE) -> subtasks (FOR SHARE, id ASC).
+        // Sort-key ties under concurrent creates/duplicates break deterministically by `id`.
         const userSettings = await readUserSettingsForShare(tx, userId);
         const lockedLists = await lockActiveListsForShare(tx, userId, [sourceMeta.listId], true);
         const listInfo = lockedLists.get(sourceMeta.listId)!;
@@ -2055,6 +2052,7 @@ export async function duplicateTask(
             userId,
             userTimeZone: userSettings.timeZone,
             defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+            onlyFutureAfter: now,
           });
         };
 
@@ -2124,6 +2122,104 @@ export async function duplicateTask(
 // --- Complete / Skip / Undo ---------------------------------------------------------------------
 
 /**
+ * Enforces the `DATA-MODEL.md` invariant: at most one current (non-reverted, non-superseded)
+ * completion or skip per `(task_id, occurrence_date, occurrence_time)` with `NULLS NOT DISTINCT`
+ * semantics.
+ *
+ * Because `POST /tasks/:id/reopen` leaves `task_completions` untouched (append-only, no new row),
+ * this check ignores completions superseded by a reopen:
+ * - For a currently open non-recurring task/subtask (`task.rrule === null`), any prior
+ *   non-recurring completion (`snapshot.task.rrule === null`) was necessarily superseded by a
+ *   reopen (or parent advance for subtasks).
+ * - For a currently open recurring task (`task.rrule !== null`), only the reopened series-ending
+ *   completion is ignored: it is the task's latest non-reverted completion/skip AND matches the
+ *   restored `occurrence_count`, `rrule`, and `series_start` (a normal advance increments
+ *   `occurrence_count` above `snapshot.task.occurrenceCount`, so repeated same-date completions
+ *   without a reopen still fail with `409 already_completed`).
+ */
+async function hasCurrentOccurrenceCompletion(
+  tx: Tx,
+  task: TaskRow,
+  occurrenceDate: string | null,
+  occurrenceTime: string | null,
+): Promise<boolean> {
+  const normalizedTime = occurrenceTime !== null ? normalizeWallClockTime(occurrenceTime) : null;
+
+  const [latestForOccurrence] = await tx
+    .select({
+      id: taskCompletions.id,
+      snapshot: taskCompletions.snapshot,
+    })
+    .from(taskCompletions)
+    .where(
+      and(
+        eq(taskCompletions.taskId, task.id),
+        inArray(taskCompletions.kind, ['completed', 'skipped']),
+        sql`${taskCompletions.occurrenceDate} IS NOT DISTINCT FROM ${occurrenceDate}::date`,
+        sql`${taskCompletions.occurrenceTime} IS NOT DISTINCT FROM ${normalizedTime}::time`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM task_completions rev
+          WHERE rev.kind = 'reverted' AND rev.reverts_id = ${taskCompletions.id}
+        )`,
+      ),
+    )
+    .orderBy(
+      sql`${taskCompletions.completedAt} DESC`,
+      sql`COALESCE((${taskCompletions.snapshot}->>'taskVersion')::int, -1) DESC`,
+      sql`${taskCompletions.id} DESC`,
+    )
+    .limit(1);
+
+  if (!latestForOccurrence) {
+    return false;
+  }
+
+  const snap = latestForOccurrence.snapshot as Partial<TaskCompletionSnapshot> | null;
+  const snapTask = snap?.task;
+  if (!snapTask || typeof snapTask !== 'object') {
+    return true;
+  }
+
+  if (task.rrule === null && snapTask.rrule === null) {
+    return false;
+  }
+
+  if (
+    task.rrule !== null &&
+    snapTask.rrule === task.rrule &&
+    snapTask.seriesStart === task.seriesStart &&
+    typeof snapTask.occurrenceCount === 'number' &&
+    task.occurrenceCount === snapTask.occurrenceCount
+  ) {
+    const [latestForTask] = await tx
+      .select({ id: taskCompletions.id })
+      .from(taskCompletions)
+      .where(
+        and(
+          eq(taskCompletions.taskId, task.id),
+          inArray(taskCompletions.kind, ['completed', 'skipped']),
+          sql`NOT EXISTS (
+            SELECT 1 FROM task_completions rev
+            WHERE rev.kind = 'reverted' AND rev.reverts_id = ${taskCompletions.id}
+          )`,
+        ),
+      )
+      .orderBy(
+        sql`${taskCompletions.completedAt} DESC`,
+        sql`COALESCE((${taskCompletions.snapshot}->>'taskVersion')::int, -1) DESC`,
+        sql`${taskCompletions.id} DESC`,
+      )
+      .limit(1);
+
+    if (latestForTask?.id === latestForOccurrence.id) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
  * Internal rollback signal thrown inside a notification-action transaction when completing a
  * non-recurring parent task that has open subtasks (SPEC §5.2 / P1-T3 Deliverable 6).
  */
@@ -2180,9 +2276,6 @@ export async function advanceOrCompleteTaskInTx(
 
   // For an undated subtask of a recurring parent, key its completion history to the parent's
   // current occurrence so reopening on parent advance allows completing it on each occurrence.
-  // Concurrent duplicate completions are serialized by the `tasks FOR UPDATE` lock + `version`
-  // / `status === 'open'` checks; a reopened task (which leaves `task_completions` append-only
-  // without inserting a `reverted` row) is allowed to complete again cleanly.
   const occurrenceDate =
     task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
       ? parentTask.dueDate
@@ -2191,6 +2284,10 @@ export async function advanceOrCompleteTaskInTx(
     task.dateKind === 'none' && parentTask !== null && parentTask.rrule !== null
       ? parentTask.dueTime
       : task.dueTime;
+
+  if (await hasCurrentOccurrenceCompletion(tx, task, occurrenceDate, occurrenceTime)) {
+    throw conflict('already_completed');
+  }
 
   const nowTs = instantToDbTimestamp(now);
 
