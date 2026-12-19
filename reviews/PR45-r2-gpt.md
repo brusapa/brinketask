@@ -1,0 +1,32 @@
+# Review of PR #45 by GPT-6
+
+**Changes requested** on `ade9c1b`. The reminder paths use a strict future-time cutoff, and the duplicate operation writes the copied tree in one transaction. The blocking issue is that reopen records no durable link to the completion it superseded. Both the write guard and the Completed view infer that link from editable task fields, so an ordinary recurrence edit can make a reopened task impossible to complete or make old history reappear.
+
+## BLOCKING
+
+1. **Recurrence edits can prevent a reopened task from being completed.** `apps/server/src/tasks/service.ts:2183` exempts a prior completion only when the current rule and snapshot are both null, or when the rule, series start, and counter match. Complete a `COUNT=1` task, reopen it, extend it to `COUNT=3`, and complete it again on the same due date. The guard returns `409 already_completed`. Dropping the rule after reopen, or making a reopened dated one-off recurring, hits the same failure. The reverse error is also possible: after a normal advance, editing the rule away and back can recreate the snapshot fields without any reopen. Record which completion a successful reopen superseded in the same transaction, keep `task_completions` append-only, and have the guard consult that identity. Add fixed-clock API tests for all three edits and a rule-edit sequence without reopen.
+
+2. **Completed can resurrect a superseded completion.** `apps/server/src/tasks/views.ts:580` requires the live rule, anchor, counter, and due fields to match the snapshot. After reopening an ended series, extending or clearing the rule makes the old ending completion visible again before the user completes anything. There is a second route at `apps/server/src/tasks/views.ts:653`: complete an undated subtask, explicitly reopen it, then advance its recurring parent **without re-completing the child**. The parent date now differs, so the view shows the explicitly reopened completion. The existing test re-completes the child before advancing and misses this case. Filter by the identity of the superseded completion and test the returned completion IDs after each transition, including preservation of earlier genuine occurrences.
+
+## IMPORTANT
+
+1. **Reopen can overwrite a recurrence restart performed while the task was completed.** `apps/server/src/tasks/service.ts:1773` restores the old snapshot counter whenever the live task has a rule. Finish a multi-occurrence series, PATCH its rule while completed, then reopen. PATCH resets `occurrenceCount` to zero as required by SPEC §5.4, but reopen replaces zero with the old series’ pre-ending count. Restore the counter only if the task still belongs to the series that ended. Add a test that edits the rule *before* reopen and checks the new series gets its full `COUNT`.
+
+2. **Duplicate can silently omit an active tag during a concurrent edit.** `apps/server/src/tasks/service.ts:1865` discovers and locks tag IDs before locking the source tasks. A PATCH can commit a new title and tag between those reads. Duplicate then copies the new title but discards the new tag at `apps/server/src/tasks/service.ts:1963` because it was absent from the earlier lock set. That combination never existed on the source. After locking the source tree, verify that all attached active owner-scoped tags are covered by the acquired locks. Retry the transaction on a mismatch to preserve lock order. Exercise the interleaving with a title-and-tag PATCH.
+
+3. **Duplicate resolves the client ID before authorizing the source.** `apps/server/src/tasks/service.ts:1836` calls `resolveExistingCreate` before looking up the source. A foreign or nonexistent source combined with the caller’s own occupied client ID returns `409 id_conflict` instead of the promised `404`. An identical retry can also return `200` after the source has been soft-deleted. Validate active source write access in the snapshot used to resolve retries, including unique-violation recovery. Test both a foreign source with a caller-owned ID collision and a retry after source deletion.
+
+4. **The coverage table omits requirements and overstates completion.** `tasks/P1-T19a-reopen-duplicate-backend.REPORT.md:106` lists touched behavior, while `PROCESS.md:16` requires one row per requirement of the referenced sections and design items. Examples missing as distinct requirements include dated subtasks in smart views (§5.2), recurrence edits restarting the series (§5.4), and snooze and late delivery (§5.5). Prototype items 4–6 share one row, and line 116 marks the invariant and Completed behavior done despite the cases above. Map each requirement to existing implementation and tests or an approved deferral. Keep Playwright coverage marked deferred until the named follow-up has exercised reopen and duplicate.
+
+## MINOR
+
+1. **“Right after the original” fails for existing sort-key ties.** `apps/server/src/tasks/service.ts:1917` searches only for a strictly greater sort key. If two siblings already share a key and the source sorts first by ID, the copy lands after both. Cover that existing-tie case and either allocate space between the actual adjacent siblings or document the weaker ordering guarantee in the brief and API.
+
+## What I verified
+
+- Compared `origin/main...HEAD` with the brief, the report, and the recurrence, completion-history, and review requirements. Traced the endpoint schemas, transaction and retry paths, reminder cancellation/materialization, duplicate field copying, isolation tests, and fixed-clock integration cases.
+- `pnpm install --frozen-lockfile --offline` succeeded. `pnpm --filter @brinketask/core exec vitest run src/task-schemas.test.ts` passed all 14 tests.
+- A targeted `node --input-type=module` probe evaluated the guard conditions extracted from the current service. With the same occurrence and latest completion, all three recurrence-edit cases were blocked. The unchanged-rule reopen control was allowed. This was a predicate-level check. The view and concurrency findings were traced from code.
+- `git diff --check origin/main...HEAD` and `git diff --check` passed. No tracked files changed. The supplied evidence records a passing Nix quality check for `ade9c1b`. I did not independently verify the full flake or run the pod, smoke, E2E, or full suite.
+
+VERDICT: CHANGES_REQUESTED
