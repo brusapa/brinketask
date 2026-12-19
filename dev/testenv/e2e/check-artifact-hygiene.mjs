@@ -14,6 +14,10 @@
 //   4. Worker teardown revocation: `revokeSessionCookie` calls `POST /auth/logout` with `Origin`
 //      and `Cookie`, verifies `GET /api/v1/me` returns 401, and raises sanitized errors (never
 //      containing the cookie value) on non-204 logout, still-active `/api/v1/me`, or network error.
+//   5. Login-spec forced failure right after `/auth/callback`: when a header assertion fails
+//      before `sessionCookie` is assigned, `revokeContextSessionCookie` fetches the cookie from
+//      the browser context in `finally` (before closing it), signs out, and leaves the original
+//      cookie returning HTTP 401 with zero retained artifacts or secret leaks.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -139,7 +143,13 @@ function scanArtifactsDir(dir, namedSecrets) {
         const text = entry.data.toString('utf8');
         for (const needle of needles) {
           if (text.includes(needle.text)) {
-            hits.push({ location: `${rel}!${entry.name}`, label: needle.label, form: needle.form });
+            hits.push({
+              location: `${rel}!${entry.name}`,
+              inZip: true,
+              entryName: entry.name,
+              label: needle.label,
+              form: needle.form,
+            });
           }
         }
       }
@@ -147,7 +157,13 @@ function scanArtifactsDir(dir, namedSecrets) {
       const text = raw.toString('utf8');
       for (const needle of needles) {
         if (text.includes(needle.text)) {
-          hits.push({ location: rel, label: needle.label, form: needle.form });
+          hits.push({
+            location: rel,
+            inZip: false,
+            entryName: null,
+            label: needle.label,
+            form: needle.form,
+          });
         }
       }
     }
@@ -186,8 +202,13 @@ function assert(condition, message) {
   }
 }
 
-async function startStubServer(syntheticCookieValue, syntheticLoginToken) {
+async function startStubServer(
+  syntheticCookieValue,
+  syntheticLoginToken,
+  syntheticCallbackCookieValue,
+) {
   const activeSessions = new Set([syntheticCookieValue]);
+  let callbackCalls = 0;
   let logoutCalls = 0;
   let lastLogoutOrigin = null;
   let forceLogoutStatus = null;
@@ -196,6 +217,19 @@ async function startStubServer(syntheticCookieValue, syntheticLoginToken) {
   const server = createServer((req, res) => {
     const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = reqUrl.pathname;
+
+    if (path === '/auth/callback' && req.method === 'GET') {
+      callbackCalls += 1;
+      activeSessions.add(syntheticCallbackCookieValue);
+      // Intentionally return SameSite=Strict so a login-spec header assertion fails right after
+      // the callback, before the test body assigns `sessionCookie`.
+      res.writeHead(302, {
+        Location: '/',
+        'Set-Cookie': `__Host-brinketask-session=${syntheticCallbackCookieValue}; HttpOnly; Secure; SameSite=Strict; Path=/`,
+      });
+      res.end();
+      return;
+    }
 
     if (path === `/lc/${syntheticLoginToken}` && req.method === 'GET') {
       res.writeHead(302, {
@@ -287,7 +321,9 @@ async function startStubServer(syntheticCookieValue, syntheticLoginToken) {
 
     if (path === '/' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><html><body><h1>Inbox</h1></body></html>');
+      res.end(
+        '<!doctype html><html><body><h1>Inbox</h1><a href="/auth/callback">Sign in</a></body></html>',
+      );
       return;
     }
 
@@ -300,14 +336,23 @@ async function startStubServer(syntheticCookieValue, syntheticLoginToken) {
   return {
     origin: `http://localhost:${port}`,
     apiUrl: `http://127.0.0.1:${port}`,
-    getLogoutStats: () => ({ logoutCalls, lastLogoutOrigin }),
+    getStats: () => ({ callbackCalls, logoutCalls, lastLogoutOrigin }),
     close: () => new Promise((resolveClose) => server.close(resolveClose)),
   };
+}
+
+function isZipTraceOrNetworkHit(hit) {
+  return (
+    hit.inZip &&
+    typeof hit.entryName === 'string' &&
+    (hit.entryName.endsWith('.trace') || hit.entryName.endsWith('.network'))
+  );
 }
 
 async function main() {
   const syntheticCookieValue = `bt-synthetic-session-${randomUUID()}`;
   const syntheticLoginToken = `bt-synthetic-lc-${randomUUID()}`;
+  const syntheticCallbackCookieValue = `bt-synthetic-callback-${randomUUID()}`;
   const tempRoot = mkdtempSync(join(tmpdir(), 'brinketask-e2e-hygiene-'));
   chmodSync(tempRoot, 0o700);
   // Match the repository root's `"type": "module"` and node_modules resolution so Playwright loads
@@ -315,13 +360,18 @@ async function main() {
   writeFileSync(join(tempRoot, 'package.json'), '{"type":"module"}\n');
   symlinkSync(resolve(repoRoot, 'node_modules'), join(tempRoot, 'node_modules'));
 
-  const stub = await startStubServer(syntheticCookieValue, syntheticLoginToken);
+  const stub = await startStubServer(
+    syntheticCookieValue,
+    syntheticLoginToken,
+    syntheticCallbackCookieValue,
+  );
   const helpersPath = resolve(e2eDir, 'helpers.ts');
   const realConfigPath = resolve(e2eDir, 'playwright.config.ts');
 
   const syntheticLoginUrl = `${stub.origin}/lc/${syntheticLoginToken}`;
   const namedSecrets = [
     { label: 'synthetic session cookie', value: syntheticCookieValue },
+    { label: 'synthetic callback session cookie', value: syntheticCallbackCookieValue },
     { label: 'synthetic one-time login token', value: syntheticLoginToken },
     { label: 'synthetic one-time login URL', value: syntheticLoginUrl },
   ];
@@ -354,7 +404,7 @@ test('negative control: traced context records imported cookie and one-time URL'
   try {
     await context.addCookies([{
       name: '__Host-brinketask-session',
-      value: ${JSON.stringify(syntheticCookieValue)},
+      value: process.env.BT_SYNTHETIC_COOKIE!,
       domain: 'localhost',
       path: '/',
       expires: -1,
@@ -363,7 +413,7 @@ test('negative control: traced context records imported cookie and one-time URL'
       sameSite: 'Lax',
     }]);
     const page = await context.newPage();
-    await page.goto(${JSON.stringify(syntheticLoginUrl)});
+    await page.goto(process.env.BT_SYNTHETIC_LOGIN_URL!);
     await page.goto(${JSON.stringify(stub.origin)});
     expect(false, 'forced negative-control failure').toBe(true);
   } finally {
@@ -373,7 +423,10 @@ test('negative control: traced context records imported cookie and one-time URL'
 `,
     );
 
-    const negRun = await runPlaywright(negConfig);
+    const negRun = await runPlaywright(negConfig, [], {
+      BT_SYNTHETIC_COOKIE: syntheticCookieValue,
+      BT_SYNTHETIC_LOGIN_URL: syntheticLoginUrl,
+    });
     const negOutput = `${negRun.stdout}\n${negRun.stderr}`;
     assert(negRun.status !== 0, 'negative control test unexpectedly passed');
     assert(
@@ -385,15 +438,18 @@ test('negative control: traced context records imported cookie and one-time URL'
       negScan.forbiddenArtifactFiles.some((f) => f.endsWith('.zip')),
       `negative control did not produce a trace .zip (files: ${negScan.files.join(', ')})`,
     );
+    const negTraceHits = negScan.hits.filter(isZipTraceOrNetworkHit);
     assert(
-      negScan.hits.some((h) => h.label === 'synthetic session cookie'),
-      'negative control scanner failed to detect synthetic session cookie in trace.zip',
+      negTraceHits.some((h) => h.label === 'synthetic session cookie'),
+      `negative control scanner failed to detect synthetic session cookie in trace/network ZIP records (hits: ${JSON.stringify(negScan.hits)})`,
     );
     assert(
-      negScan.hits.some((h) => h.label === 'synthetic one-time login token'),
-      'negative control scanner failed to detect synthetic one-time login token in trace.zip',
+      negTraceHits.some((h) => h.label === 'synthetic one-time login token'),
+      `negative control scanner failed to detect synthetic one-time login token in trace/network ZIP records (hits: ${JSON.stringify(negScan.hits)})`,
     );
-    console.log('PASS  negative control: scanner detected cookie & one-time URL in traced failure');
+    console.log(
+      'PASS  negative control: scanner detected cookie & one-time URL in ZIP trace/network records',
+    );
 
     // --- 2. Positive check: real playwright.config.ts + helpers.ts forced failures retain zero
     //        traces/screenshots/video and zero occurrences of synthetic cookie or login URL.
@@ -646,14 +702,130 @@ test('assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie'
       unitRun.status === 0,
       `helpers guard & logout verification failed:\n${unitRun.stdout}\n${unitRun.stderr}`,
     );
-    const stats = stub.getLogoutStats();
-    assert(stats.logoutCalls >= 3, `expected >= 3 logout requests, got ${stats.logoutCalls}`);
+    const statsAfterUnit = stub.getStats();
     assert(
-      stats.lastLogoutOrigin === stub.origin,
-      `expected logout Origin ${stub.origin}, got ${stats.lastLogoutOrigin}`,
+      statsAfterUnit.logoutCalls >= 3,
+      `expected >= 3 logout requests, got ${statsAfterUnit.logoutCalls}`,
+    );
+    assert(
+      statsAfterUnit.lastLogoutOrigin === stub.origin,
+      `expected logout Origin ${stub.origin}, got ${statsAfterUnit.lastLogoutOrigin}`,
     );
     console.log(
       'PASS  assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie (with negative controls)',
+    );
+
+    // --- 5. Login-spec forced assertion failure immediately after /auth/callback: verifies that
+    //        revokeContextSessionCookie fetches the session cookie from the browser context in
+    //        `finally` (when `sessionCookie` was not yet assigned), revokes it before closing the
+    //        context, and leaves the original cookie returning 401 afterward.
+    const resetRes = await fetch(`${stub.apiUrl}/__control?mode=reset`, { method: 'POST' });
+    assert(resetRes.status === 200, `failed to reset stub server: HTTP ${resetRes.status}`);
+
+    const loginFailDir = join(tempRoot, 'login-fail');
+    const loginFailOut = join(tempRoot, 'login-fail-out');
+    const loginFailConfig = join(tempRoot, 'login-fail.config.ts');
+    writeFileSync(
+      loginFailConfig,
+      `import realConfig from ${JSON.stringify(realConfigPath)};
+export default {
+  ...realConfig,
+  testDir: ${JSON.stringify(loginFailDir)},
+  outputDir: ${JSON.stringify(loginFailOut)},
+};
+`,
+    );
+    mkdirSyncIfNeeded(loginFailDir);
+    writeFileSync(
+      join(loginFailDir, 'login-callback-failure-cleanup.spec.ts'),
+      `import { expect, test, type Cookie } from '@playwright/test';
+import { SESSION_COOKIE, revokeContextSessionCookie } from ${JSON.stringify(helpersPath)};
+
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
+const stubOrigin = ${JSON.stringify(stub.origin)};
+const stubApiUrl = ${JSON.stringify(stub.apiUrl)};
+
+test('forced header assertion failure after /auth/callback revokes issued session in finally', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: stubOrigin });
+  let sessionCookie: Cookie | undefined;
+  try {
+    const page = await context.newPage();
+    await page.goto('/');
+    const callbackPromise = page.waitForResponse((response) =>
+      response.url().startsWith(\`\${stubOrigin}/auth/callback\`),
+    );
+    await page.getByRole('link', { name: 'Sign in' }).click();
+    const callback = await callbackPromise;
+    expect(callback.status()).toBe(302);
+
+    const header = (await callback.headerValue('set-cookie')) ?? '';
+    const attributes = header
+      .split(';')
+      .slice(1)
+      .map((attribute) => attribute.trim().toLowerCase());
+    expect(attributes, 'forced post-callback header assertion').toContain('samesite=lax');
+
+    // Never reached due to the forced header assertion failure above.
+    sessionCookie = (await context.cookies(stubOrigin)).find((c) => c.name === SESSION_COOKIE);
+  } finally {
+    try {
+      await revokeContextSessionCookie(context, sessionCookie, {
+        apiUrl: stubApiUrl,
+        origin: stubOrigin,
+      });
+    } finally {
+      await context.close();
+    }
+  }
+});
+`,
+    );
+
+    const logoutCountBefore = stub.getStats().logoutCalls;
+    const loginFailRun = await runPlaywright(loginFailConfig);
+    assert(
+      loginFailRun.status !== 0,
+      'login-spec forced post-callback failure test unexpectedly passed',
+    );
+    const loginFailOutput = `${loginFailRun.stdout}\n${loginFailRun.stderr}`;
+    assert(
+      loginFailOutput.includes('forced post-callback header assertion'),
+      `login-spec forced failure did not hit expected post-callback assertion:\n${loginFailOutput}`,
+    );
+    const statsAfterLoginFail = stub.getStats();
+    assert(
+      statsAfterLoginFail.callbackCalls === 1,
+      `expected 1 /auth/callback request, got ${statsAfterLoginFail.callbackCalls}`,
+    );
+    assert(
+      statsAfterLoginFail.logoutCalls === logoutCountBefore + 1,
+      `expected 1 logout request from login-spec finally cleanup, got ${statsAfterLoginFail.logoutCalls - logoutCountBefore}`,
+    );
+    const replayRes = await fetch(`${stub.apiUrl}/api/v1/me`, {
+      headers: { Cookie: `__Host-brinketask-session=${syntheticCallbackCookieValue}` },
+    });
+    assert(
+      replayRes.status === 401,
+      `expected original callback session cookie to return 401 after forced failure, got HTTP ${replayRes.status}`,
+    );
+    for (const secret of namedSecrets) {
+      assert(
+        !loginFailOutput.includes(secret.value),
+        `login-spec forced failure output leaked ${secret.label}`,
+      );
+    }
+    const loginFailScan = scanArtifactsDir(loginFailOut, namedSecrets);
+    assert(
+      loginFailScan.forbiddenArtifactFiles.length === 0,
+      `login-spec forced failure retained forbidden artifact files: ${loginFailScan.forbiddenArtifactFiles.join(', ')}`,
+    );
+    assert(
+      loginFailScan.hits.length === 0,
+      `login-spec forced failure leaked secrets into retained artifacts: ${JSON.stringify(loginFailScan.hits)}`,
+    );
+    console.log(
+      'PASS  login-spec forced failure after /auth/callback: session revoked in finally (original cookie -> 401), 0 artifacts/leaks',
     );
     console.log('\nAll E2E artifact hygiene and session revocation checks passed.');
   } finally {
