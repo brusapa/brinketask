@@ -4,6 +4,7 @@
 # configured identity provider (the login itself is covered by the integration and e2e tests).
 {
   self,
+  brinketask,
   testers,
   runCommand,
   openssl,
@@ -170,8 +171,12 @@ testers.runNixOSTest {
     with subtest("API and SPA through the HTTPS proxy"):
         meta = json.loads(machine.succeed(f"curl --fail --silent {base}/api/v1/meta"))
         assert meta["name"] == "BrinkeTask", meta
+        assert meta["version"] == "${brinketask.version}", meta
         machine.succeed(f"curl --fail --silent {base}/ | grep -q '<title>BrinkeTask</title>'")
         machine.succeed(f"curl --fail --silent {base}/some/client/route | grep -q '<div id=\"root\">'")
+
+    with subtest("CLI --healthcheck probe succeeds against healthy service"):
+        machine.succeed("HOST=127.0.0.1 PORT=8080 ${brinketask}/bin/brinketask --healthcheck")
 
     with subtest("migrations applied"):
         machine.succeed(
@@ -240,6 +245,7 @@ testers.runNixOSTest {
         machine.succeed("systemctl show brinketask -p NoNewPrivileges | grep -qx NoNewPrivileges=yes")
         machine.succeed("systemctl show brinketask -p ProtectSystem | grep -qx ProtectSystem=strict")
         machine.succeed("ss -ltnH 'sport = :8080' | grep -q '127.0.0.1:8080'")
+        machine.fail("ss -ltnH 'sport = :8080' | grep -qE '0\\.0\\.0\\.0:8080|\\[::\\]:8080'")
 
     with subtest("environmentFile and root-owned 0400 secret files (via LoadCredential) are loaded"):
         machine.succeed("stat -c '%U:%G %a' /run/secrets/brinketask.env | grep -qx 'root:root 400'")
@@ -273,6 +279,7 @@ testers.runNixOSTest {
         # Only a stable code reaches clients; the driver error stays in the journal.
         assert body["checks"]["database"]["error"] in ("database_unreachable", "timeout"), body
         machine.succeed("journalctl -u brinketask.service | grep -q 'health check failed'")
+        machine.fail("HOST=127.0.0.1 PORT=8080 ${brinketask}/bin/brinketask --healthcheck")
         machine.succeed(f"curl --fail --silent {base}/livez")
         machine.succeed(f"{psql} 'ALTER DATABASE brinketask ALLOW_CONNECTIONS true'")
         machine.wait_until_succeeds(f"curl --fail --silent {base}/healthz", timeout=60)

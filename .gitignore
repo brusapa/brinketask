@@ -5,6 +5,7 @@ result-*
 .direnv/
 .env
 .env.*
+/secrets/
 *.log
 .DS_Store
 dist/

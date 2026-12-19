@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { ConfigError, loadConfig } from './config.js';
+import { ConfigError, loadConfig, SECRET_VARIABLES } from './config.js';
 
 const databaseUrl = 'postgres://user:secret@localhost:5432/brinketask';
 const tmp = mkdtempSync(join(tmpdir(), 'brinketask-config-'));
@@ -229,11 +229,17 @@ describe('loadConfig', () => {
       ).toContain('BRINKETASK_PURGE_INTERVAL_SECONDS');
     });
 
-    it('forwards BRINKETASK_PURGE_INTERVAL_SECONDS in compose.yaml', () => {
+    it('forwards BRINKETASK_PURGE_INTERVAL_SECONDS and uses *_FILE secrets in compose.yaml', () => {
       const composeSource = readFileSync(new URL('../../../compose.yaml', import.meta.url), 'utf8');
+      // Uses short host variable PURGE_INTERVAL_SECONDS to avoid podman-compose 1.3's
+      // self-referential `${VAR:-default}` interpolation bug.
       expect(composeSource).toMatch(
-        /^\s*BRINKETASK_PURGE_INTERVAL_SECONDS:\s*\$\{BRINKETASK_PURGE_INTERVAL_SECONDS:-900\}\s*$/m,
+        /^\s*BRINKETASK_PURGE_INTERVAL_SECONDS:\s*\$\{PURGE_INTERVAL_SECONDS:-900\}\s*$/m,
       );
+      for (const secretVar of SECRET_VARIABLES) {
+        expect(composeSource).not.toMatch(new RegExp(`^\\s*${secretVar}:`, 'm'));
+        expect(composeSource).toMatch(new RegExp(`^\\s*${secretVar}_FILE:\\s*/run/secrets/`, 'm'));
+      }
     });
 
     it('parses complete VAPID settings and supports BRINKETASK_VAPID_PRIVATE_KEY_FILE', () => {

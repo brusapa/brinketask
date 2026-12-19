@@ -1,15 +1,21 @@
-# Example deployment with Docker Compose or Podman Compose.
+# Production-ready example deployment with Docker Compose or Podman Compose.
 #
-#   nix build .#image && docker load < result     # or: podman load < result
-#   export POSTGRES_PASSWORD="$(openssl rand -hex 24)"   # must be URL-safe (hex), see below
-#   docker compose up -d                          # or: podman compose up -d
+# Pulls the published OCI image from GHCR by default (override BRINKETASK_IMAGE to pin by digest or
+# test a locally built image). All secrets are mounted read-only as files from ./secrets/ — never
+# put secrets in this file or in .env. See docs/deployment.md for full setup instructions.
+#
+# Quick start:
+#   mkdir -m 0700 secrets
+#   pw="$(openssl rand -hex 24)"
+#   printf '%s\n' "$pw" > secrets/postgres_password
+#   printf 'postgres://brinketask:%s@db:5432/brinketask\n' "$pw" > secrets/database_url
+#   # Also write secrets/oidc_client_secret and secrets/vapid_private_key (empty file disables
+#   # OIDC or Web Push), then chmod 0444 secrets/* (the 0700 directory restricts host access while
+#   # allowing container UID 10001 to read the mounted files under both Docker and rootless Podman).
+#   docker compose up -d     # or: podman compose up -d
 #
 # BrinkeTask is published on 127.0.0.1:8080 only; put a TLS-terminating reverse proxy in front
 # of it. See docs/deployment.md.
-#
-# POSTGRES_PASSWORD is inserted verbatim into the DATABASE_URL connection URI, so it must only
-# contain URL-safe characters (letters, digits, "-", "_", "." or "~"); a hex string is ideal.
-# Characters such as "@", ":", "/", "?", "#" or "%" break the URI and the app cannot start.
 name: brinketask
 
 services:
@@ -19,7 +25,9 @@ services:
     environment:
       POSTGRES_DB: brinketask
       POSTGRES_USER: brinketask
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
     volumes:
       - db-data:/var/lib/postgresql
     healthcheck:
@@ -29,28 +37,41 @@ services:
       retries: 10
 
   app:
-    image: brinketask:dev
-    pull_policy: never
+    # Override BRINKETASK_IMAGE in .env to pin a digest (recommended) or test a local build.
+    image: ${BRINKETASK_IMAGE:-ghcr.io/brusapa/brinketask:v0.1.0}
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://brinketask:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/brinketask
+      DATABASE_URL_FILE: /run/secrets/database_url
+      # Short host/.env variable names avoid a podman-compose 1.3 bug where self-referential
+      # `${FOO:-default}` fails to expand when `FOO` is unset.
       BRINKETASK_PUBLIC_URL: ${PUBLIC_URL:-}
-      # Login (OIDC); see docs/deployment.md. Without an issuer nobody can log in.
+      # Login (OIDC); see docs/deployment.md. Leave OIDC_ISSUER unset to start without login.
       BRINKETASK_OIDC_ISSUER: ${OIDC_ISSUER:-}
       BRINKETASK_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
-      BRINKETASK_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      BRINKETASK_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      BRINKETASK_OIDC_ALLOWED_GROUP: ${OIDC_ALLOWED_GROUP:-brinketask}
+      BRINKETASK_DEFAULT_TIME_ZONE: ${DEFAULT_TIME_ZONE:-Europe/Madrid}
+      BRINKETASK_TRUST_PROXY: ${TRUST_PROXY:-}
       # Web Push (VAPID) and reminder scheduler; see docs/deployment.md.
-      # Omit all three VAPID variables to run without push notifications.
+      # Leave VAPID_PUBLIC_KEY, VAPID_SUBJECT and secrets/vapid_private_key empty to run without
+      # push notifications.
       BRINKETASK_VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
-      BRINKETASK_VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      BRINKETASK_VAPID_PRIVATE_KEY_FILE: /run/secrets/vapid_private_key
       BRINKETASK_VAPID_SUBJECT: ${VAPID_SUBJECT:-}
-      BRINKETASK_SCHEDULER: ${BRINKETASK_SCHEDULER:-true}
-      BRINKETASK_PURGE_INTERVAL_SECONDS: ${BRINKETASK_PURGE_INTERVAL_SECONDS:-900}
+      BRINKETASK_SCHEDULER: ${SCHEDULER:-true}
+      BRINKETASK_PURGE_INTERVAL_SECONDS: ${PURGE_INTERVAL_SECONDS:-900}
+      BRINKETASK_LOG_LEVEL: ${LOG_LEVEL:-info}
+    secrets:
+      - database_url
+      - oidc_client_secret
+      - vapid_private_key
     ports:
-      - '127.0.0.1:8080:8080'
+      - '127.0.0.1:${BRINKETASK_HOST_PORT:-8080}:8080'
+    # The image ships a built-in shell-less HEALTHCHECK (["CMD", "/bin/brinketask", "--healthcheck"])
+    # that both Docker and Podman run directly without /bin/sh.
     # The app writes nothing to disk: read-only root, no capabilities, no privilege escalation.
     read_only: true
     tmpfs:
@@ -59,6 +80,16 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  database_url:
+    file: ./secrets/database_url
+  oidc_client_secret:
+    file: ./secrets/oidc_client_secret
+  vapid_private_key:
+    file: ./secrets/vapid_private_key
 
 volumes:
   db-data:
