@@ -14,7 +14,10 @@
     {
       packages = forAllSystems (pkgs: rec {
         brinketask = pkgs.callPackage ./nix/package.nix { };
-        image = pkgs.callPackage ./nix/image.nix { inherit brinketask; };
+        image = pkgs.callPackage ./nix/image.nix {
+          inherit brinketask;
+          revision = self.rev or null;
+        };
         default = brinketask;
       });
 
@@ -28,10 +31,11 @@
         {
           inherit brinketask;
           quality = pkgs.callPackage ./nix/tests/quality.nix { inherit brinketask; };
-          nixos = pkgs.callPackage ./nix/tests/nixos.nix { inherit self; };
+          nixos = pkgs.callPackage ./nix/tests/nixos.nix { inherit self brinketask; };
           nixos-login = pkgs.callPackage ./nix/tests/nixos-login.nix { inherit self; };
           format = pkgs.callPackage ./nix/tests/format.nix { };
           shellcheck = pkgs.callPackage ./nix/tests/shellcheck.nix { };
+          actionlint = pkgs.callPackage ./nix/tests/actionlint.nix { };
           module-eval = pkgs.callPackage ./nix/tests/module-eval.nix {
             inherit self nixpkgs;
             inherit (pkgs.stdenv.hostPlatform) system;
@@ -47,6 +51,7 @@
             pkgs.postgresql
             pkgs.nixfmt
             pkgs.shellcheck
+            pkgs.actionlint
           ];
           # Browsers for the Playwright end-to-end tests (dev/testenv/e2e.sh) come from nixpkgs;
           # @playwright/test in package.json is pinned to the same version as playwright-driver.
