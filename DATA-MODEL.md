@@ -169,18 +169,22 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
   `claim_expires_at null` (claimable after 2 min), `first_attempt_at null` (timestamp of the first send claim),
   `sent_at null` (provider acceptance timestamp), `status_code int null`, `error text null`
 - `tag text` stable per job (the browser replaces duplicates if a retry arrives twice)
-- `clicked_at null`, `action text null` (recorded when the SW reports a notification body click — `clicked_at` with `action = null` — or an action button — `clicked_at` + `action`)
+- `clicked_at null` (timestamp of the first notification body click via `POST /api/v1/notification-clicks`),
+  `actioned_at null`, `action text null` (timestamp and action name recorded independently when an action button
+  is applied via `POST /api/v1/notification-actions`; stale actions invalidate sibling tokens without writing
+  `action` or `actioned_at`)
 - On 404/410 → `push_subscriptions.revoked_at` (not deleted: the history references it).
 
 **notification_action_tokens** (actions from the Service Worker without a cookie)
 - `token_hash text` PK, user_id, job_id → reminder_jobs (`ON DELETE CASCADE`),
   `delivery_id` → notification_deliveries (`ON DELETE CASCADE`, identifies which device delivery to record
-  `clicked_at`/`action` on), `generation integer` (= `tasks.version` at send time), `allowed_actions text[]`,
-  `expires_at` (24 h), `used_at null`
-- Indexes `(job_id)`, `(delivery_id)`, partial UNIQUE `(delivery_id) WHERE used_at IS NULL` (at most one active
-  unused action token per `(job, subscription)` delivery; retries replace the prior unused token instead of
-  accumulating one per attempt, while sibling invalidation across devices of the same `job_id` still applies),
-  `(expires_at)`, and `(used_at) WHERE used_at IS NOT NULL`.
+  `clicked_at` or `actioned_at`/`action` on), `generation integer` (= `tasks.version` at send time),
+  `allowed_actions text[]`, `expires_at` (24 h), `used_at null`
+- Indexes `(job_id)`, `(delivery_id)`, `(expires_at)`, and `(used_at) WHERE used_at IS NOT NULL`.
+  Tokens issued for earlier send attempts of the same delivery stay valid until any token of the job is used
+  (actioned or snoozed) or expires — so a notification already delivered on an ambiguous earlier attempt stays
+  usable even if a later retry fails — while using any token invalidates all unused sibling tokens of the same
+  job (both other attempts of the same delivery and other devices). Hash-only storage is preserved.
 - Atomic consumption: `UPDATE … SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now()`
   + check that `generation` = current `tasks.version` (otherwise no-op: the task advanced or was edited), in the
   same transaction as the action; then all tokens of the same job (siblings) are marked used. Replay → 200
