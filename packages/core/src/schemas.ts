@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { RecurrenceValidationError, RRuleParseError } from './errors.js';
 import {
   dateFormatSchema,

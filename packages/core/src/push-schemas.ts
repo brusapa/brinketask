@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { isoPlainDateSchema } from './schemas.js';
 import { uuidSchema } from './task-schemas.js';
 
