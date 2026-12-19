@@ -2685,4 +2685,109 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     expect(finalTask.checklist).toHaveLength(0);
     expect(finalTask.reminders).toHaveLength(0);
   });
+
+  it('supports time, location, and wifi trigger_type values in schema while scheduling only time triggers (SPEC §5.5)', async () => {
+    // 1. API accepts only time reminders and rejects explicit non-time triggerType fields.
+    const rejectedInline = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Rejected non-time inline trigger',
+      dateKind: 'datetime',
+      dueDate: '2026-06-10',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0, triggerType: 'location' }],
+    });
+    expect(rejectedInline.status).toBe(400);
+    expect(await rejectedInline.json()).toEqual({ error: 'unknown_field' });
+
+    const createRes = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Trigger types task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-10',
+      dueTime: '09:00',
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as TaskDto;
+    expect(created.reminders).toHaveLength(1);
+    const timeReminderId = created.reminders[0]!.id;
+    expect(created.reminders[0]!.triggerType).toBe('time');
+
+    const rejectedSubroute = await apiRequest(alice, 'POST', `/tasks/${created.id}/reminders`, {
+      kind: 'offset',
+      offsetMinutes: 10,
+      triggerType: 'wifi',
+    });
+    expect(rejectedSubroute.status).toBe(400);
+    expect(await rejectedSubroute.json()).toEqual({ error: 'unknown_field' });
+
+    // 2. Schema check constraints allow 'time', 'location', and 'wifi', and reject other values.
+    const locationReminderId = uuidv7();
+    const wifiReminderId = uuidv7();
+    await sql`
+      INSERT INTO reminders (id, task_id, trigger_type, offset_minutes, days_before, at_time)
+      VALUES
+        (${locationReminderId}, ${created.id}, 'location', NULL, NULL, NULL),
+        (${wifiReminderId}, ${created.id}, 'wifi', NULL, NULL, NULL)
+    `;
+
+    let invalidTriggerError: { code?: string; constraint_name?: string } | undefined;
+    try {
+      await sql`
+        INSERT INTO reminders (id, task_id, trigger_type, offset_minutes, days_before, at_time)
+        VALUES (${uuidv7()}, ${created.id}, 'bluetooth', NULL, NULL, NULL)
+      `;
+    } catch (err) {
+      invalidTriggerError = err as { code?: string; constraint_name?: string };
+    }
+    expect(invalidTriggerError?.code).toBe('23514');
+    expect(invalidTriggerError?.constraint_name).toBe('reminders_trigger_type_check');
+
+    // 3. Reads return stored location/wifi rows cleanly, while task and zone rescheduling create
+    // pending reminder_jobs strictly for trigger_type = 'time' reminders.
+    const readRes = await apiRequest(alice, 'GET', `/tasks/${created.id}`);
+    expect(readRes.status).toBe(200);
+    const readTask = (await readRes.json()) as TaskDto;
+    expect(readTask.reminders.map((r) => r.triggerType).sort()).toEqual([
+      'location',
+      'time',
+      'wifi',
+    ]);
+
+    const patchRes = await apiRequest(alice, 'PATCH', `/tasks/${created.id}`, {
+      version: created.version,
+      dueDate: '2026-06-11',
+    });
+    expect(patchRes.status).toBe(200);
+
+    const jobsAfterDateEdit = await queryReminderJobs(created.id);
+    const pendingAfterDateEdit = jobsAfterDateEdit.filter((j) => j.status === 'pending');
+    expect(pendingAfterDateEdit).toHaveLength(1);
+    expect(pendingAfterDateEdit[0]!.reminder_id).toBe(timeReminderId);
+    expect(pendingAfterDateEdit[0]!.occurrence_date).toBe('2026-06-11');
+    expect(
+      jobsAfterDateEdit.filter(
+        (j) => j.reminder_id === locationReminderId || j.reminder_id === wifiReminderId,
+      ),
+    ).toHaveLength(0);
+
+    // Changing profile time zone recalculates floating time reminders only (0 jobs for location/wifi).
+    const me = (await (await apiRequest(alice, 'GET', '/me')).json()) as Me;
+    const zonePatch = await apiRequest(alice, 'PATCH', '/me', {
+      version: me.version,
+      timeZone: 'America/New_York',
+    });
+    expect(zonePatch.status).toBe(200);
+
+    const jobsAfterZoneEdit = await queryReminderJobs(created.id);
+    const pendingAfterZoneEdit = jobsAfterZoneEdit.filter((j) => j.status === 'pending');
+    expect(pendingAfterZoneEdit).toHaveLength(1);
+    expect(pendingAfterZoneEdit[0]!.reminder_id).toBe(timeReminderId);
+    expect(pendingAfterZoneEdit[0]!.fire_at.toISOString()).toBe('2026-06-11T13:00:00.000Z');
+    expect(
+      jobsAfterZoneEdit.filter(
+        (j) => j.reminder_id === locationReminderId || j.reminder_id === wifiReminderId,
+      ),
+    ).toHaveLength(0);
+  });
 });
