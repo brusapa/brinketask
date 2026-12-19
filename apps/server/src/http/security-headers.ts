@@ -9,8 +9,9 @@ import type { MiddlewareHandler } from 'hono';
  * - `style-src 'self' 'unsafe-inline'`: required because `@radix-ui/react-dialog` (via
  *   `react-remove-scroll-bar` / `react-style-singleton`) injects a runtime `<style>` element with
  *   measured scrollbar widths when opening any Dialog or Sheet (cannot be statically hashed and
- *   cannot use nonces without breaking static caching), and standalone `/auth/*` error pages
- *   (`apps/server/src/auth/pages.ts`) embed a `<style>` block.
+ *   cannot use nonces without breaking static caching). Note: standalone `/auth/*` error pages
+ *   (`apps/server/src/auth/pages.ts`) only use a static `<style>` block, which could be hashed or
+ *   moved to a stylesheet if Radix's runtime style injection is ever removed.
  * - `connect-src 'self'`: Web Push endpoints are contacted by the server (`WebPushProvider`), not
  *   by the browser; `PushManager.subscribe()` is handled internally by the browser UA, and the
  *   Service Worker only calls same-origin `/api/v1/notification-*` endpoints.

@@ -232,7 +232,8 @@ Notes on the app's CSP:
   nonces (preserving static SPA caching).
 - **`style-src 'self' 'unsafe-inline'`** is required because Radix UI Dialog/Sheet scroll locking
   (`react-remove-scroll-bar` / `react-style-singleton`) injects a `<style>` element with runtime
-  scrollbar measurements, and standalone `/auth/*` error pages embed a `<style>` block.
+  scrollbar measurements (which cannot be statically hashed and cannot use per-request nonces
+  without breaking static SPA caching).
 - **`connect-src 'self'`** is sufficient for Web Push: browser push endpoints are contacted
   server-side by BrinkeTask (`WebPushProvider`), `PushManager.subscribe()` is handled by the
   browser outside page CSP, and the Service Worker only calls same-origin `/api/v1/notification-*`
