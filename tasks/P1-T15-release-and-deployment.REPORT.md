@@ -1,0 +1,187 @@
+# P1-T15 Report: First release, published OCI image and deployment guide
+
+Branch: `p1/release-deployment` (from `main`)
+Version: `0.1.0` (tag not created by this PR; created by Hermes after review and go-ahead)
+
+## Summary of deliverables
+
+1. **Published OCI image workflow (`.github/workflows/image.yml`) & image metadata (`nix/image.nix`, `flake.nix`):**
+   - Builds the `linux/amd64` OCI image with Nix (`nix build .#image`), keeping the runtime closure
+     shell-less (`nodejs-slim_24`, compiled binary wrapper, CA certs, minimal `fakeNss`, `/tmp`).
+   - Added `/bin/brinketask --healthcheck` (`apps/server/src/healthcheck.ts`, wired in
+     `apps/server/src/main.ts` before config/DB startup) and configured the OCI image's built-in
+     shell-less `Healthcheck` (`["CMD", "/bin/brinketask", "--healthcheck"]`), so both Docker and
+     Podman run native healthchecks directly without `/bin/sh`.
+   - Set OCI labels (`org.opencontainers.image.title`, `description`, `source`, `version`, and
+     `revision` from `self.rev` on clean git commits); omitted `org.opencontainers.image.licenses`
+     because the license is undecided (`DECISIONS.md`).
+   - `.github/workflows/image.yml` uses least-privilege permissions (`contents: read` at workflow
+     level; `packages: write` granted **only** in the `publish` job) and pins every third-party
+     action to its full commit SHA.
+   - Pull requests run `build-and-verify` in dry-run mode (build `.#image`, validate OCI labels and
+     revision, run `dev/compose-smoke.sh --engine docker`, do not log in or push).
+   - Pushes to `main` publish `ghcr.io/brusapa/brinketask:edge`; pushes to `v*` tags verify the tag
+     matches `v<version>` from `package.json`, publish `ghcr.io/brusapa/brinketask:vX.Y.Z` (plus
+     `latest` for stable `vX.Y.Z` tags without a prerelease suffix), verify the loaded image ID
+     matches the verified build, and print the pushed immutable digest in `$GITHUB_STEP_SUMMARY`.
+   - Added `nix/tests/actionlint.nix` (with embedded `shellcheck`) to `flake.nix` checks and
+     `devShells.default`, and updated `.github/workflows/ci.yml` to also run on `v*` tags.
+   - Multi-arch (`aarch64-linux`) was intentionally deferred because `flake.nix` currently builds
+     and tests `x86_64-linux` only.
+
+2. **Versioning and release notes (`0.1.0`):**
+   - Bumped `packages/core/src/version.ts`, root `package.json`, `packages/core/package.json`,
+     `apps/server/package.json`, `apps/web/package.json`, and synced `nix/package.nix` directly to
+     `package.json` via `lib.importJSON`.
+   - Added `packages/core/src/version.test.ts` to assert all manifests stay in sync with
+     `packages/core/src/version.ts`; `GET /api/v1/meta` reports `{ "name": "BrinkeTask", "version": "0.1.0" }`.
+   - Added `CHANGELOG.md` (Keep a Changelog 1.1.0) covering Phase 0, Phase 1a, and Phase 1b, and
+     updated `README.md` status and document links.
+
+3. **Production deployment guide (`docs/deployment.md`) and `compose.yaml`:**
+   - Extended `docs/deployment.md` into an end-to-end production guide covering:
+     - Pocket ID 2.19.3 OIDC setup (confidential client, callback URL, PKCE S256, `brinketask`
+       group, `openid profile email groups` scopes and `groups` claim).
+     - Web Push VAPID key generation with built-in Node.js (`node:crypto`) and OpenSSL commands
+       (removed `npx web-push`), `mailto:` subject, key-loss warning, and why HTTPS is mandatory.
+     - Reverse proxy configuration (`BRINKETASK_PUBLIC_URL`, `X-Forwarded-Proto/Host/For`,
+       `BRINKETASK_TRUST_PROXY`, `Origin` preservation, explicit statement that WebSockets are not
+       needed) with minimal Caddy and nginx examples.
+     - Native NixOS module example (`database.createLocally = true`, sops-nix/agenix `*_FILE`
+       secrets loaded via systemd `LoadCredential`, loopback firewall posture, upgrades and
+       rollbacks).
+     - Published OCI image digest verification (`skopeo inspect`, `docker buildx imagetools inspect`,
+       `docker`/`podman image inspect`, digest pinning), hardened `compose.yaml`, rootless Podman
+       Quadlet systemd units, and container upgrades with migrations.
+     - Operations: `pg_dump` / `pg_restore` backup examples and required backup inventory (database +
+       VAPID keys + secrets), `/livez` + `/healthz` + `/api/v1/meta` monitoring, JSON logs, and the
+       notification delivery/latency report as the Phase 1b 2-week exit metric.
+     - Numbered top-to-bottom first-run checklist.
+   - Updated `compose.yaml` to default to `ghcr.io/brusapa/brinketask:v0.1.0` (overridable via
+     `BRINKETASK_IMAGE`), mount all secrets exclusively as read-only files from `./secrets/`
+     (`POSTGRES_PASSWORD_FILE`, `DATABASE_URL_FILE`, `BRINKETASK_OIDC_CLIENT_SECRET_FILE`,
+     `BRINKETASK_VAPID_PRIVATE_KEY_FILE`), avoid `podman-compose 1.3`'s self-referential
+     `${VAR:-default}` expansion bug using short `.env` variable names, and inherit the image's
+     built-in shell-less healthcheck. Added `/secrets/` to `.gitignore` and updated
+     `apps/server/src/config.test.ts` to assert every secret in `SECRET_VARIABLES` uses `*_FILE` in
+     `compose.yaml`.
+
+4. **Verification extensions (`nix/tests/nixos.nix` and `dev/compose-smoke.sh`):**
+   - Extended `nix/tests/nixos.nix` (already deploying `database.createLocally = true` with
+     root-owned `0400` `*_FILE` secrets via `LoadCredential` behind nginx TLS) to verify
+     `/api/v1/meta` reports `0.1.0`, `brinketask --healthcheck` exits `0` when healthy and fails
+     during a PostgreSQL outage (`503`), and port `8080` binds loopback only.
+   - Added `dev/compose-smoke.sh` to validate OCI labels/revision/healthcheck metadata and smoke-test
+     `compose.yaml` with generated file-based secrets on an isolated loopback port.
+
+## Verification results
+
+All checks were run against the committed tree (`a536ed1`).
+
+### 1. `nix flake check --no-write-lock-file -L`
+
+All 25 flake checks passed (`packages.brinketask`, `packages.image`, `checks.brinketask`,
+`checks.quality`, `checks.nixos`, `checks.nixos-login`, `checks.format`, `checks.shellcheck`,
+`checks.actionlint`, `checks.module-eval`, `devShells.default`, `formatter`):
+
+```text
+packages/core test:  Test Files  15 passed (15)
+packages/core test:       Tests  596 passed (596)
+apps/web test:       Test Files  14 passed (14)
+apps/web test:            Tests  269 passed (269)
+apps/server test:    Test Files  28 passed (28)
+apps/server test:         Tests  417 passed (417)
+all checks passed!
+```
+
+### 2. Local `pnpm` checks and `actionlint`
+
+```text
+pnpm typecheck                                        # pass (core, server, web)
+pnpm lint                                             # pass (eslint . && prettier --check .)
+pnpm test                                             # pass
+pnpm build                                            # pass
+pnpm --filter @brinketask/server exec drizzle-kit check # Everything's fine
+actionlint -shellcheck="$(which shellcheck)" .github/workflows/*.yml  # 0 findings
+```
+
+### 3. `dev/compose-smoke.sh` (Podman and Docker, with `--expect-revision a536ed1...`)
+
+Note on the dev host's Docker bridge: as recorded in `tasks/P0-T1-scaffold.REPORT.md`, this host's
+nftables `inet filter forward` policy is `drop`, which blocks container-to-container traffic across a
+Docker bridge network (verified with two official `postgres:18-alpine` containers). On this host,
+`compose.yaml` was verified end-to-end with **Podman Compose** (`podman-compose 1.3.0`), validated
+with **`docker-compose config`** (nixpkgs `docker-compose 5.7.1`), and the exact Nix-built OCI image
+with file-based secrets and PostgreSQL 18 was verified end-to-end under **Docker** (`26.1.5`) via
+`--engine docker-shared-net`. In GitHub Actions (`ubuntu-latest`), `.github/workflows/image.yml` runs
+`dev/compose-smoke.sh --engine docker` (full Docker Compose bridge mode) on every PR and push.
+
+Verbatim output (clean committed tree):
+
+```text
+==> === starting compose smoke test with podman ===
+Loaded image: localhost/brinketask:dev
+PASS  [podman] image OS is linux
+PASS  [podman] image arch is amd64
+PASS  [podman] image user is 10001:10001
+PASS  [podman] label title
+PASS  [podman] label source
+PASS  [podman] label version
+PASS  [podman] license label omitted
+PASS  [podman] built-in shell-less healthcheck
+PASS  [podman] label revision
+==> [podman] starting compose stack (brinketask-smoke-podman-438797) on 127.0.0.1:18080
+PASS  [podman] /healthz reports database=ok and scheduler=ok
+       {"status":"ok","checks":{"database":{"status":"ok"},"scheduler":{"status":"ok","lastTickAt":"2026-12-19T10:54:28.511Z"}}}
+PASS  [podman] /livez reports status=ok
+PASS  [podman] /api/v1/meta name
+PASS  [podman] /api/v1/meta version
+PASS  [podman] / serves BrinkeTask SPA
+PASS  [podman] /bin/brinketask --healthcheck exits 0 inside distroless container
+PASS  [podman] native container health status
+PASS  [podman] no secrets leaked to app container logs
+==> tearing down compose project brinketask-smoke-podman-438797
+PASS  [podman] clean teardown complete
+==> all compose smoke checks passed (podman)
+==> === starting Docker compose config + shared-netns smoke test ===
+Loaded image: brinketask:dev
+PASS  [docker] image OS is linux
+PASS  [docker] image arch is amd64
+PASS  [docker] image user is 10001:10001
+PASS  [docker] label title
+PASS  [docker] label source
+PASS  [docker] label version
+PASS  [docker] license label omitted
+PASS  [docker] built-in shell-less healthcheck
+PASS  [docker] label revision
+PASS  [docker] compose.yaml passes compose config validation
+PASS  [docker] PostgreSQL 18 ready with POSTGRES_PASSWORD_FILE
+PASS  [docker] /healthz reports database=ok and scheduler=ok
+       {"status":"ok","checks":{"database":{"status":"ok"},"scheduler":{"status":"ok","lastTickAt":"2026-12-19T10:54:38.02Z"}}}
+PASS  [docker] /livez reports status=ok
+PASS  [docker] /api/v1/meta name
+PASS  [docker] /api/v1/meta version
+PASS  [docker] / serves BrinkeTask SPA
+PASS  [docker] /bin/brinketask --healthcheck exits 0 inside distroless container
+PASS  [docker] native container health status
+PASS  [docker] no secrets leaked to app container logs
+==> removing temporary Docker containers (brinketask-smoke-docker-app-438546 brinketask-smoke-docker-db-438546)
+PASS  [docker] clean teardown complete
+==> all compose smoke checks passed (docker-shared-net)
+```
+
+### 4. VAPID key-generation snippet verification
+
+Tested both documented commands (`node -e ...` and the pure `openssl` snippet across 50 generated
+key pairs) against Node's `crypto.createECDH('prime256v1')` validation: 65-byte uncompressed P-256
+public keys (`0x04` prefix), 32-byte private keys, matching public key derivation, unpadded
+base64url encoding.
+
+## Commits
+
+- `chore: bump version to 0.1.0 and add version sync test`
+- `feat: add CLI healthcheck probe, OCI labels, and extended NixOS test`
+- `feat: switch compose.yaml to file secrets and add compose smoke script`
+- `ci: publish OCI image to GHCR and add actionlint flake check`
+- `docs: add CHANGELOG and complete v0.1.0 deployment guide`
+- `docs: add P1-T15 release and deployment report`
