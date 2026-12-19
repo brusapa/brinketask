@@ -54,20 +54,20 @@ jobs:
           version=$(jq -r '.version' package.json)
           expected_rev=$(git rev-parse HEAD)
 
-          # Runs compose.yaml against the Nix-built image, validates OCI labels, /healthz,
-          # /api/v1/meta version, built-in --healthcheck, and zero secret leaks.
-          dev/compose-smoke.sh \
-            --engine docker \
-            --image-archive "$IMAGE_ARCHIVE" \
-            --expected-version "$version" \
-            --expect-revision "$expected_rev"
-
-          image_id=$(docker image inspect --format '{{.Id}}' brinketask:dev)
-
           tags=()
           if [[ "$REF" == refs/tags/v* ]]; then
             if [[ "$REF_NAME" != "v${version}" ]]; then
               echo "ERROR: git tag '${REF_NAME}' does not match package version 'v${version}'" >&2
+              exit 1
+            fi
+            # Confirm the tagged commit is reachable from origin/main before verifying or publishing.
+            if [[ -f "$(git rev-parse --git-dir)/shallow" ]]; then
+              git fetch --no-tags --unshallow origin +refs/heads/main:refs/remotes/origin/main
+            else
+              git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            fi
+            if ! git merge-base --is-ancestor "$expected_rev" origin/main; then
+              echo "ERROR: tagged commit '${expected_rev}' is not reachable from origin/main" >&2
               exit 1
             fi
             tags+=("ghcr.io/brusapa/brinketask:${REF_NAME}")
@@ -77,6 +77,16 @@ jobs:
           elif [[ "$REF" == "refs/heads/main" ]]; then
             tags+=("ghcr.io/brusapa/brinketask:edge")
           fi
+
+          # Runs compose.yaml against the Nix-built image, validates OCI labels, /healthz,
+          # /api/v1/meta version, built-in --healthcheck, and zero secret leaks.
+          dev/compose-smoke.sh \
+            --engine docker \
+            --image-archive "$IMAGE_ARCHIVE" \
+            --expected-version "$version" \
+            --expect-revision "$expected_rev"
+
+          image_id=$(docker image inspect --format '{{.Id}}' brinketask:dev)
 
           joined_tags="${tags[*]:-}"
           {
@@ -97,9 +107,41 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  flake-check:
+    name: Full flake check (release gate)
+    if: >-
+      github.event_name == 'push'
+      && github.repository == 'brusapa/brinketask'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+
+      - uses: nix-community/cache-nix-action@135667ec418502fa5a3598af6fb9eb733888ce6a # v6.1.3
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'pnpm-lock.yaml', 'nix/**') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          gc-max-store-size-linux: 6G
+
+      - name: nix flake check
+        run: nix flake check -L
+
   publish:
     name: Publish OCI image to GHCR
-    needs: [build-and-verify]
+    needs: [build-and-verify, flake-check]
     if: >-
       github.event_name == 'push'
       && github.repository == 'brusapa/brinketask'
