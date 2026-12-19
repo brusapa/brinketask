@@ -4,12 +4,13 @@ Subtasks appear as task cards with an editable title, priority, date and reminde
 
 ## Verification
 
-- Development-shell checks passed: `pnpm typecheck`, `pnpm lint`, `pnpm -r test`, `pnpm build`, and the Playwright TypeScript check. Vitest passed 596 core, 276 web and 247 server tests without a database URL.
+- Development-shell checks passed: `pnpm typecheck`, `pnpm lint`, `pnpm -r test`, `pnpm build`, and the Playwright TypeScript check. Vitest passed 596 core, 279 web and 247 server tests without a database URL.
 - `nix flake check --no-write-lock-file -L` passed, including all 418 server tests with PostgreSQL and both NixOS VM tests. Final output: `all checks passed!`
 - The browser accessibility audit reported: `Accessibility, contrast and target checks passed in both themes and viewports.`
-- The fixed-clock Chromium test in `dev/testenv/e2e/tasks-detail.spec.ts` exercised editing a dated child with a reminder, completing, reopening, deleting and restoring it. It exercised checklist editing, all three reorder controls, Undo and reload. Output: `1 passed (6.1s)`.
-- A second Chromium run used a disposable copy with the T19a server changes. It completed a child, reloaded the page, then required a successful response from the reopen endpoint before continuing. Output: `1 passed (6.9s)`. The T17 base lacks that endpoint.
+- The fixed-clock Chromium test in `dev/testenv/e2e/tasks-detail.spec.ts` exercised editing a dated child with a reminder, completing, reopening, deleting and restoring it. It exercised checklist editing, all three reorder controls, Undo and reload. Output: `1 passed (8.5s)`.
+- A second Chromium run used a disposable copy with the T19a server changes. It completed a child, reloaded the page, then required a successful response from the reopen endpoint before continuing. Output: `1 passed (7.0s)`. The T17 base lacks that endpoint.
 - The workspace tests held a reorder request open to inspect the optimistic state, then returned either a server failure or a conflict and asserted the resulting order and accessible alert. The database regression changes a sibling while the item's own version remains current.
+- Cross-review prompted fixes for focus after keyboard and menu moves, inline rename focus, retaining an unsuccessful add, and keeping a parent open across smart-view refreshes. The Chromium flow checks focus after reordering. Workspace tests exercise the breadcrumb refresh, restoring a deleted child into Today, and failed-add retry. Gemini approved the fixes in the third review round.
 - Reviewed the change against `docs/CONVENTIONS.md`, including version checks under the existing task lock, localization, accessible controls, clock use, frozen directories and diff hygiene.
 
 ![Task details with subtasks and checklist in light mode](../design/shots/impl/task-parts-light.png)
@@ -42,4 +43,6 @@ The table covers the task-detail requirements and their existing server behavior
 | §5.4 recurrence patterns, presets, end dates, series restart and completion at series end | Core recurrence, Schedule and task service | Core recurrence suite, Workspace schedule tests and task detail E2E | Done |
 | Prototype item 1 child cards, metadata, chevron and return breadcrumb | TaskParts and Detail | Task detail E2E and both screenshots | Done |
 | Prototype item 1 checklist rows, progress and explanatory headers | TaskParts and English catalog | Task detail E2E, catalog test and both screenshots | Done |
+| Prototype item 4 list and folder creation and actions | OrganizationNav and organization service; the separate T19b brief covers context-menu invocation | OrganizationNav and organization integration suites | Existing management actions done; context-menu work tracked by P1-T19b under issue #41 |
+| Prototype item 6 task context menu, selection and bulk actions | P1-T19b task brief; the detail-panel operations here can also be performed individually | P1-T19b owns the menu and bulk-action acceptance tests | Tracked by P1-T19b under issue #41 |
 | Accessible optimistic add, delete and reorder feedback, rollback on failure | TaskParts, TaskList and Notices | Workspace action and rejection tests | Done |
