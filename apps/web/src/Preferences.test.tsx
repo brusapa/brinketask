@@ -118,3 +118,32 @@ it('refreshes inline permission when the window regains focus', async () => {
   await waitFor(() => expect(screen.getByText('Enable notifications')).toBeEnabled());
   expect(screen.queryByText(/Allow notifications in your browser/)).toBeNull();
 });
+
+it('keeps canonical zone dismissals and restores focus even with storage blocked', async () => {
+  const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
+  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [alias, primary] =
+    browser === 'America/New_York' ? ['Japan', 'Asia/Tokyo'] : ['US/Eastern', 'America/New_York'];
+  const notice = (timeZone: string) => (
+    <main>
+      <h1 tabIndex={-1}>Inbox</h1>
+      <ZoneNotice profile={{ ...profile, timeZone }} busy={false} save={vi.fn()} />
+    </main>
+  );
+  await mount(notice(alias));
+  fireEvent.click(screen.getByText('Keep ' + alias));
+  expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
+  cleanup();
+  await mount(notice(primary));
+  expect(screen.queryByText('Switch')).toBeNull();
+  cleanup();
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new Error('Storage unavailable');
+  });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('Storage unavailable');
+  });
+  await mount(notice(primary));
+  fireEvent.click(screen.getByText('Keep ' + primary));
+  expect(screen.queryByText('Switch')).toBeNull();
+});

@@ -5,13 +5,26 @@ import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
 import * as push from './push';
-import { type TaskDto } from '@brinketask/core';
+import { type Me, type TaskDto } from '@brinketask/core';
 
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
 const eventId = '0193b5a0-0000-7000-8000-000000000003';
 const profileId = '0193b5a0-0000-7000-8000-000000000005';
 const stamp = '2026-01-01T00:00:00Z';
+const profile: Me = {
+  id: profileId,
+  email: null,
+  displayName: null,
+  timeZone: 'UTC',
+  locale: 'en',
+  weekStart: 1,
+  dateFormat: 'dd/MM/yyyy',
+  timeFormat24h: true,
+  defaultAlldayReminderTime: '06:00',
+  theme: 'system',
+  version: 1,
+};
 const inbox = {
   id: listId,
   name: 'Inbox',
@@ -84,20 +97,7 @@ async function workspace(
     reads.push(path);
     const override = readOverride?.(path);
     if (override) return override;
-    if (path === '/api/v1/me')
-      return Response.json({
-        id: profileId,
-        email: null,
-        displayName: null,
-        timeZone: 'UTC',
-        locale: 'en',
-        weekStart: 1,
-        dateFormat: 'dd/MM/yyyy',
-        timeFormat24h: true,
-        defaultAlldayReminderTime: '06:00',
-        theme: 'system',
-        version: 1,
-      });
+    if (path === '/api/v1/me') return Response.json(profile);
     if (path === '/api/v1/folders')
       return Response.json({
         folders: withOrganization
@@ -2028,7 +2028,10 @@ it('refreshes search after completing and undoing a result', async () => {
 });
 
 it.each([400, 409])('restores preferences after a rejected save (%i)', async (status) => {
-  await workspace();
+  const latest = { ...profile, dateFormat: 'MM/dd/yyyy', version: 3 };
+  const reads = await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me' && mutations.mock.calls.length ? Response.json(latest) : undefined,
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
   const format = screen.getByLabelText('Date format');
   expect(format).toHaveValue('dd/MM/yyyy');
@@ -2051,7 +2054,93 @@ it.each([400, 409])('restores preferences after a rejected save (%i)', async (st
     ),
   );
   await screen.findByText(status === 409 ? /changed elsewhere/ : /value is invalid/);
-  expect(format).toHaveValue('dd/MM/yyyy');
+  const card = screen.getByRole('group', { name: 'Preferences' });
+  expect(within(card).getByRole('alert')).toBeVisible();
+  expect(format).toHaveValue(status === 409 ? latest.dateFormat : profile.dateFormat);
+  clickButton('Dismiss');
+  expect(within(card).queryByRole('alert')).toBeNull();
+  expect(reads.filter((p) => p === '/api/v1/me')).toHaveLength(status === 409 ? 2 : 1);
+  if (status === 409) {
+    mutations.mockReturnValueOnce(Response.json({ ...latest, theme: 'dark', version: 4 }));
+    changeField('Appearance', 'dark');
+    await waitFor(() => expect(card).toHaveAttribute('aria-busy', 'false'));
+    expect(mutations.mock.calls[1]).toEqual(['/api/v1/me', 'PATCH', { version: 3, theme: 'dark' }]);
+  }
+});
+
+it('preserves preference focus and sibling drafts through successive versioned saves', async () => {
+  await workspace();
+  clickButton('Settings');
+  const zone = screen.getByLabelText('Time zone');
+  const time = screen.getByLabelText('Default all-day reminder time');
+  changeField('Default all-day reminder time', '07:15');
+  changeField('Time zone', 'US/Eastern');
+  const apply = screen.getByRole('button', { name: 'Save time zone' });
+  apply.focus();
+  const gate = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(gate.promise);
+  fireEvent.click(apply);
+  expect(apply).toHaveFocus();
+  expect(apply).toBeEnabled();
+  expect(zone).toHaveValue('America/New_York');
+  expect(time).toHaveValue('07:15');
+  fireEvent.click(apply);
+  const updated = { ...profile, timeZone: 'America/New_York', version: 2 };
+  gate.resolve(Response.json(updated));
+  await waitFor(() =>
+    expect(screen.getByRole('group', { name: 'Preferences' })).toHaveAttribute(
+      'aria-busy',
+      'false',
+    ),
+  );
+  expect(apply).toHaveFocus();
+  expect(apply).toHaveAttribute('aria-disabled', 'true');
+  mutations.mockReturnValueOnce(
+    Response.json({ ...updated, defaultAlldayReminderTime: '07:15', version: 3 }),
+  );
+  time.focus();
+  fireEvent.submit(time.closest('form')!);
+  await waitFor(() =>
+    expect(screen.getByRole('group', { name: 'Preferences' })).toHaveAttribute(
+      'aria-busy',
+      'false',
+    ),
+  );
+  expect(time).toHaveFocus();
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/me', 'PATCH', { timeZone: 'America/New_York', version: 1 }],
+    ['/api/v1/me', 'PATCH', { defaultAlldayReminderTime: '07:15', version: 2 }],
+  ]);
+});
+
+it('shows invalid time zones inline and keeps the task list usable', async () => {
+  await workspace();
+  clickButton('Settings');
+  changeField('Time zone', 'Mars/Phobos');
+  clickButton('Save time zone');
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose a valid regional time zone or UTC.');
+  expect(mutations).not.toHaveBeenCalled();
+  clickButton('Inbox');
+  expect(await screen.findByText('1 open task')).toBeVisible();
+});
+
+it('switches browser zone, focuses the main heading and refetches tasks after confirmation', async () => {
+  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const other = browser === 'Asia/Tokyo' ? 'UTC' : 'Asia/Tokyo';
+  const reads = await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me' ? Response.json({ ...profile, timeZone: other }) : undefined,
+  );
+  const gate = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(gate.promise);
+  const start = reads.length;
+  clickButton('Switch');
+  expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
+  expect(reads.slice(start)).toEqual([]);
+  gate.resolve(Response.json({ ...profile, timeZone: browser, version: 2 }));
+  await waitFor(() => expect(reads.slice(start)).toEqual(['/api/v1/lists/' + listId + '/tasks']));
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/me', 'PATCH', { timeZone: browser, version: 1 }],
+  ]);
 });
 
 it('enrolls from Add reminder after a grant and confirms subscription', async () => {
@@ -2074,4 +2163,48 @@ it('enrolls from Add reminder after a grant and confirms subscription', async ()
   expect(confirmation).toHaveAttribute('role', 'status');
   expect(requestPermission).toHaveBeenCalledTimes(1);
   expect(subscribe.mock.calls).toEqual([[profileId, 'fixture', expect.any(String), registration]]);
+});
+
+it('keeps focus on the date format select and applies its saved format to rows', async () => {
+  await workspace([{ ...dated, dueDate: '2026-01-15' }]);
+  clickButton('Settings');
+  const select = screen.getByLabelText('Date format');
+  select.focus();
+  const gate = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(gate.promise);
+  changeField('Date format', 'MM/dd/yyyy');
+  expect(select).toBeEnabled();
+  expect(select).toHaveFocus();
+  gate.resolve(Response.json({ ...profile, dateFormat: 'MM/dd/yyyy', version: 2 }));
+  await waitFor(() =>
+    expect(screen.getByRole('group', { name: 'Preferences' })).toHaveAttribute(
+      'aria-busy',
+      'false',
+    ),
+  );
+  expect(select).toHaveFocus();
+  clickButton('Inbox');
+  expect(await screen.findByText('01/15/2026')).toHaveAttribute('datetime', '2026-01-15');
+});
+
+it('shows the zone notice in Settings even when browser storage is unavailable', async () => {
+  const blocked = () => {
+    throw new DOMException('Storage unavailable', 'SecurityError');
+  };
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked);
+  const zone =
+    Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Tokyo' ? 'UTC' : 'Asia/Tokyo';
+  await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me'
+      ? Response.json({ ...profile, timeZone: zone, theme: 'dark' })
+      : undefined,
+  );
+  clickButton('Settings');
+  const main = within(screen.getByRole('main'));
+  expect(main.getByRole('button', { name: 'Switch' })).toBeVisible();
+  expect(document.documentElement).toHaveClass('dark');
+  fireEvent.click(main.getByRole('button', { name: 'Keep ' + zone }));
+  expect(main.getByRole('heading', { name: 'Settings' })).toHaveFocus();
+  expect(main.queryByRole('button', { name: 'Switch' })).toBeNull();
 });

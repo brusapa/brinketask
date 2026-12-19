@@ -269,6 +269,7 @@
     "next": "Next month",
     "time24Hint": "HH:MM",
     "time12Hint": "HH:MM AM/PM",
+    "invalidZone": "Choose a valid regional time zone or UTC.",
     "invalidTime": "Enter a valid time.",
     "saveTime": "Save reminder time"
   }

@@ -27,12 +27,20 @@ export function Settings({
   );
   const [key, setKey] = useState<string | null>();
   const [rows, setRows] = useState<PushSubscriptionDto[]>([]);
-  const [label, setLabel] = useState(() => push.device(user)?.label ?? push.defaultLabel(t));
+  const [savedDevice] = useState(() => {
+    try {
+      return push.device(user);
+    } catch {
+      // Device identity may be unavailable when the browser restricts storage.
+      return null;
+    }
+  });
+  const [label, setLabel] = useState(() => savedDevice?.label ?? push.defaultLabel(t));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
-  const [current, setCurrent] = useState(() => push.device(user)?.id);
+  const [current, setCurrent] = useState(savedDevice?.id);
   useEffect(() => {
     if (!push.supported()) return;
     let live = true;
@@ -118,7 +126,7 @@ export function Settings({
   }
   return (
     <main className="task-list max-w-2xl space-y-6">
-      <h1>{t('push.settings')}</h1>
+      <h1 tabIndex={-1}>{t('push.settings')}</h1>
       {children}
       <section className="grid gap-3 rounded-lg border p-5">
         <h2>{t('push.heading')}</h2>

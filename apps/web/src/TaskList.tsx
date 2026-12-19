@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { ClockAlert } from 'lucide-react';
 import {
@@ -36,6 +44,7 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 export function TaskList({
   list,
   search = false,
+  notice: zoneNotice,
   view,
   heading,
   invalidate,
@@ -50,6 +59,7 @@ export function TaskList({
 }: {
   profile: Me;
   search?: boolean;
+  notice?: ReactNode;
   list: ListDto;
   view: OpenView | undefined;
   heading: string;
@@ -65,7 +75,7 @@ export function TaskList({
   const { t } = useTranslation();
   const sortKey = 'brinketask.sort.' + profile.id + '.' + (view ?? list.id);
   const [sort, setSort] = useState<TaskSortMode>(() => {
-    const saved = localStorage.getItem(sortKey);
+    const saved = readBrowserPreference(sortKey);
     return saved === 'date' || saved === 'priority' ? saved : view ? 'date' : 'manual';
   });
   const [groups, setGroups] = useState<Awaited<ReturnType<typeof sections>>>([]);
@@ -413,13 +423,14 @@ export function TaskList({
         <h1 id="list-heading" tabIndex={-1}>
           {heading}
         </h1>
+        {zoneNotice}
         <label className="my-3 flex items-center gap-2">
           {t('views.sort')}
           <NativeSelect
             value={sort}
             onChange={(event) => {
               const value = event.target.value as TaskSortMode;
-              localStorage.setItem(sortKey, value);
+              writeBrowserPreference(sortKey, value);
               setSort(value);
               setLoadedRevision(undefined);
               setLoadFailed(false);

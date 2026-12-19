@@ -81,6 +81,7 @@ export function Workspace({
   const tag = org?.tags.find((row) => 'tag/' + row.id === chosenView);
   const view = chosenView?.startsWith('tag/') && !tag ? undefined : chosenView;
   function navigate() {
+    setPreferenceError('');
     history.replaceState(null, '', '/');
     setSettings(false);
     setMissing(false);
@@ -237,7 +238,16 @@ export function Workspace({
       live = false;
     };
   }, [onExpired, attempt]);
-  const workspace = (
+  const zoneNotice = <ZoneNotice {...preferences} />;
+  const errorNotice = preferenceError && (
+    <div role="alert" className="p-3 text-destructive">
+      {preferenceError}
+      <Button variant="ghost" onClick={() => setPreferenceError('')}>
+        {t('shell.dismiss')}
+      </Button>
+    </div>
+  );
+  return (
     <div
       className="workspace"
       onKeyDown={(event) => {
@@ -306,6 +316,7 @@ export function Workspace({
             className="aria-[current=page]:bg-primary/10"
             aria-current={settings ? 'page' : undefined}
             onClick={() => {
+              setPreferenceError('');
               history.replaceState(null, '', '/settings');
               setSettings(true);
               setMenu(false);
@@ -314,6 +325,7 @@ export function Workspace({
             {t('push.settings')}
           </Button>
           {!settings && <ThemeSelect {...preferences} />}
+          {!settings && errorNotice}
           {pushError && <p role="alert">{t('push.syncFailed')}</p>}
           {account}
         </footer>
@@ -374,20 +386,20 @@ export function Workspace({
           registration={registration}
           onExpired={onExpired}
         >
-          <Preferences
-            key={profile.timeZone + ':' + profile.defaultAlldayReminderTime}
-            {...preferences}
-          />
+          {zoneNotice}
+          <Preferences {...preferences} error={errorNotice} />
         </Settings>
       ) : missing ? (
         <main className="task-list">
           <div role="status">
-            <h1>{t('push.missing')}</h1>
+            <h1 tabIndex={-1}>{t('push.missing')}</h1>
           </div>
+          {zoneNotice}
         </main>
       ) : error ? (
         <main>
-          <h1>{t('app.name')}</h1>
+          <h1 tabIndex={-1}>{t('app.name')}</h1>
+          {zoneNotice}
           <span role="alert">{t('errors.failed')}</span>{' '}
           <Button variant="ghost" onClick={() => retry(attempt + 1)}>
             {t('shell.retry')}
@@ -395,6 +407,7 @@ export function Workspace({
         </main>
       ) : view === 'completed' ? (
         <Completed
+          notice={zoneNotice}
           revision={taskRevision}
           profile={profile}
           expired={onExpired}
@@ -407,6 +420,7 @@ export function Workspace({
         />
       ) : active ? (
         <TaskList
+          notice={zoneNotice}
           key={view ?? active.id}
           view={view}
           heading={
@@ -428,21 +442,11 @@ export function Workspace({
         />
       ) : (
         <main>
-          <h1>{t('app.name')}</h1>
+          <h1 tabIndex={-1}>{t('app.name')}</h1>
+          {zoneNotice}
           <p role="status">{t('session.loading')}</p>
         </main>
       )}
     </div>
-  );
-  return (
-    <>
-      <ZoneNotice {...preferences} />
-      {preferenceError && (
-        <p role="alert" className="p-3 text-destructive">
-          {preferenceError}
-        </p>
-      )}
-      {workspace}
-    </>
   );
 }
