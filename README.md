@@ -3,18 +3,23 @@
 A self-hosted, TickTick-style task manager: projects/lists, reliable reminders (Web Push) and recurring tasks.
 Web first; Android later. Single-user today, multi-user ready. Authentication via OIDC only (e.g. Pocket ID).
 
-**Status:** phase 0 (foundations). Project skeleton only: no task features yet.
+**Status:** v0.1.0 — Phase 1b web MVP complete (project lists, folders, tags, subtasks, checklists,
+recurring tasks, reminders, Web Push with Service Worker actions, smart lists, quick add, search,
+preferences, and notification delivery report). See [CHANGELOG.md](CHANGELOG.md).
 
 ## Documents
+- [CHANGELOG.md](CHANGELOG.md) — release notes
+- [docs/deployment.md](docs/deployment.md) — production deployment guide (NixOS, Docker/Podman, reverse proxy, Pocket ID, Web Push, operations)
+- [docs/api.md](docs/api.md) — REST API reference (`/api/v1`)
+- [docs/domain/recurrence.md](docs/domain/recurrence.md) — recurrence and reminder semantics
 - [SPEC-MVP.md](SPEC-MVP.md) — MVP specification (source of truth, together with DECISIONS.md)
 - [DATA-MODEL.md](DATA-MODEL.md) — data model
 - [DECISIONS.md](DECISIONS.md) — decision log
 - [PROCESS.md](PROCESS.md) — AI-agent development workflow
 - [MODELS.md](MODELS.md) — which AI model does what
 - [research/](research/) — background research (frozen, context only)
-- [reviews/](reviews/) — cross-model reviews of the plan
+- [reviews/](reviews/) — cross-model reviews
 - [design/](design/) — UI briefs, prototypes and decisions ([design/ui-decisions.md](design/ui-decisions.md))
-- [docs/deployment.md](docs/deployment.md) — deployment guide (Docker/Podman, NixOS)
 
 ## Repository layout
 - `packages/core` — pure domain code shared by server and web (Zod schemas, version)
@@ -100,14 +105,16 @@ Only through environment variables. Secrets also accept a `<NAME>_FILE` variant 
 | `BRINKETASK_STATIC_DIR` | bundled web assets | Directory with the built SPA |
 | `BRINKETASK_LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 
-Endpoints: `GET /livez` (process alive), `GET /healthz` (database reachable; otherwise 503 with
-the code `database_unreachable` or `timeout`, details only in the log),
-`GET /api/v1/meta` (name and version), `GET /api/v1/me` (signed-in profile or 401),
-`GET /auth/login`, `GET /auth/callback`, `POST /auth/logout`. Logs are JSON lines on stdout.
+Endpoints: `GET /livez` (process alive), `GET /healthz` (database and reminder scheduler health;
+otherwise 503 with stable error codes, details only in the log), `GET /api/v1/meta` (name and
+version), `GET /api/v1/me` (signed-in profile or 401), `GET /auth/login`, `GET /auth/callback`,
+`POST /auth/logout`, and `/api/v1/*` (see [docs/api.md](docs/api.md)). Logs are JSON lines on
+stdout.
 
 ## Deployment
-OCI image (Docker / Podman) with an example [`compose.yaml`](compose.yaml), or natively on NixOS
-with the flake module (tested against NixOS 26.11). Minimal NixOS example:
+Published OCI image (`ghcr.io/brusapa/brinketask`, Docker / Podman) with an example
+[`compose.yaml`](compose.yaml), or natively on NixOS with the flake module (tested against
+NixOS 26.11). Minimal NixOS example:
 
 ```nix
 {

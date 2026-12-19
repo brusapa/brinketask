@@ -1,250 +1,286 @@
 # Deploying BrinkeTask
 
-BrinkeTask is a single process that serves the JSON API (`/api/v1`) and the web app. It speaks
-plain HTTP; put a reverse proxy in front of it that terminates HTTPS and forwards to it.
-It needs a PostgreSQL database (version 18 is the tested one).
+BrinkeTask is a single process that serves the JSON API (`/api/v1`), the web app, and the
+in-process reminder scheduler. It speaks plain HTTP; place a TLS-terminating reverse proxy in
+front of it. It requires PostgreSQL (version 18 is the tested target).
 
-Two supported ways to run it:
+Two supported deployment paths, both built from the same Nix flake:
 
-- [OCI image](#docker--podman) with Docker or Podman (example `compose.yaml` included);
-- [NixOS module](#nixos) that runs the native package as a hardened systemd service.
+- [NixOS (native module)](#nixos-native) — runs the native package as a hardened systemd service;
+- [Docker / Podman (OCI image)](#docker--podman) — runs the published `ghcr.io/brusapa/brinketask`
+  image with Compose or Podman Quadlet.
 
-Both are built from the same Nix flake. Configuration is only through environment variables; see
-the table in the [README](../README.md#configuration). Login needs an OpenID Connect identity
-provider: see [Login (OIDC)](#login-oidc).
+Every configuration option is controlled by environment variables (and `<NAME>_FILE` variants for
+secrets); see the full table in [README.md](../README.md#configuration). Login requires an OpenID
+Connect identity provider (tested with Pocket ID 2.19.3).
 
-## Login (OIDC)
+---
 
-BrinkeTask has no passwords or local accounts: users log in through an OpenID Connect identity
-provider (tested with [Pocket ID](https://pocket-id.org) 2.19.3, the version in nixpkgs
-nixos-26.11; see DECISIONS.md) with the Authorization Code flow and
-PKCE (S256). Only members of one group get in.
+## 1. Pocket ID (OIDC login)
 
-### Identity provider client
+BrinkeTask has no passwords or local accounts: users sign in exclusively via OpenID Connect
+(Authorization Code flow + PKCE S256), tested with [Pocket ID](https://pocket-id.org) **2.19.3**
+(the version packaged in nixpkgs `nixos-26.11`; see `DECISIONS.md`). Only members of a configured
+group are admitted.
 
-Create a **confidential** client (with a client secret) at the identity provider:
+### Create the OIDC client and group in Pocket ID
 
-- **Redirect (callback) URI:** `https://tasks.example.com/auth/callback`, i.e. the public URL
-  followed by `/auth/callback` (or the value of `BRINKETASK_OIDC_REDIRECT_URI`). It must be on
-  the same origin as `BRINKETASK_PUBLIC_URL`.
-- **PKCE:** enabled (BrinkeTask always sends an S256 code challenge).
-- **Scopes:** `openid profile email groups`.
-- **Client authentication:** `client_secret_basic` (HTTP Basic at the token endpoint).
-- **Group:** create a group (default name `brinketask`) and add the users who may log in. The
-  identity provider must put the user's groups in a `groups` claim. BrinkeTask reads it from the
-  **ID token**; if the ID token has no `groups` claim at all, it reads it from the **userinfo**
-  endpoint instead. Pocket ID puts it in both.
+1. **Create the allowed group** under *User Groups*:
+   - Name: `brinketask` (or any name you set in `BRINKETASK_OIDC_ALLOWED_GROUP`).
+   - Add every user allowed to sign in to BrinkeTask.
+2. **Create a confidential OIDC client** under *OIDC Clients → Add OIDC Client*:
+   - **Callback (redirect) URL:** `https://tasks.example.com/auth/callback` — must match
+     `${BRINKETASK_PUBLIC_URL}/auth/callback` (or `BRINKETASK_OIDC_REDIRECT_URI`) and share the
+     exact origin of `BRINKETASK_PUBLIC_URL`.
+   - **PKCE:** enabled (BrinkeTask always sends an `S256` code challenge).
+   - **Public client:** **off** (BrinkeTask authenticates at the token endpoint using
+     `client_secret_basic`).
+   - Generate and copy the **client secret** (store it only in a secret file, never in git or the
+     Nix store).
+   - You may leave client-level group restriction off in Pocket ID: BrinkeTask enforces group
+     membership itself, returns HTTP 403 to non-members without creating an account, and
+     revalidates the group on every login.
+3. **Required scopes and claims:**
+   - BrinkeTask requests scopes `openid profile email groups`.
+   - Identity is keyed by `(iss, sub)`; `email` and `name` are informational and refreshed on each
+     login.
+   - BrinkeTask reads the `groups` claim from the **ID token**; if the ID token omits `groups`, it
+     falls back to the **userinfo** endpoint. Pocket ID includes `groups` in both.
 
-In Pocket ID: *OIDC Clients → Add OIDC Client*, set the callback URL, enable *PKCE*, leave
-*Public client* off, then create the client secret. Create the group under *User Groups*. You
-may leave the client unrestricted to groups: BrinkeTask itself answers 403 to users outside the
-group (and creates nothing for them), and checks the group again at every login.
-
-### Settings
+### OIDC settings
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `BRINKETASK_PUBLIC_URL` | — | Required for login. Cookies, the default redirect URI and the CSRF check derive from it |
-| `BRINKETASK_OIDC_ISSUER` | — | Issuer URL; discovery reads `<issuer>/.well-known/openid-configuration`. Must be `https://`, except `http://` on `localhost`/`127.0.0.1`/`[::1]` for local tests |
-| `BRINKETASK_OIDC_CLIENT_ID` | — | Client id |
-| `BRINKETASK_OIDC_CLIENT_SECRET` or `BRINKETASK_OIDC_CLIENT_SECRET_FILE` | — | Client secret, or a file holding it. Never logged |
-| `BRINKETASK_OIDC_REDIRECT_URI` | `${BRINKETASK_PUBLIC_URL}/auth/callback` | Must match the URI registered at the identity provider |
-| `BRINKETASK_OIDC_ALLOWED_GROUP` | `brinketask` | Group required in the `groups` claim |
-| `BRINKETASK_DEFAULT_TIME_ZONE` | `Europe/Madrid` | Time zone given to users on their first login; must be an IANA zone of a region (`Europe/Madrid`, `UTC`), not a fixed offset (`+01:00`, `Etc/GMT-1`) |
-| `BRINKETASK_TRUST_PROXY` | — | IPs or CIDR ranges of the reverse proxies in front of BrinkeTask (e.g. `127.0.0.1`, or `192.0.2.0/24,::1` for a range and IPv6 loopback). `X-Forwarded-For` is only honoured when the direct peer is one of them; it is used for the client IP stored with each session |
+| `BRINKETASK_PUBLIC_URL` | — | Required for login. Must be the public `https://` URL (e.g. `https://tasks.example.com`). Cookies, default redirect URI, and CSRF checks derive from it. |
+| `BRINKETASK_OIDC_ISSUER` | — | Issuer URL (e.g. `https://id.example.com`); discovery reads `<issuer>/.well-known/openid-configuration`. Must use `https://` (`http://` is permitted only on `localhost`/`127.0.0.1`/`[::1]` for local testing). |
+| `BRINKETASK_OIDC_CLIENT_ID` | — | OIDC client ID from Pocket ID. |
+| `BRINKETASK_OIDC_CLIENT_SECRET` or `BRINKETASK_OIDC_CLIENT_SECRET_FILE` | — | Client secret or path to a file holding it. Never logged. |
+| `BRINKETASK_OIDC_REDIRECT_URI` | `${BRINKETASK_PUBLIC_URL}/auth/callback` | Must match the callback URL registered in Pocket ID and share the origin of `BRINKETASK_PUBLIC_URL`. |
+| `BRINKETASK_OIDC_ALLOWED_GROUP` | `brinketask` | Group name required in the `groups` claim. |
+| `BRINKETASK_DEFAULT_TIME_ZONE` | `Europe/Madrid` | Default IANA regional time zone assigned on first login (e.g. `Europe/Madrid`, `UTC`; fixed offsets like `+01:00` or `Etc/GMT-1` are rejected). |
+| `BRINKETASK_TRUST_PROXY` | — | Comma- or space-separated IPs/CIDRs of trusted reverse proxies (e.g. `127.0.0.1` or `192.0.2.0/24,::1`). `X-Forwarded-For` is honored only when the direct TCP peer matches one of these entries. |
 
-Without `BRINKETASK_OIDC_ISSUER` the server still starts (health checks, the SPA), logs a warning
-and answers 503 on `/auth/login`: nobody can log in. There is no other way in. When the issuer is
-set, the client id, the secret and the public URL are required; startup fails otherwise.
-
-The identity provider may be down when BrinkeTask starts: discovery is retried on the next login
-(which answers 503 with a "try again" page meanwhile) and cached once it succeeds.
+Without `BRINKETASK_OIDC_ISSUER`, the server still starts (health endpoints and SPA work), logs a
+warning, and answers `503` on `/auth/*`: nobody can sign in. When the issuer is set, client ID,
+client secret, and `BRINKETASK_PUBLIC_URL` are required at startup. If the identity provider is
+temporarily unreachable when BrinkeTask starts, discovery retries on subsequent login attempts.
 
 ### Sessions and cookies
 
-- The session is stored in PostgreSQL; the browser only holds a random 256-bit token in the
-  cookie `__Host-brinketask-session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`). Only
-  its SHA-256 hash is stored.
-- A session lasts 30 days from the login at most (absolute expiry), whatever the activity; then
-  the user logs in again and the group is checked again. The sliding expiry (30 days after the
-  last activity, never beyond the absolute one) and `last_seen_at` are updated at most once every
-  5 minutes.
-- Logging in replaces any previous session of that browser. `POST /auth/logout` deletes the
-  session (logout at the identity provider is not part of the MVP).
-- During a login, the transient cookie `__Host-brinketask-login` (10 minutes) binds the OIDC
-  `state` to the browser that started it.
-- Every request other than GET/HEAD must carry an `Origin` header equal to the origin of
-  `BRINKETASK_PUBLIC_URL`, or it is rejected with 403 (CSRF protection).
-- Expired sessions, expired OIDC login states, expired/old-used notification action tokens, and
-  soft-deleted trash rows older than 30 days (720 hours) are purged periodically every 15 minutes
-  by default (configurable via `BRINKETASK_PURGE_INTERVAL_SECONDS`, 10–86400 s). Trash purge runs
-  in bounded batches serialized across instances with a PostgreSQL transaction advisory lock.
+- Sessions are stored in PostgreSQL; the browser receives a 256-bit random token in
+  `__Host-brinketask-session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`). Only its
+  SHA-256 hash is stored in the database.
+- Sessions expire after at most **30 days** from login (absolute cap forcing re-login and group
+  revalidation), with a 30-day sliding window updated at most every 5 minutes.
+- During login, a 10-minute single-use `__Host-brinketask-login` cookie binds OIDC `state` to the
+  initiating browser.
+- Every mutating request (not `GET`/`HEAD`) requires an `Origin` header matching
+  `BRINKETASK_PUBLIC_URL` (CSRF protection; only the cookie-free Service Worker action/click
+  endpoints allow an absent `Origin`, still rejecting any foreign origin).
+- Expired sessions, OIDC login states, notification action tokens, and 30-day soft-deleted trash
+  rows are purged automatically every 15 minutes (`BRINKETASK_PURGE_INTERVAL_SECONDS`, 10–86400 s).
 
-`Secure` cookies work because browsers reach BrinkeTask over HTTPS through the reverse proxy
-(or on `http://localhost`, which browsers treat as a secure context).
+---
 
-## Web Push and reminder scheduler
+## 2. Web Push (VAPID) and reminder scheduler
 
 BrinkeTask runs a durable reminder scheduler in the same process (`BRINKETASK_SCHEDULER=true` by
-default) and delivers encrypted Web Push notifications (RFC 8291 `aes128gcm` + RFC 8292 VAPID).
+default) and sends encrypted Web Push notifications (RFC 8291 `aes128gcm` + RFC 8292 VAPID).
 
-### Generating VAPID keys
+### Generating VAPID keys (no external packages)
 
 BrinkeTask **never** generates VAPID keys at startup. Generate one persistent P-256 key pair per
-deployment:
+deployment and store the private key in a secret file.
+
+With **Node.js** (built-in `node:crypto`, no npm packages required):
 
 ```sh
-npx web-push generate-vapid-keys
+node -e '
+const c = require("node:crypto");
+const e = c.createECDH("prime256v1");
+e.generateKeys();
+const raw = e.getPrivateKey();
+const priv = raw.length < 32 ? Buffer.concat([Buffer.alloc(32 - raw.length), raw]) : raw;
+console.log("BRINKETASK_VAPID_PUBLIC_KEY=" + e.getPublicKey().toString("base64url"));
+console.log("BRINKETASK_VAPID_PRIVATE_KEY=" + priv.toString("base64url"));
+'
 ```
 
-Or with Node.js built-ins (no package install):
+Or with **OpenSSL** (on hosts without Node.js):
 
 ```sh
-node -e 'const c=require("node:crypto"),e=c.createECDH("prime256v1");e.generateKeys();const p=e.getPrivateKey();const priv=p.length<32?Buffer.concat([Buffer.alloc(32-p.length),p]):p;console.log("BRINKETASK_VAPID_PUBLIC_KEY="+e.getPublicKey().toString("base64url"));console.log("BRINKETASK_VAPID_PRIVATE_KEY="+priv.toString("base64url"));'
+(
+  umask 077
+  tmp=$(mktemp)
+  trap 'rm -f "$tmp"' EXIT
+  openssl ecparam -name prime256v1 -genkey -noout -out "$tmp"
+  priv=$(openssl ec -in "$tmp" -outform DER 2>/dev/null | tail -c +8 | head -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  pub=$(openssl ec -in "$tmp" -pubout -outform DER 2>/dev/null | tail -c 65 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  printf 'BRINKETASK_VAPID_PUBLIC_KEY=%s\nBRINKETASK_VAPID_PRIVATE_KEY=%s\n' "$pub" "$priv"
+)
 ```
 
-> **Key rotation warning:** Rotating the VAPID key pair invalidates **all** existing browser push
-> subscriptions. Every device will need to subscribe again after rotating keys. Keep the private
-> key secret (use `BRINKETASK_VAPID_PRIVATE_KEY_FILE` or a root-owned `environmentFile`).
+> **Warning — never lose or casually rotate your VAPID keys:** Rotating or losing the VAPID key
+> pair invalidates **every** existing browser push subscription. Every subscribed device will stop
+> receiving reminders until the user opens BrinkeTask and re-subscribes. Back up both keys with
+> your secrets.
 
-### Settings
+### Why HTTPS is mandatory for Web Push
+
+Browsers restrict Service Workers, the Push API (`PushManager`), and `__Host-` `Secure` cookies to
+**Secure Contexts**. On any real domain (e.g. `tasks.example.com`), browsers refuse to register
+the Service Worker or create a push subscription unless the site is served over **HTTPS with a
+valid, trusted TLS certificate** (for example Let's Encrypt via Caddy or nginx + ACME). Plain HTTP
+on `http://localhost` is a browser-only exception for local development and cannot be used across a
+network or on mobile devices.
+
+### VAPID and scheduler settings
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `BRINKETASK_VAPID_PUBLIC_KEY` | — | Unpadded base64url P-256 public key (65 bytes decoded) |
-| `BRINKETASK_VAPID_PRIVATE_KEY` or `BRINKETASK_VAPID_PRIVATE_KEY_FILE` | — | Unpadded base64url P-256 private key (32 bytes decoded), or a file holding it. Never logged |
-| `BRINKETASK_VAPID_SUBJECT` | — | Contact URI (`mailto:admin@example.com` or `https://tasks.example.com`) |
-| `BRINKETASK_SCHEDULER` | `true` | Enable the in-process reminder scheduler loop. Set to `false` on HTTP-only replicas |
-| `BRINKETASK_PURGE_INTERVAL_SECONDS` | `900` | Interval (10–86400 s) for the periodic maintenance loop (expired sessions, OIDC states, action tokens, and 30-day soft-deleted trash) |
+| `BRINKETASK_VAPID_PUBLIC_KEY` | — | Unpadded base64url P-256 public key (65 bytes decoded). |
+| `BRINKETASK_VAPID_PRIVATE_KEY` or `BRINKETASK_VAPID_PRIVATE_KEY_FILE` | — | Unpadded base64url P-256 private key (32 bytes decoded), or a file holding it. Never logged. |
+| `BRINKETASK_VAPID_SUBJECT` | — | Contact URI for push service operators: `mailto:admin@example.com` (recommended) or `https://tasks.example.com`. |
+| `BRINKETASK_SCHEDULER` | `true` | Run the in-process reminder scheduler loop. Set to `false` on HTTP-only replicas. |
+| `BRINKETASK_PURGE_INTERVAL_SECONDS` | `900` | Periodic cleanup interval in seconds (10–86400). |
 
-All three VAPID variables must be set together, or none at all; partial VAPID configuration is a
-startup error. Without VAPID keys the server still starts, `/healthz` reports
-`scheduler.status = "unconfigured"` (`push_not_configured`), the scheduler claims no reminder jobs,
-and push endpoints return `503 push_not_configured`.
+All three `BRINKETASK_VAPID_*` settings must be set together, or all omitted; partial VAPID
+configuration fails startup. When omitted, the server runs without push notifications, `/healthz`
+reports `scheduler.status = "unconfigured"`, and push API endpoints return `503`.
 
-## Health and operations
+---
 
-- `GET /livez` — 200 while the process is alive (use for liveness probes).
-- `GET /healthz` — checks both PostgreSQL (`SELECT 1` within 2 seconds) and the reminder scheduler:
-  - 200 when DB is reachable and the scheduler is `ok`, `disabled` (`BRINKETASK_SCHEDULER=false`),
-    or `unconfigured` (VAPID keys not set);
-  - 503 when DB is unreachable/timed out, or when the scheduler is enabled and configured and
-    either has not completed a tick for > 60 seconds (`scheduler_stalled`) or has a pending
-    reminder job overdue by > 120 seconds and unclaimed (`overdue_jobs`).
-  The 503 body only carries stable codes; underlying errors stay in the log. At most one DB ping
-  runs at a time, so frequent probes against a stalled database do not pile up.
-- Logs are JSON lines on stdout (`BRINKETASK_LOG_LEVEL` controls verbosity). Secrets, VAPID private
-  keys, action tokens, and full push subscription endpoint URLs are never logged.
-- Database migrations are applied automatically on startup while holding a PostgreSQL advisory
-  lock, so several instances can start at the same time. Set `BRINKETASK_MIGRATE=false` to run
-  them yourself.
-- `SIGTERM` triggers a graceful shutdown: in-flight HTTP requests and any active scheduler tick
-  finish before the database pool closes.
+## 3. Reverse proxy
 
-## Docker / Podman
+BrinkeTask listens on plain HTTP (`127.0.0.1:8080` by default). Put a TLS-terminating reverse
+proxy in front of it:
 
-### Build and load the image
+- **`BRINKETASK_PUBLIC_URL` must be the exact public HTTPS URL** (e.g.
+  `https://tasks.example.com`, no trailing slash). BrinkeTask derives OIDC redirect URIs and CSRF
+  origin checks solely from `BRINKETASK_PUBLIC_URL` — it intentionally does not construct URLs from
+  `Host` or `X-Forwarded-Host` / `X-Forwarded-Proto` (preventing host-header injection).
+- **Forwarded headers (`X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`):**
+  - Forward standard proxy headers (`Host`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
+    `X-Forwarded-For`) and preserve the browser's `Origin` header untouched (required for CSRF
+    checks).
+  - Set `BRINKETASK_TRUST_PROXY` to the proxy's IP or CIDR (e.g. `127.0.0.1` for a proxy on the
+    same host, or `192.0.2.10` / `192.0.2.0/24` for a separate proxy host). BrinkeTask walks
+    `X-Forwarded-For` right-to-left only when the direct peer matches `BRINKETASK_TRUST_PROXY`,
+    recording the client IP on each session. If `BRINKETASK_TRUST_PROXY` is empty,
+    `X-Forwarded-For` is ignored.
+- **WebSockets are NOT needed:** BrinkeTask uses standard HTTP/1.1 or HTTP/2 REST calls and
+  outbound HTTPS Web Push. No WebSocket `Upgrade` proxying rules are required.
 
-```sh
-nix build .#image          # writes ./result (a docker-archive tarball), tag brinketask:dev
-docker load < result       # or: podman load < result
+### Caddy (minimal)
+
+Caddy automatically obtains TLS certificates and sets `X-Forwarded-For`, `X-Forwarded-Proto`, and
+`X-Forwarded-Host`:
+
+```caddyfile
+tasks.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
 ```
 
-The image runs as an unprivileged user (UID/GID 10001), listens on port 8080 and works identically
-under Docker and rootless Podman. Its only contents are the Nix closure of the server package (the
-bundled server, the web assets, the migrations, a small compiled launcher, Node.js (slim build)
-and the shared libraries Node.js links against: glibc, OpenSSL, ICU, zlib, libuv, ...) plus CA
-certificates, minimal `/etc/passwd`, `/etc/group` and `nsswitch.conf` files and an empty `/tmp`.
-There is no shell, no coreutils and no package manager, so `docker exec ... sh` does not work;
-debug from the host or with a sidecar container instead.
+### nginx (minimal)
 
-### Run it
+Standalone `nginx` virtual host (assuming TLS certificates are already provisioned):
 
-```sh
-docker run --rm -p 127.0.0.1:8080:8080 \
-  -e DATABASE_URL=postgres://brinketask:secret@db-host:5432/brinketask \
-  -e BRINKETASK_PUBLIC_URL=https://tasks.example.com \
-  -e BRINKETASK_OIDC_ISSUER=https://id.example.com \
-  -e BRINKETASK_OIDC_CLIENT_ID=brinketask \
-  -e BRINKETASK_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret \
-  -v ./oidc_client_secret:/run/secrets/oidc_client_secret:ro \
-  brinketask:dev
+```nginx
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name tasks.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/tasks.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/tasks.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
 ```
 
-Secrets can be passed as files instead of variables, e.g. with a mounted secret:
-`-e DATABASE_URL_FILE=/run/secrets/database_url -v ./database_url:/run/secrets/database_url:ro`.
+On NixOS, `services.nginx.recommendedProxySettings = true` sets `Host`, `X-Forwarded-Proto`,
+`X-Forwarded-Host`, and `X-Forwarded-For` automatically (see the NixOS example below).
 
-### Compose
+---
 
-[`compose.yaml`](../compose.yaml) starts PostgreSQL and BrinkeTask, with BrinkeTask published
-on `127.0.0.1:8080` only:
+## 4. NixOS (native)
 
-```sh
-export POSTGRES_PASSWORD="$(openssl rand -hex 24)"   # keep it: the database is initialised with it
-export PUBLIC_URL=https://tasks.example.com          # passed as BRINKETASK_PUBLIC_URL
-export OIDC_ISSUER=https://id.example.com OIDC_CLIENT_ID=brinketask OIDC_CLIENT_SECRET=...
-docker compose up -d     # or: podman compose up -d
-curl http://127.0.0.1:8080/healthz
-```
+The flake exposes `nixosModules.default`, providing `services.brinketask`. It runs the native
+package (no container) under a dynamic, unprivileged systemd user (`DynamicUser=true`,
+`PrivateUsers=true`, `ProtectSystem=strict`, `NoNewPrivileges=true`, empty capability bounding set,
+and syscall filtering).
 
-`POSTGRES_PASSWORD` is inserted verbatim into the app's `DATABASE_URL`, so it must be URL-safe
-(letters, digits, `-`, `_`, `.`, `~`); a hex string as above is ideal. Characters such as `@`, `:`,
-`/`, `?`, `#` or `%` break the connection URI and the app fails to start.
+### Complete example with `database.createLocally`, sops-nix (`LoadCredential`), and nginx
 
-The app container is hardened: read-only root file system with a `tmpfs` on `/tmp`, all Linux
-capabilities dropped and `no-new-privileges`.
-
-For anything beyond a test, store `POSTGRES_PASSWORD` in an `.env` file next to `compose.yaml`
-(readable only by you) and back up the `db-data` volume.
-
-## NixOS
-
-The flake exposes `nixosModules.default`, which adds `services.brinketask`. It runs the native
-package (not a container) as a systemd service with a dynamic, unprivileged user and a strict
-sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, no capabilities, system call filter, ...).
-
-### Example with a local database and nginx
+Secret files (`push.vapidPrivateKeyFile`, `settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE`,
+`settings.DATABASE_URL_FILE`) must be runtime path strings outside `/nix/store`. The module
+automatically loads them via systemd `LoadCredential`, so root-owned `0400` files managed by
+**sops-nix** or **agenix** work directly with `DynamicUser` and `PrivateUsers` without loosening
+file permissions:
 
 ```nix
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    brinketask.url = "github:brusapa/brinketask";
+    sops-nix.url = "github:Mic92/sops-nix";
+    # Pin to a release tag (recommended) or track main:
+    brinketask.url = "github:brusapa/brinketask/v0.1.0";
   };
 
-  outputs = { nixpkgs, brinketask, ... }: {
+  outputs = { nixpkgs, sops-nix, brinketask, ... }: {
     nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
         ./configuration.nix
+        sops-nix.nixosModules.sops
         brinketask.nixosModules.default
         {
+          # Example sops-nix secret declarations (encrypted in your own NixOS config repo;
+          # agenix works the same way via config.age.secrets.<name>.path).
+          sops.secrets."brinketask/oidc_client_secret" = { };
+          sops.secrets."brinketask/vapid_private_key" = { };
+
           services.brinketask = {
             enable = true;
+            # Listen on localhost only (default); keep openFirewall = false when the reverse
+            # proxy runs on the same host. If the reverse proxy is on another host on a private
+            # network, bind host = "192.0.2.10" (your private interface) and allow only the proxy
+            # IP in networking.firewall rather than opening port 8080 globally.
+            host = "127.0.0.1";
+            port = 8080;
+            openFirewall = false;
             publicUrl = "https://tasks.example.com";
-            # Creates the database and role "brinketask" in the local PostgreSQL and connects
-            # through the Unix socket with peer authentication (no password needed).
+
+            # Provisions local PostgreSQL database and role "brinketask" using peer auth over
+            # /run/postgresql (no database password required).
             database.createLocally = true;
-            # Non-secret settings; booleans become "true"/"false".
+
             settings = {
               BRINKETASK_LOG_LEVEL = "info";
               BRINKETASK_OIDC_ISSUER = "https://id.example.com";
               BRINKETASK_OIDC_CLIENT_ID = "brinketask";
-              # nginx below runs on the same host.
+              BRINKETASK_OIDC_ALLOWED_GROUP = "brinketask";
+              BRINKETASK_DEFAULT_TIME_ZONE = "Europe/Madrid";
+              # Loaded via systemd LoadCredential from the root-owned 0400 sops-nix file.
+              BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/run/secrets/brinketask/oidc_client_secret";
+              # Trust X-Forwarded-For from the local nginx proxy only.
               BRINKETASK_TRUST_PROXY = "127.0.0.1";
             };
-            # Optional Web Push (VAPID): public key & subject may be plain options; keep the
-            # private key in vapidPrivateKeyFile (loaded via systemd LoadCredential, so a
-            # root:root 0400 file from sops-nix or agenix works directly with DynamicUser)
-            # or inside environmentFile (never in the Nix store).
+
             push = {
-              vapidPublicKey = "<your-base64url-public-key>";
+              vapidPublicKey = "<your-base64url-vapid-public-key>";
               vapidSubject = "mailto:admin@example.com";
-              vapidPrivateKeyFile = "/run/secrets/brinketask-vapid-private-key";
+              # Also loaded via systemd LoadCredential from a root-owned 0400 file.
+              vapidPrivateKeyFile = "/run/secrets/brinketask/vapid_private_key";
             };
-            # Secrets go in a file outside the Nix store, e.g. managed by sops-nix or agenix,
-            # with BRINKETASK_OIDC_CLIENT_SECRET=... (and optionally BRINKETASK_VAPID_PRIVATE_KEY=...):
-            environmentFile = "/run/secrets/brinketask.env";
           };
 
           services.nginx = {
@@ -257,6 +293,8 @@ sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, no capabilities, system call
               locations."/".proxyPass = "http://127.0.0.1:8080";
             };
           };
+
+          networking.firewall.allowedTCPPorts = [ 80 443 ];
         }
       ];
     };
@@ -264,61 +302,433 @@ sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, no capabilities, system call
 }
 ```
 
-The package is built with the flake's own pinned nixpkgs (the tested combination). Overriding it
-with `brinketask.inputs.nixpkgs.follows = "nixpkgs"` also works on NixOS 26.11, but may require a
-new pnpm dependency hash if your nixpkgs ships a different pnpm version.
+> **Note on `nixpkgs.follows`:** By default, the BrinkeTask package builds with the flake's own
+> pinned `nixos-26.11` nixpkgs (the tested combination). Setting
+> `brinketask.inputs.nixpkgs.follows = "nixpkgs"` also works on NixOS 26.11, but may fail if your
+> nixpkgs pins a different pnpm version whose lockfile hash differs.
 
-### Options
+### NixOS module options
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `enable` | `false` | Enable the service. |
+| `enable` | `false` | Enable `brinketask.service`. |
 | `package` | flake package | BrinkeTask package to run. |
-| `host` | `"127.0.0.1"` | Listen address. |
+| `host` | `"127.0.0.1"` | Listen address (loopback or private interface; keep behind TLS proxy). |
 | `port` | `8080` | Listen port. |
-| `publicUrl` | `null` | Public URL (sets `BRINKETASK_PUBLIC_URL`). |
-| `environmentFile` | `null` | systemd `EnvironmentFile` for secrets, e.g. `DATABASE_URL=...`. An absolute path string outside the Nix store (`"/run/secrets/brinketask.env"`); path literals such as `./secrets.env` are rejected because Nix would copy them into the store. |
-| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). Variables owned by dedicated options (`HOST`, `PORT`, `BRINKETASK_PUBLIC_URL`, `BRINKETASK_SCHEDULER`, `BRINKETASK_VAPID_*`) and secret variables (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`; list in `apps/server/src/secret-variables.json`) are rejected: put secrets in `environmentFile`, `push.vapidPrivateKeyFile`, or a `<NAME>_FILE` runtime path (`DATABASE_URL_FILE`, `BRINKETASK_OIDC_CLIENT_SECRET_FILE`), which the module automatically loads via systemd `LoadCredential` so root-owned `0400` files work under `DynamicUser` and `PrivateUsers` (path literals, store paths, and relative paths are rejected). |
-| `scheduler.enable` | `true` | Run the in-process reminder scheduler (`BRINKETASK_SCHEDULER`). |
-| `push.vapidPublicKey` | `null` | Base64url-encoded VAPID public key (`BRINKETASK_VAPID_PUBLIC_KEY`). |
+| `publicUrl` | `null` | Public HTTPS URL (`BRINKETASK_PUBLIC_URL`). |
+| `environmentFile` | `null` | Optional systemd `EnvironmentFile` (runtime path string outside `/nix/store`, e.g. `"/run/secrets/brinketask.env"`). Nix path literals and store paths are rejected. |
+| `settings` | `{ }` | Non-secret environment variables (booleans become `"true"`/`"false"`). Dedicated option vars (`HOST`, `PORT`, `BRINKETASK_PUBLIC_URL`, `BRINKETASK_SCHEDULER`, `BRINKETASK_VAPID_*`) and direct secret vars (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`; from `apps/server/src/secret-variables.json`) are rejected at evaluation time. Runtime `*_FILE` variants (`DATABASE_URL_FILE`, `BRINKETASK_OIDC_CLIENT_SECRET_FILE`) are automatically delivered via systemd `LoadCredential`. |
+| `scheduler.enable` | `true` | Enable the in-process reminder scheduler (`BRINKETASK_SCHEDULER`). |
+| `push.vapidPublicKey` | `null` | Base64url P-256 VAPID public key (`BRINKETASK_VAPID_PUBLIC_KEY`). |
 | `push.vapidSubject` | `null` | VAPID contact URI (`mailto:` or `https://`; sets `BRINKETASK_VAPID_SUBJECT`). |
-| `push.vapidPrivateKeyFile` | `null` | Runtime path outside the Nix store to the VAPID private key. Passed to the hardened service via systemd `LoadCredential` (and exported via `BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/credentials/brinketask.service/vapid-private-key`), so root-owned `0400` files from sops-nix or agenix work directly with `DynamicUser` and `PrivateUsers`; path literals and store paths are rejected. |
-| `database.createLocally` | `false` | Provision a local PostgreSQL database and role (peer auth over the Unix socket). |
-| `database.name` / `database.user` | `"brinketask"` | Database name; `user` is always the service's (dynamic) system user and, with `createLocally`, also the database role (both names must then be equal). |
-| `openFirewall` | `false` | Open `port` in the firewall (not needed behind a local reverse proxy). |
+| `push.vapidPrivateKeyFile` | `null` | Runtime path outside `/nix/store` to the VAPID private key file, loaded via `LoadCredential` (`BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/credentials/brinketask.service/vapid-private-key`). |
+| `database.createLocally` | `false` | Provision local PostgreSQL database and role with Unix-socket peer authentication. |
+| `database.name` / `database.user` | `"brinketask"` | Database name and system user/group (must be equal when `createLocally = true`). |
+| `openFirewall` | `false` | Open `port` in `networking.firewall` (keep `false` behind a local proxy). |
 
-### External database
+### External PostgreSQL on NixOS
 
-Leave `database.createLocally = false` and provide the connection URL in the environment file:
+Leave `database.createLocally = false` and point `settings.DATABASE_URL_FILE` to a root-owned
+`0400` file (loaded via `LoadCredential`), or set `DATABASE_URL=...` inside `environmentFile`:
 
-```sh
-# /run/secrets/brinketask.env (mode 0400, owned by root)
-DATABASE_URL=postgres://brinketask:secret@db.example.com:5432/brinketask
+```nix
+services.brinketask = {
+  enable = true;
+  database.createLocally = false;
+  settings.DATABASE_URL_FILE = "/run/secrets/brinketask/database_url";
+};
 ```
 
-### Tests
+### Upgrading and rolling back on NixOS
 
-`nix flake check` boots a NixOS VM (`checks.<system>.nixos`) with the module
-(`database.createLocally = true`) behind nginx with a self-signed certificate and checks `/livez`,
-`/healthz` (including `scheduler.status == "ok"` with runtime-generated root-owned `0400` VAPID
-private key and OIDC client secret files loaded via `LoadCredential`), the API and the SPA over HTTPS, that `/auth/login`
-redirects to the configured issuer (a static discovery document served by nginx) with the expected
-login cookie, that `/api/v1/me` answers 401 and the `Origin` check, that a variable from a
-root-owned `environmentFile` reaches the service, that secrets never reach the journal, and the
-sanitized 503 health response when PostgreSQL refuses connections.
+1. **Take a PostgreSQL backup first** (SQL migrations are forward-only; see [Backups](#backups)).
+2. Update the flake input to the new release tag (e.g. `v0.1.0` → `v0.2.0`) and refresh the lock:
+   ```sh
+   nix flake update brinketask
+   sudo nixos-rebuild switch --flake .#myhost
+   ```
+   BrinkeTask automatically applies any new Drizzle SQL migrations on startup under a PostgreSQL
+   advisory lock.
+3. Verify the new version and health:
+   ```sh
+   curl --fail https://tasks.example.com/api/v1/meta
+   curl --fail https://tasks.example.com/healthz
+   ```
+4. **Rolling back:**
+   - If the release did **not** apply a new schema migration, switch back to the previous NixOS
+     generation:
+     ```sh
+     sudo nixos-rebuild switch --rollback
+     ```
+   - If the release **did** apply a schema migration, stop `brinketask.service`, restore the
+     pre-upgrade `pg_dump` backup into PostgreSQL, and then run
+     `sudo nixos-rebuild switch --rollback`.
 
-The identity provider integration itself is tested in a separate VM check
-(`checks.<system>.nixos-login`) against nixpkgs's `services.pocket-id` (v2.19.3 on nixos-26.11) and
-`services.brinketask`. It provisions secrets via root-owned files, seeds the group, users and
-confidential OIDC client through Pocket ID's v2 API, and drives the authorization-code + PKCE flow
-without a browser: checking member login and `__Host-` session cookie attributes, 403 rejection for
-non-members without creating a user, logout with `Origin` validation, and that neither the OIDC
-client secret nor the Pocket ID API key appears in either service's journal. Run it as part of
-`nix flake check` or on its own with:
+---
+
+## 5. Docker / Podman
+
+### Published OCI image (`ghcr.io/brusapa/brinketask`)
+
+GitHub Actions builds the OCI image (`linux/amd64`) from `nix/image.nix` and publishes it to GitHub
+Container Registry:
+
+- **Release tags** (`vX.Y.Z` git tags): `ghcr.io/brusapa/brinketask:vX.Y.Z` and (for stable SemVer
+  tags without a prerelease suffix) `ghcr.io/brusapa/brinketask:latest`.
+- **Main branch**: `ghcr.io/brusapa/brinketask:edge`.
+
+The image runs as unprivileged UID/GID `10001`, listens on port `8080`, and contains **only** the
+Nix runtime closure of BrinkeTask (Node.js slim + shared libraries + compiled binary wrapper +
+bundled server, SPA, and SQL migrations), CA certificates, minimal `/etc/passwd`/`/etc/group`, and
+an empty `/tmp`. There is no shell, coreutils, or package manager (`docker exec ... sh` will fail).
+It includes a built-in shell-less `HEALTHCHECK`: `["CMD", "/bin/brinketask", "--healthcheck"]`.
+
+### Verifying the image digest
+
+Each GitHub Actions publish run records the immutable manifest digest
+(`ghcr.io/brusapa/brinketask@sha256:...`) in its workflow summary. Before deploying or upgrading,
+inspect the remote digest and OCI labels (`org.opencontainers.image.source`,
+`org.opencontainers.image.revision`, `org.opencontainers.image.version`):
 
 ```sh
-nix build .#checks.x86_64-linux.nixos-login -L
+# Inspect remotely without pulling (choose either tool):
+skopeo inspect docker://ghcr.io/brusapa/brinketask:v0.1.0
+docker buildx imagetools inspect ghcr.io/brusapa/brinketask:v0.1.0
+
+# Verify a locally pulled image's digest and OCI labels:
+docker image inspect \
+  --format '{{index .RepoDigests 0}} {{json .Config.Labels}}' \
+  ghcr.io/brusapa/brinketask:v0.1.0
+# Or with Podman:
+podman image inspect \
+  --format '{{.Digest}} {{json .Config.Labels}}' \
+  ghcr.io/brusapa/brinketask:v0.1.0
 ```
 
-An evaluation-only check (`checks.module-eval`) proves that `environmentFile` accepts runtime path
-strings and rejects path literals and store paths, and that the `settings` assertions fire.
+Pin the verified digest in `.env` (for `compose.yaml`) or in your Quadlet unit:
+
+```sh
+BRINKETASK_IMAGE=ghcr.io/brusapa/brinketask:v0.1.0@sha256:<verified-digest>
+```
+
+You can also build the image directly from source with Nix (`nix build .#image && docker load < result`,
+or `podman load < result`, producing local tag `brinketask:dev`).
+
+### Docker Compose / Podman Compose (`compose.yaml`)
+
+[`compose.yaml`](../compose.yaml) runs PostgreSQL 18 and BrinkeTask with named volume `db-data`,
+healthchecks on both services (explicit `pg_isready` on `db`, built-in `/bin/brinketask --healthcheck`
+on `app`), read-only root filesystem, dropped capabilities, and **file-based secrets only** — no
+secrets appear in `compose.yaml` or `.env`.
+
+1. **Create the secret files** inside a mode `0700` directory:
+
+   ```sh
+   mkdir -m 0700 secrets
+
+   # URL-safe hex password (special characters like @ : / ? # % would break DATABASE_URL)
+   pw="$(openssl rand -hex 24)"
+   printf '%s\n' "$pw" > secrets/postgres_password
+   printf 'postgres://brinketask:%s@db:5432/brinketask\n' "$pw" > secrets/database_url
+
+   # Paste your Pocket ID client secret and generated VAPID private key:
+   printf '%s\n' '<your-oidc-client-secret>' > secrets/oidc_client_secret
+   printf '%s\n' '<your-vapid-private-key>'  > secrets/vapid_private_key
+
+   # Restrict host access via the 0700 parent directory while allowing container UID 10001
+   # to read the mounted /run/secrets/* files under both Docker and rootless Podman:
+   chmod 0444 secrets/*
+   ```
+
+   > Leaving `secrets/vapid_private_key` as a 0-byte empty file (together with empty
+   > `BRINKETASK_VAPID_PUBLIC_KEY` and `BRINKETASK_VAPID_SUBJECT`) starts BrinkeTask without Web
+   > Push.
+
+2. **Create `.env`** next to `compose.yaml` with non-secret settings only:
+
+   ```dotenv
+   BRINKETASK_IMAGE=ghcr.io/brusapa/brinketask:v0.1.0
+   PUBLIC_URL=https://tasks.example.com
+   OIDC_ISSUER=https://id.example.com
+   OIDC_CLIENT_ID=brinketask
+   OIDC_ALLOWED_GROUP=brinketask
+   DEFAULT_TIME_ZONE=Europe/Madrid
+   TRUST_PROXY=127.0.0.1
+   VAPID_PUBLIC_KEY=<your-base64url-vapid-public-key>
+   VAPID_SUBJECT=mailto:admin@example.com
+   ```
+
+3. **Start and verify:**
+
+   ```sh
+   docker compose up -d      # or: podman compose up -d
+   curl --fail http://127.0.0.1:8080/healthz
+   curl --fail http://127.0.0.1:8080/api/v1/meta
+   ```
+
+   BrinkeTask binds only `127.0.0.1:8080` on the host; put Caddy or nginx in front of it.
+
+### Podman Quadlet (rootless systemd units)
+
+For native systemd integration with rootless Podman (no `podman-compose` required), store the
+secret files as Podman secrets and place the following four unit files in
+`~/.config/containers/systemd/`:
+
+```sh
+# Create Podman secrets once from your generated secret files (then remove any temporary copies):
+podman secret create brinketask_postgres_password ./secrets/postgres_password
+podman secret create brinketask_database_url      ./secrets/database_url
+podman secret create brinketask_oidc_secret       ./secrets/oidc_client_secret
+podman secret create brinketask_vapid_private_key ./secrets/vapid_private_key
+```
+
+`~/.config/containers/systemd/brinketask.network`:
+
+```ini
+[Network]
+```
+
+`~/.config/containers/systemd/brinketask-db.volume`:
+
+```ini
+[Volume]
+```
+
+`~/.config/containers/systemd/brinketask-db.container`:
+
+```ini
+[Unit]
+Description=BrinkeTask PostgreSQL 18
+
+[Container]
+Image=docker.io/library/postgres:18-alpine
+Network=brinketask.network
+NetworkAlias=db
+Volume=brinketask-db.volume:/var/lib/postgresql
+Environment=POSTGRES_DB=brinketask
+Environment=POSTGRES_USER=brinketask
+Environment=POSTGRES_PASSWORD_FILE=/run/secrets/brinketask_postgres_password
+Secret=brinketask_postgres_password,type=mount,mode=0444
+HealthCmd=pg_isready -U brinketask -d brinketask
+HealthInterval=5s
+HealthTimeout=5s
+HealthRetries=10
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+`~/.config/containers/systemd/brinketask.container`:
+
+```ini
+[Unit]
+Description=BrinkeTask task manager
+After=brinketask-db.service
+Requires=brinketask-db.service
+
+[Container]
+Image=ghcr.io/brusapa/brinketask:v0.1.0
+Network=brinketask.network
+PublishPort=127.0.0.1:8080:8080
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+Environment=DATABASE_URL_FILE=/run/secrets/brinketask_database_url
+Environment=BRINKETASK_PUBLIC_URL=https://tasks.example.com
+Environment=BRINKETASK_OIDC_ISSUER=https://id.example.com
+Environment=BRINKETASK_OIDC_CLIENT_ID=brinketask
+Environment=BRINKETASK_OIDC_CLIENT_SECRET_FILE=/run/secrets/brinketask_oidc_secret
+Environment=BRINKETASK_OIDC_ALLOWED_GROUP=brinketask
+Environment=BRINKETASK_DEFAULT_TIME_ZONE=Europe/Madrid
+Environment=BRINKETASK_TRUST_PROXY=127.0.0.1
+Environment=BRINKETASK_VAPID_PUBLIC_KEY=<your-base64url-vapid-public-key>
+Environment=BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/secrets/brinketask_vapid_private_key
+Environment=BRINKETASK_VAPID_SUBJECT=mailto:admin@example.com
+Secret=brinketask_database_url,type=mount,uid=10001,gid=10001,mode=0400
+Secret=brinketask_oidc_secret,type=mount,uid=10001,gid=10001,mode=0400
+Secret=brinketask_vapid_private_key,type=mount,uid=10001,gid=10001,mode=0400
+HealthCmd=/bin/brinketask --healthcheck
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=15s
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Enable and start (with lingering enabled so rootless user services survive logout):
+
+```sh
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now brinketask-db.service brinketask.service
+```
+
+### Upgrading containers with database migrations
+
+1. **Back up the database first** (see [Backups](#backups)).
+2. Verify the digest of the new release tag and update `BRINKETASK_IMAGE` in `.env` (or `Image=` in
+   `brinketask.container`).
+3. Pull and recreate `app`:
+   ```sh
+   docker compose pull app && docker compose up -d app
+   # Or with Podman Compose:
+   podman compose pull app && podman compose up -d app
+   ```
+   On startup, BrinkeTask acquires a PostgreSQL advisory lock and applies pending Drizzle SQL
+   migrations automatically (`BRINKETASK_MIGRATE=true`). Set `BRINKETASK_MIGRATE=false` only if you
+   manage migrations externally.
+4. Check `curl --fail http://127.0.0.1:8080/healthz` and `curl --fail http://127.0.0.1:8080/api/v1/meta`.
+   If an upgrade fails after a migration, restore the pre-upgrade `pg_dump` backup before reverting
+   `BRINKETASK_IMAGE`.
+
+---
+
+## 6. Operations
+
+### Backups
+
+Back up **all three** of the following (encrypted, off-host):
+
+1. **PostgreSQL database** — holds all tasks, lists, folders, tags, recurrence history, push
+   subscriptions, and notification delivery logs.
+2. **VAPID key pair** (`BRINKETASK_VAPID_PUBLIC_KEY` and the VAPID private key file) — **losing the
+   VAPID keys invalidates every existing push subscription** across all browsers and phones.
+3. **Secrets and credentials** — OIDC client secret, PostgreSQL password / `DATABASE_URL`, and your
+   sops-nix / agenix decryption key.
+
+Create a consistent PostgreSQL dump (`-Fc` custom format, compressed):
+
+```sh
+# NixOS (local PostgreSQL):
+sudo -u postgres pg_dump -Fc --no-owner --no-acl brinketask > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
+
+# Docker Compose (or replace `docker` with `podman`):
+docker compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketask \
+  > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
+```
+
+Restore into a clean database (stop BrinkeTask first):
+
+```sh
+# NixOS:
+sudo systemctl stop brinketask.service
+sudo -u postgres pg_restore -d brinketask --clean --if-exists --no-owner --no-acl brinketask-YYYYMMDDTHHMMSSZ.dump
+sudo systemctl start brinketask.service
+
+# Docker Compose (or `podman compose`):
+docker compose stop app
+docker compose exec -T db pg_restore -U brinketask -d brinketask --clean --if-exists --no-owner --no-acl \
+  < brinketask-YYYYMMDDTHHMMSSZ.dump
+docker compose start app
+```
+
+### Health endpoints for monitoring
+
+| Endpoint | Expected HTTP | Purpose |
+| --- | --- | --- |
+| `GET /livez` | `200` (`{"status":"ok"}`) | Liveness probe (process is alive). |
+| `GET /healthz` | `200` healthy / `503` degraded | Readiness & monitoring probe. Checks PostgreSQL (`SELECT 1`, 2 s timeout, coalesced to one probe in flight) and the reminder scheduler. Returns `200` when DB is `ok` and scheduler is `ok`, `disabled`, or `unconfigured`. Returns `503` with stable error codes (`database_unreachable`, `timeout`, `scheduler_stalled` if no tick for > 60 s, or `overdue_jobs` if a pending reminder is unclaimed > 120 s past `fire_at`). |
+| `GET /api/v1/meta` | `200` (`{"name":"BrinkeTask","version":"0.1.0"}`) | Deployed version verification. |
+
+Inside the OCI container or on NixOS, `brinketask --healthcheck` probes local `/healthz` and exits
+`0` on HTTP 200 or `1` otherwise.
+
+### Logs and graceful shutdown
+
+- Logs are structured JSON lines on stdout (`BRINKETASK_LOG_LEVEL`: `fatal`, `error`, `warn`,
+  `info`, `debug`, `trace`, or `silent`).
+  - NixOS: `journalctl -u brinketask.service -f`
+  - Compose: `docker compose logs -f app` (or `podman compose logs -f app`)
+- Secrets, VAPID private keys, session tokens, notification action tokens, and full push
+  subscription endpoint URLs are never written to logs or HTTP error bodies.
+- `SIGTERM` triggers a graceful shutdown (up to 10 s): in-flight HTTP requests and any active
+  scheduler tick complete before closing the PostgreSQL pool.
+
+### Notification report (Phase 1b exit metric)
+
+BrinkeTask records every scheduled reminder job and push delivery in PostgreSQL and exposes a
+caller-scoped delivery and latency report at **Settings → Notifications → Delivery report**
+(`GET /api/v1/notifications/report`, default window: last 14 civil days):
+
+- **Counts:** `scheduled`, `accepted` (by the push service), `failed` (provider/transport errors
+  after retries), `gone` (browser/OS 404/410 subscription revocation, counted separately),
+  `expired` (jobs discarded > 1 h late), `cancelled`, `clicked`, and `actioned` (Complete / Snooze
+  buttons from the notification).
+- **Latency & 60 s SLA:** reports `p50Ms`, `p95Ms`, `maxMs`, `within60sCount / eligibleCount`, and
+  `slaMet`.
+- **Phase 1b exit criterion:** two weeks of daily production use without data loss, with **100%**
+  of eligible due notifications accepted by the push provider in **< 60 s** (`slaMet = true`, OS or
+  browser `gone` failures counted separately) and no missed notifications.
+
+---
+
+## 7. First-run checklist
+
+Follow this checklist top to bottom on a new production deployment:
+
+1. **DNS and HTTPS:** Point `tasks.example.com` (and your Pocket ID domain `id.example.com`) at
+   your reverse proxy and confirm valid HTTPS certificates are issued.
+2. **Pocket ID:** Create user group `brinketask`, add your user, create a confidential OIDC client
+   with callback `https://tasks.example.com/auth/callback` and PKCE enabled, and save the client
+   secret.
+3. **VAPID keys:** Generate one P-256 VAPID key pair using the Node.js or OpenSSL command in
+   [Web Push](#2-web-push-vapid-and-reminder-scheduler) and back up both keys immediately.
+4. **Secrets:** Store `oidc_client_secret`, `vapid_private_key`, and (for containers/external DB)
+   `postgres_password` and `database_url` in secret files (`sops-nix`/`agenix` on NixOS, or
+   `./secrets/` / Podman secrets for containers). Never place secrets in git, `compose.yaml`,
+   `.env`, or Nix `settings`.
+5. **Deploy BrinkeTask:** Switch your NixOS configuration (`nixos-rebuild switch`) or start the
+   container stack (`docker compose up -d` / `podman compose up -d` / Quadlet) bound to
+   `127.0.0.1:8080`, with `BRINKETASK_PUBLIC_URL=https://tasks.example.com` and
+   `BRINKETASK_TRUST_PROXY` set to your reverse proxy IP.
+6. **Verify health and version through the proxy:**
+   - `curl --fail https://tasks.example.com/livez` → `{"status":"ok"}`
+   - `curl --fail https://tasks.example.com/healthz` → `status: "ok"`, `database.status: "ok"`,
+     `scheduler.status: "ok"`
+   - `curl --fail https://tasks.example.com/api/v1/meta` → `{"name":"BrinkeTask","version":"0.1.0"}`
+7. **Verify OIDC login & access control:** Open `https://tasks.example.com`, sign in via Pocket ID,
+   and confirm your Inbox loads (optional: verify a user outside group `brinketask` receives 403).
+8. **Configure preferences:** Confirm your time zone (accept the browser zone prompt if shown),
+   week start, date/time format, and default all-day reminder time in **Settings**.
+9. **Enable and test Web Push:** Open **Settings → Notifications**, enable notifications on each
+   browser/phone you use, click **Send test notification**, and verify the push arrives with the
+   tab closed. Create a test task due in 2 minutes, test a **Snooze** or **Complete** action from
+   the notification, and confirm the delivery appears in the **Notification report**.
+10. **Enable backups & monitoring:** Schedule automated `pg_dump` backups (plus encrypted backups of
+    your VAPID keys and secrets) and point your uptime monitor at
+    `https://tasks.example.com/healthz`.
+
+---
+
+## 8. Automated deployment tests
+
+- **NixOS VM checks (`nix flake check -L`):**
+  - `checks.<system>.nixos`: boots a NixOS 26.11 VM with `services.brinketask` (`database.createLocally = true`,
+    root-owned `0400` `BRINKETASK_OIDC_CLIENT_SECRET_FILE` and `push.vapidPrivateKeyFile` via
+    `LoadCredential`, `BRINKETASK_TRUST_PROXY = "127.0.0.1"`, loopback-only bind) behind nginx TLS
+    and verifies `/livez`, `/healthz` (`scheduler.status == "ok"`), `/api/v1/meta` version,
+    `--healthcheck` CLI exit codes on healthy and DB-outage states, migrations, OIDC redirect &
+    cookies, CSRF, systemd hardening, graceful restart, and zero secret leaks in the journal.
+  - `checks.<system>.nixos-login`: boots a NixOS 26.11 VM running both `services.pocket-id` (v2.19.3)
+    and `services.brinketask`, driving the full Authorization Code + PKCE login for a group member,
+    403 denial for a non-member, logout with `Origin` check, and journal leak scanning.
+  - `checks.<system>.module-eval`: evaluation-only assertions verifying secret rejection and
+    `LoadCredential` wiring.
+- **Docker and Podman Compose smoke test (`dev/compose-smoke.sh`):**
+  - Builds `.#image`, validates OCI labels and built-in healthcheck metadata, starts the exact
+    `compose.yaml` recipe in an isolated temporary directory with generated file-based secrets on a
+    non-conflicting loopback port, and verifies `/livez`, `/healthz` (`database=ok`, `scheduler=ok`),
+    `/api/v1/meta` version, `/bin/brinketask --healthcheck`, native container health status, and
+    zero leaked secrets in logs under **both Docker and Podman**:
+    ```sh
+    dev/compose-smoke.sh --engine both
+    ```
