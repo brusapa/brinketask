@@ -63,7 +63,7 @@ try {
             throw new Error('No evaluated color contrast checks');
           const sizes = [
             ...document.querySelectorAll(
-              'button,a[href],input:not([type=hidden]),select,textarea,summary,[role=menuitem],[role=checkbox]',
+              'button,a[href],input:not([type=hidden]),select,textarea,summary,[draggable=true],[role=menuitem],[role=checkbox]',
             ),
           ]
             .filter((el) => el.checkVisibility() && !el.closest('[inert],[aria-hidden=true]'))
@@ -114,6 +114,29 @@ try {
         await expect(button('My lists')).toBeFocused();
       }
       await row.click();
+      const parts = page.locator('.detail');
+      const itemOptions = parts.getByLabel('Options for Send notes');
+      await expect(parts.getByRole('checkbox', { name: 'Review outline' })).toBeVisible();
+      await expect(parts.locator('time')).toHaveAttribute('datetime', '2027-02-09T09:30:00');
+      if (process.env.PARTS_SCREENSHOTS && width === 1280)
+        await parts.screenshot({
+          path: join(
+            import.meta.dirname,
+            '../../../design/shots/impl/task-parts-' + theme + '.png',
+          ),
+        });
+      await itemOptions.click();
+      await expect(
+        parts.locator('details[open]').getByRole('button', { name: 'Delete' }),
+      ).toBeVisible();
+      await audit('Checklist options');
+      await page.keyboard.press('Escape');
+      await expect(itemOptions).toBeFocused();
+      await button('Open Review outline').click();
+      const back = button('Back to Review draft');
+      await expect(back).toBeVisible();
+      await audit('Subtask with parent breadcrumb');
+      await back.click();
       await button('Add reminder').click();
       // The recurrence fieldset leaves the least width for the seven day columns.
       await page.setViewportSize({ width: width === 390 ? 320 : 761, height: 900 });
