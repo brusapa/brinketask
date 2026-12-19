@@ -7,6 +7,7 @@ import { OidcProvider } from './auth/oidc.js';
 import { startPurge } from './auth/purge.js';
 import { ConfigError, loadConfig, migrationsFolder, type Config } from './config.js';
 import { createDatabasePing, createDb, createSql } from './db/client.js';
+import { runHealthcheck } from './healthcheck.js';
 import { createClientIpResolver } from './http/client-ip.js';
 import { runMigrations } from './db/migrate.js';
 import { createLogger } from './logger.js';
@@ -25,6 +26,17 @@ function readConfig(): Config {
     }
     throw error;
   }
+}
+
+if (process.argv.includes('--healthcheck')) {
+  const result = await runHealthcheck();
+  if (!result.ok) {
+    const detail =
+      result.status !== undefined ? `HTTP ${result.status}` : (result.error ?? 'failed');
+    process.stderr.write(`brinketask healthcheck failed: ${detail}\n`);
+    process.exit(1);
+  }
+  process.exit(0);
 }
 
 const config = readConfig();

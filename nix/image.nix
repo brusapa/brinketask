@@ -1,7 +1,9 @@
 {
+  lib,
   dockerTools,
   brinketask,
   tag ? "dev",
+  revision ? null,
 }:
 
 let
@@ -19,6 +21,7 @@ dockerTools.buildLayeredImage {
   contents = [
     nss
     dockerTools.caCertificates
+    brinketask
   ];
 
   extraCommands = ''
@@ -27,7 +30,7 @@ dockerTools.buildLayeredImage {
   '';
 
   config = {
-    Entrypoint = [ "${brinketask}/bin/brinketask" ];
+    Entrypoint = [ "/bin/brinketask" ];
     User = "${uid}:${uid}";
     WorkingDir = "/var/empty";
     Env = [
@@ -36,11 +39,26 @@ dockerTools.buildLayeredImage {
       "NODE_ENV=production"
     ];
     ExposedPorts."8080/tcp" = { };
+    Healthcheck = {
+      Test = [
+        "CMD"
+        "/bin/brinketask"
+        "--healthcheck"
+      ];
+      Interval = 30000000000;
+      Timeout = 5000000000;
+      StartPeriod = 15000000000;
+      Retries = 3;
+    };
+    # Omit org.opencontainers.image.licenses until a license is decided (see DECISIONS.md).
     Labels = {
       "org.opencontainers.image.title" = "BrinkeTask";
       "org.opencontainers.image.description" = brinketask.meta.description;
       "org.opencontainers.image.source" = brinketask.meta.homepage;
       "org.opencontainers.image.version" = brinketask.version;
+    }
+    // lib.optionalAttrs (revision != null) {
+      "org.opencontainers.image.revision" = revision;
     };
   };
 }
