@@ -3,6 +3,9 @@
 import { expect } from '@playwright/test';
 import { apiGetJson, loginAsAlice, test, uniqueLabel } from './helpers.js';
 
+// Disable retained browser artifacts so the imported live session cookie is never captured.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
 interface OrgResponse {
   folders?: { id: string; name: string; sortKey: string }[];
   lists?: { id: string; name: string; kind: string; folderId: string | null; sortKey: string }[];

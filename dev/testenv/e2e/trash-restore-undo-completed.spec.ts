@@ -12,6 +12,9 @@ import {
   uniqueLabel,
 } from './helpers.js';
 
+// Disable retained browser artifacts so the imported live session cookie is never captured.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
 interface TaskRow {
   id: string;
   title: string;

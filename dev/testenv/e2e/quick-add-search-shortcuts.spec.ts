@@ -3,6 +3,9 @@
 import { expect } from '@playwright/test';
 import { apiGetJson, apiPostJson, loginAsAlice, newUuidV7, test, uniqueLabel } from './helpers.js';
 
+// Disable retained browser artifacts so the imported live session cookie is never captured.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
 interface TaskRow {
   id: string;
   listId: string;

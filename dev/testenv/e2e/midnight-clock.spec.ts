@@ -10,6 +10,10 @@ import { expect, test } from '@playwright/test';
 import { ClockHarness, signInViaFakeOidc } from './clock-harness.js';
 import { apiGetJson, apiPostJson, newUuidV7 } from './helpers.js';
 
+// This spec uses an ephemeral throwaway server + FakeIdp destroyed in `finally` (never live
+// Pocket ID or live pod sessions), so retaining traces on failure is safe here.
+test.use({ trace: 'retain-on-failure' });
+
 test('fixed server clock hook: smart lists across midnight (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report', async ({
   browser,
 }) => {

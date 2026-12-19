@@ -1,7 +1,14 @@
 // Real OIDC login through the test Pocket ID. Passkeys are avoided: a one-time access token from
 // the Pocket ID admin API signs the user in to Pocket ID (/lc/<code>), then the app login runs.
-import { expect, test } from '@playwright/test';
-import { APP_URL, SESSION_COOKIE, loginToApp, newAppContext, signInToPocketId } from './helpers.js';
+import { expect, test, type Cookie } from '@playwright/test';
+import {
+  APP_URL,
+  SESSION_COOKIE,
+  loginToApp,
+  newAppContext,
+  revokeSessionCookie,
+  signInToPocketId,
+} from './helpers.js';
 
 // Disable retained browser artifacts in this spec so the credential-bearing Pocket ID one-time
 // login navigation (/lc/<code>) is never written to traces, screenshots, or videos on failure.
@@ -17,6 +24,7 @@ function sessionSetCookie(headers: string | null): string {
 
 test('alice (in group brinketask) signs in, sees her name and signs out', async ({ browser }) => {
   const context = await newAppContext(browser);
+  let sessionCookie: Cookie | undefined;
   try {
     const page = await context.newPage();
     await signInToPocketId(page, 'alice');
@@ -38,8 +46,8 @@ test('alice (in group brinketask) signs in, sees her name and signs out', async 
     expect(attributes.some((attribute) => attribute.startsWith('domain='))).toBe(false);
 
     // ...and as stored by the browser (a host-only cookie for localhost).
-    const cookie = (await context.cookies(APP_URL)).find((c) => c.name === SESSION_COOKIE);
-    expect(cookie).toMatchObject({
+    sessionCookie = (await context.cookies(APP_URL)).find((c) => c.name === SESSION_COOKIE);
+    expect(sessionCookie).toMatchObject({
       domain: 'localhost',
       path: '/',
       httpOnly: true,
@@ -62,7 +70,13 @@ test('alice (in group brinketask) signs in, sees her name and signs out', async 
     await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
     expect((await page.request.get('/api/v1/me')).status()).toBe(401);
   } finally {
-    await context.close();
+    try {
+      if (sessionCookie) {
+        await revokeSessionCookie(sessionCookie);
+      }
+    } finally {
+      await context.close();
+    }
   }
 });
 

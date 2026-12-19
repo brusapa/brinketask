@@ -15,6 +15,9 @@ import {
   type MeProfile,
 } from './helpers.js';
 
+// Disable retained browser artifacts so the imported live session cookie is never captured.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
 test('browser time zone notice (Keep and Switch), preferences, theme, and notification settings', async ({
   browser,
   aliceSessionCookie,

@@ -26,8 +26,9 @@ if (typeof globalThis.Temporal === 'undefined') {
 }
 
 export const APP_URL = 'http://localhost:8080';
+/** The scripts talk to published ports through IPv4 loopback, like dev/testenv/lib.sh. */
+const APP_API = 'http://127.0.0.1:8080';
 export const POCKET_ID_URL = 'http://localhost:1411';
-/** The scripts talk to the published port through IPv4 loopback, like dev/testenv/lib.sh. */
 const POCKET_ID_API = 'http://127.0.0.1:1411';
 export const SESSION_COOKIE = '__Host-brinketask-session';
 const stateDir = resolve(import.meta.dirname, '../.state');
@@ -192,20 +193,109 @@ async function acquireAliceSessionCookie(): Promise<Cookie> {
   return JSON.parse(line) as Cookie;
 }
 
+function captureMode(option: unknown): string | undefined {
+  if (typeof option === 'string') return option;
+  if (typeof option === 'object' && option !== null && 'mode' in option) {
+    const mode = (option as { mode?: unknown }).mode;
+    return typeof mode === 'string' ? mode : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Fails closed if Playwright trace, screenshot, or video capture is enabled.
+ * Calling `context.addCookies([aliceSessionCookie])` inside a traced context writes the
+ * `__Host-brinketask-session` token verbatim into retained trace archives, and screenshots or
+ * videos can capture live session state; live flows must keep all three `'off'`.
+ */
+export function assertArtifactCaptureDisabled(options: {
+  trace: unknown;
+  screenshot: unknown;
+  video: unknown;
+}): void {
+  const enabled: string[] = [];
+  if (captureMode(options.trace) !== 'off') enabled.push('trace');
+  if (captureMode(options.screenshot) !== 'off') enabled.push('screenshot');
+  if (captureMode(options.video) !== 'off') enabled.push('video');
+  if (enabled.length > 0) {
+    throw new Error(
+      `Refusing to import ${SESSION_COOKIE} while Playwright artifact capture is enabled (${enabled.join(', ')}); set trace: 'off', screenshot: 'off', video: 'off'`,
+    );
+  }
+}
+
+/**
+ * Revokes a BrinkeTask session cookie via `POST /auth/logout` outside Playwright's browser/trace
+ * pipeline, then verifies `/api/v1/me` rejects the revoked token with HTTP 401. Never interpolates
+ * cookie values or raw errors.
+ */
+export async function revokeSessionCookie(
+  cookie: Cookie,
+  options: { apiUrl?: string; origin?: string } = {},
+): Promise<void> {
+  const apiUrl = (options.apiUrl ?? APP_API).replace(/\/$/, '');
+  const origin = new URL(options.origin ?? APP_URL).origin;
+  const cookieHeader = `${cookie.name}=${cookie.value}`;
+
+  let logoutStatus: number;
+  try {
+    const logoutRes = await fetch(`${apiUrl}/auth/logout`, {
+      method: 'POST',
+      headers: {
+        Origin: origin,
+        Cookie: cookieHeader,
+      },
+    });
+    logoutStatus = logoutRes.status;
+    await logoutRes.body?.cancel().catch(() => {});
+  } catch {
+    throw new Error('POST /auth/logout failed during E2E worker teardown');
+  }
+  if (logoutStatus !== 204) {
+    throw new Error(
+      `POST /auth/logout returned HTTP ${logoutStatus} during E2E worker teardown (expected 204)`,
+    );
+  }
+
+  let verifyStatus: number;
+  try {
+    const verifyRes = await fetch(`${apiUrl}/api/v1/me`, {
+      method: 'GET',
+      headers: {
+        Cookie: cookieHeader,
+      },
+    });
+    verifyStatus = verifyRes.status;
+    await verifyRes.body?.cancel().catch(() => {});
+  } catch {
+    throw new Error('GET /api/v1/me verification failed after E2E worker teardown logout');
+  }
+  if (verifyStatus !== 401) {
+    throw new Error(
+      `GET /api/v1/me returned HTTP ${verifyStatus} after E2E worker teardown logout (expected 401)`,
+    );
+  }
+}
+
 /**
  * Playwright test fixture extending `@playwright/test` with a worker-scoped `aliceSessionCookie`.
  *
  * Performing Alice's real OIDC login in an isolated child process (`alice-login-helper.mjs`)
  * outside Playwright's test runner keeps the credential-bearing Pocket ID `/lc/<code>` navigation
- * completely out of retained failure artifacts (traces, screenshots, and video), while also
- * staying well below Pocket ID's one-time-token rate limit.
+ * out of Playwright, enforcing `trace`/`screenshot`/`video: 'off'` keeps the imported
+ * `__Host-brinketask-session` cookie out of retained failure artifacts, and worker teardown
+ * revokes the session via `POST /auth/logout` so no valid session survives the run.
  */
 export const test = base.extend<Record<never, never>, { aliceSessionCookie: Cookie }>({
   aliceSessionCookie: [
-    // eslint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture arguments.
-    async ({}, use) => {
+    async ({ trace, screenshot, video }, use) => {
+      assertArtifactCaptureDisabled({ trace, screenshot, video });
       const cookie = await acquireAliceSessionCookie();
-      await use(cookie);
+      try {
+        await use(cookie);
+      } finally {
+        await revokeSessionCookie(cookie);
+      }
     },
     { scope: 'worker' },
   ],
@@ -220,6 +310,9 @@ export async function loginAsAlice(
   aliceSessionCookie: Cookie,
   options: BrowserContextOptions = {},
 ): Promise<{ context: BrowserContext; page: Page; cleanup: CleanupTracker }> {
+  if (options.recordVideo !== undefined) {
+    throw new Error(`Refusing to import ${SESSION_COOKIE} into a context with recordVideo enabled`);
+  }
   const context = await newAppContext(browser, options);
   await context.addCookies([aliceSessionCookie]);
   const page = await context.newPage();

@@ -15,6 +15,9 @@ import {
   type MeProfile,
 } from './helpers.js';
 
+// Disable retained browser artifacts so the imported live session cookie is never captured.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
 test('smart lists (Today, Tomorrow, Next 7 Days, sort, dated subtask) roll across civil midnight', async ({
   browser,
   aliceSessionCookie,
