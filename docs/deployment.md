@@ -396,8 +396,8 @@ services.brinketask = {
      sudo nixos-rebuild switch --rollback
      ```
    - If the release **did** apply a schema migration, run the NixOS restore procedure in
-     [Backups](#backups) (which verifies the archive before dropping the database, stops
-     `brinketask.service`, restores into a fresh database owned by `brinketask`, verifies an
+     [Backups](#backups) (which stops `brinketask.service` first, verifies the full archive before
+     dropping the database, restores into a fresh database owned by `brinketask`, verifies an
      application query as role `brinketask`, and **leaves `brinketask.service` stopped**). Only
      after that verification succeeds, switch back to the previous NixOS generation (which switches
      the binary and starts the rolled-back service — never restart the newer release first):
@@ -705,10 +705,10 @@ volume, migrate to file secrets **without** regenerating credentials:
    manage migrations externally.
 4. Check `curl --fail http://127.0.0.1:8080/healthz` and `curl --fail http://127.0.0.1:8080/api/v1/meta`.
    If an upgrade fails after applying a migration, run the Compose restore procedure in
-   [Backups](#backups) (which verifies the archive before dropping the database, stops `app`,
-   restores into a fresh database owned by `brinketask`, verifies an application query, and
-   **leaves `app` stopped**). Only after that verification succeeds, revert `BRINKETASK_IMAGE` in
-   `.env` to the previous release (tag or digest) and recreate `app` so the previous image is
+   [Backups](#backups) (which stops `app` first, verifies the full archive before dropping the
+   database, restores into a fresh database owned by `brinketask`, verifies an application query,
+   and **leaves `app` stopped**). Only after that verification succeeds, revert `BRINKETASK_IMAGE`
+   in `.env` to the previous release (tag or digest) and recreate `app` so the previous image is
    started — never restart the newer release first, and do **not** use `docker compose start app`
    (which reuses the existing container):
    ```sh
@@ -716,8 +716,10 @@ volume, migrate to file secrets **without** regenerating credentials:
    # Or with Podman Compose:
    podman compose up -d --force-recreate app
    ```
-   (For Podman Quadlet, revert `Image=` in `brinketask.container`, run
-   `systemctl --user daemon-reload`, and then `systemctl --user start brinketask.service`.)
+   (For Podman Quadlet, run the same fail-fast restore sequence in [Backups](#backups) using
+   `systemctl --user stop brinketask.service` first and `podman exec -i systemd-brinketask-db` for
+   the database commands; once verification succeeds, revert `Image=` in `brinketask.container`,
+   run `systemctl --user daemon-reload`, and start `brinketask.service`.)
 
 ---
 
@@ -746,25 +748,27 @@ docker compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketa
 ```
 
 Restore into a **fresh** database owned by the application role (`brinketask`). Each procedure
-below runs inside a fail-fast `bash` block (`set -euo pipefail`) that verifies the dump archive is
-readable and valid **before** stopping the service or dropping the database, and **ends with the
-application stopped** so any error leaves BrinkeTask stopped and a rollback never restarts the
-newer release before switching versions. Do **not** rely on `pg_restore --clean`: `--clean` only
-drops objects present in the dump, so tables, columns, or indexes introduced by a later migration
-would remain after a rollback. Passing `--role=brinketask` ensures every restored schema, table,
-sequence, and index is owned by the application role rather than the database administrator
-(`postgres`):
+below runs inside a fail-fast `bash` block (`set -euo pipefail`) that **stops the application
+first**, reads and verifies the full dump archive **before** dropping the database, and **ends with
+the application stopped** so any error (including a missing, unreadable, or truncated dump) leaves
+BrinkeTask stopped and a rollback never restarts the newer release before switching versions. Do
+**not** rely on `pg_restore --clean`: `--clean` only drops objects present in the dump, so tables,
+columns, or indexes introduced by a later migration would remain after a rollback. Passing
+`--role=brinketask` ensures every restored schema, table, sequence, and index is owned by the
+application role rather than the database administrator (`postgres`):
 
 ```sh
 # NixOS (local PostgreSQL — role "brinketask" is a non-superuser DynamicUser role):
 bash <<'EOF'
 set -euo pipefail
 DUMP="brinketask-YYYYMMDDTHHMMSSZ.dump"
-# Verify the archive is readable and valid BEFORE stopping the service or dropping the database:
-test -r "$DUMP"
-sudo -u postgres pg_restore --list < "$DUMP" > /dev/null
-
+# Stop the application first so any subsequent preflight or restore failure leaves it stopped:
 sudo systemctl stop brinketask.service
+# Verify the full archive is readable and intact BEFORE dropping the database
+# (`pg_restore --list` only reads the TOC and can miss truncated table-data blocks):
+test -r "$DUMP"
+sudo -u postgres pg_restore --file=- < "$DUMP" > /dev/null
+
 sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS brinketask;" \
   -c "CREATE DATABASE brinketask OWNER brinketask;"
@@ -778,15 +782,19 @@ EOF
 ```
 
 ```sh
-# Docker Compose (or replace `docker` with `podman`):
+# Docker Compose (or replace `docker` with `podman`; for Podman Quadlet, use
+# `systemctl --user stop brinketask.service` and replace `docker compose exec -T db` with
+# `podman exec -i systemd-brinketask-db`):
 bash <<'EOF'
 set -euo pipefail
 DUMP="brinketask-YYYYMMDDTHHMMSSZ.dump"
-# Verify the archive is readable and valid BEFORE stopping the app or dropping the database:
-test -r "$DUMP"
-docker compose exec -T db pg_restore --list < "$DUMP" > /dev/null
-
+# Stop the application first so any subsequent preflight or restore failure leaves it stopped:
 docker compose stop app
+# Verify the full archive is readable and intact BEFORE dropping the database
+# (`pg_restore --list` only reads the TOC and can miss truncated table-data blocks):
+test -r "$DUMP"
+docker compose exec -T db pg_restore --file=- < "$DUMP" > /dev/null
+
 docker compose exec -T db psql -U brinketask -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS brinketask;" \
   -c "CREATE DATABASE brinketask OWNER brinketask;"
