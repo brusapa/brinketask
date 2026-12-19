@@ -5,10 +5,11 @@ Branch: `p1/e2e-main-flows`
 ## What was built
 
 ### 1. Playwright E2E suite (`dev/testenv/e2e/`)
-- **`dev/testenv/e2e/helpers.ts`**, **`dev/testenv/e2e/alice-login-helper.mjs`**, & **`dev/testenv/e2e/login.spec.ts`**:
+- **`dev/testenv/e2e/helpers.ts`**, **`dev/testenv/e2e/alice-login-helper.mjs`**, **`dev/testenv/e2e/check-artifact-hygiene.mjs`**, & **`dev/testenv/e2e/login.spec.ts`**:
   - Extracted shared real-OIDC Pocket ID helpers (`signInToPocketId`, `loginToApp`, `loginAsAlice`), authenticated API helpers, `CleanupTracker` (snapshots Alice's pre-existing profile preferences before the first mutation, restores them using the latest `version`, accepts `404` only for resources a spec intentionally deleted, attempts every cleanup step, and throws an aggregated error on any unexpected status or request failure), and `findMidnightZonePair` / `addCivilDays` using `Temporal.PlainDate` + `Temporal.Instant` (no `Date` calendar arithmetic).
-  - `aliceSessionCookie` (worker-scoped fixture backed by `alice-login-helper.mjs` in an isolated child process outside Playwright's artifact recorder) performs one real OIDC login per worker and injects only `__Host-brinketask-session` into each spec's fresh `BrowserContext`, keeping retained traces/screenshots/video completely free of credential-bearing `/lc/<code>` navigations while staying well below Pocket ID's one-time-token rate limit.
-  - `login.spec.ts` disables retained browser artifacts (`trace`/`screenshot`/`video: 'off'`) while exercising fresh OIDC login + cookie attribute verification + sign-out for `alice` and `403 Access denied` (no session, no DB user) for `bob`. `signInToPocketId` catches navigation/redemption errors, leaves any partial login page (`about:blank`), and raises sanitized errors without the original URL or cause; `sessionSetCookie` never interpolates raw `Set-Cookie` headers (`docs/CONVENTIONS.md §7`).
+  - `aliceSessionCookie` (worker-scoped fixture backed by `alice-login-helper.mjs` in an isolated child process outside Playwright's artifact recorder) performs one real OIDC login per worker, enforces `trace`/`screenshot`/`video: 'off'` via a fail-closed guard (`assertArtifactCaptureDisabled`, reinforced by `playwright.config.ts` defaults and per-spec `test.use(...)` plus a `recordVideo` guard in `loginAsAlice`), injects only `__Host-brinketask-session` into each spec's fresh `BrowserContext`, and revokes the session in worker teardown via `revokeSessionCookie` (`POST /auth/logout` -> `204`, `GET /api/v1/me` -> `401`).
+  - `login.spec.ts` disables retained browser artifacts (`trace`/`screenshot`/`video: 'off'`), revokes any acquired session in `finally`, and exercises fresh OIDC login + cookie attribute verification + sign-out for `alice` and `403 Access denied` (no session, no DB user) for `bob`. `signInToPocketId` catches navigation/redemption errors, leaves any partial login page (`about:blank`), and raises sanitized errors without the original URL or cause; `sessionSetCookie` never interpolates raw `Set-Cookie` headers (`docs/CONVENTIONS.md §7`).
+  - `check-artifact-hygiene.mjs` (run automatically by `dev/testenv/e2e.sh` and runnable standalone inside `nix develop`) verifies with a negative control + forced failures under the real `playwright.config.ts` and `helpers.ts` that zero `.zip`/screenshot/video artifacts are retained and zero synthetic session cookies or one-time login URLs leak into retained artifacts or output, and tests both the `--trace on` / `recordVideo` fail-closed guards and `revokeSessionCookie`.
 - **`apps/server/src/test/e2e-clock-server.ts`**, **`dev/testenv/e2e/clock-harness.ts`**, & **`dev/testenv/e2e/midnight-clock.spec.ts`** (server clock test hook):
   - **Existing server clock hook documented:** `apps/server/src/main.ts` does not expose a runtime clock override; the existing server clock injection hook is `createApp({ nowInstant })` together with `ReminderScheduler({ now })`.
   - Added test-only `apps/server/src/test/e2e-clock-server.ts` (never imported by `src/main.ts` or bundled into `dist/main.js` / OCI images) and shared `dev/testenv/e2e/clock-harness.ts` running `createApp({ nowInstant })` against a throwaway PostgreSQL 18 cluster, the built `apps/web/dist` SPA, `FakeIdp`, and `FakePushServer`, controlled via JSON lines on `stdin` (`setNow`, `authorize`, `runSchedulerTick`, `getPushPayloads`, `resetPush`).
@@ -20,7 +21,7 @@ Branch: `p1/e2e-main-flows`
   - `dev/testenv/e2e/trash-restore-undo-completed.spec.ts`: Undo complete (non-recurring and recurring with `Next: <date>` toast), Completed view (one-off + recurring badge + opening detail), soft-delete (trash) + Undo restore (`POST /api/v1/tasks/:id/restore`), and `404` / "Task not found." after deletion.
   - `dev/testenv/e2e/preferences-notifications.spec.ts`: browser time zone notice (`Switch to America/New_York?` with `Keep` persistence across reload and `Switch`), Preferences (time zone, week start, date format, 12h/24h clock, default all-day reminder time, System/Light/Dark theme), Notification settings controls (without sending a live test push to existing devices; actual push send + payload verification lives in `midnight-clock.spec.ts`), and Notification Report range switching.
   - `dev/testenv/e2e/smart-lists-live.spec.ts`: Today (Overdue + Today), Tomorrow, Next 7 Days, priority sort, dated subtasks with parent references, and civil midnight rollover across a profile time zone transition on the live Podman pod.
-- **`dev/testenv/e2e.sh`** & **`dev/testenv/README.md`**: updated `e2e.sh` to build `apps/web` for the clock harness before running Playwright and documented the full E2E suite and `createApp({ nowInstant })` clock hook in `dev/testenv/README.md`.
+- **`dev/testenv/e2e.sh`** & **`dev/testenv/README.md`**: updated `e2e.sh` to build `apps/web` for the clock harness and run `check-artifact-hygiene.mjs` before running Playwright, and documented the full E2E suite, artifact hygiene check, and `createApp({ nowInstant })` clock hook in `dev/testenv/README.md`.
 
 ### 2. Automated test gaps closed
 - Added the `Tomorrow` smart list view to `apps/web/src/audit-fixture.test-data.ts`, `apps/web/src/accessibility.test.tsx` (light & dark jsdom axe-core audits, bringing `apps/web` to 271 tests), and `apps/web/scripts/accessibility.mjs` (Chromium contrast + >= 24 px target audit across light/dark themes and 1280/390 px viewports).
@@ -57,52 +58,35 @@ Branch: `p1/e2e-main-flows`
 3. **Real-world screen-reader announcement timing, forced-colors/high-contrast mode, browser zoom/magnification, native picker internals across engines (Firefox / Safari / Android), and physical touch ergonomics.**
 4. **Phase 1b operational exit criterion (§9):** 2 weeks of real daily use without data loss, verifying in Settings -> Report that 100% of due notifications reach the provider in < 60 s and zero reminders go unseen.
 
-## Three consecutive `dev/testenv/e2e.sh` runs (post-review round 1)
+## Three consecutive `dev/testenv/e2e.sh` runs (post-review round 2)
 
-*(Historical note: the initial submission ran 9 tests in 46 s / 27 s / 27 s. After PR #38 review round 1, the suite expanded to 10 tests by adding a dedicated fixed-server-clock recurrence `Skip occurrence` test in `tasks-detail.spec.ts`, isolating Alice's OIDC login helper outside Playwright's artifact recorder, snapshotting/restoring pre-existing preferences in `CleanupTracker`, and removing live push sending from `preferences-notifications.spec.ts`.)*
+*(Historical note: the initial submission ran 9 tests in 46 s / 27 s / 27 s; review round 1 expanded the suite to 10 tests in 32 s / 30 s / 30 s. Review round 2 disabled retained trace/screenshot/video artifacts for all live-pod flows, added worker-teardown session revocation via `POST /auth/logout` + `401` verification, and added `check-artifact-hygiene.mjs` to `dev/testenv/e2e.sh`.)*
 
-All three consecutive runs executed `dev/testenv/e2e.sh --skip-build` back-to-back (after a fresh full `dev/testenv/e2e.sh` build + load run that passed 10/10 in 52 s / Playwright 25.4 s) with zero flakiness and total runtime well under the 10-minute budget (32 s, 30 s, and 30 s):
+All three consecutive runs executed `dev/testenv/e2e.sh --skip-build` back-to-back with zero flakiness, total runtime well under the 10-minute budget (37 s, 35 s, and 34 s), and an unchanged live `sessions` row count (`34` before run 1, `34` after run 1, `34` after run 3 — zero leaked sessions):
 
-### Run 1 (32 s total; Playwright 26.5 s)
+### Run 1 (37 s total; Playwright 25.0 s)
 ```text
+PASS  negative control: scanner detected cookie & one-time URL in traced failure
+PASS  forced failure under real playwright.config.ts: 0 trace/media files, 0 cookie or one-time URL leaks
+PASS  runtime guard: aliceSessionCookie fails closed when --trace on is forced
+PASS  assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie (with negative controls)
+
+All E2E artifact hygiene and session revocation checks passed.
+==> running the Playwright tests
+
 Running 10 tests using 1 worker
 
-  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (696ms)
-  ✓   2 …/login.spec.ts:69:1 › bob (in no group) gets 403 and no session (461ms)
-  ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (4.0s)
-  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.3s)
-  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.7s)
-  ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.8s)
-  ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.4s)
-  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (3.0s)
-  ✓   9 …kip with injected server clock advances to exact next occurrence (3.2s)
-  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (2.0s)
-  10 passed (26.5s)
-PASS  exactly 1 user in the database
-PASS  the user is alice
-PASS  no user for bob
-PASS  exactly 1 Inbox
-PASS  alice owns the Inbox
-
-All end-to-end checks passed.
-=== E2E RUN 1 FINISHED IN 32s ===
-```
-
-### Run 2 (30 s total; Playwright 26.0 s)
-```text
-Running 10 tests using 1 worker
-
-  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (673ms)
-  ✓   2 …/login.spec.ts:69:1 › bob (in no group) gets 403 and no session (519ms)
-  ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.9s)
-  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.0s)
-  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.7s)
-  ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.9s)
+  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (816ms)
+  ✓   2 …/login.spec.ts:83:1 › bob (in no group) gets 403 and no session (510ms)
+  ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.8s)
+  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.2s)
+  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.4s)
+  ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.6s)
   ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.3s)
-  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (2.9s)
-  ✓   9 …kip with injected server clock advances to exact next occurrence (3.2s)
-  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (2.0s)
-  10 passed (26.0s)
+  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (2.6s)
+  ✓   9 …kip with injected server clock advances to exact next occurrence (2.9s)
+  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (1.8s)
+  10 passed (25.0s)
 PASS  exactly 1 user in the database
 PASS  the user is alice
 PASS  no user for bob
@@ -110,23 +94,31 @@ PASS  exactly 1 Inbox
 PASS  alice owns the Inbox
 
 All end-to-end checks passed.
-=== E2E RUN 2 FINISHED IN 30s ===
+=== E2E RUN 1 FINISHED IN 37s ===
 ```
 
-### Run 3 (30 s total; Playwright 25.8 s)
+### Run 2 (35 s total; Playwright 25.8 s)
 ```text
+PASS  negative control: scanner detected cookie & one-time URL in traced failure
+PASS  forced failure under real playwright.config.ts: 0 trace/media files, 0 cookie or one-time URL leaks
+PASS  runtime guard: aliceSessionCookie fails closed when --trace on is forced
+PASS  assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie (with negative controls)
+
+All E2E artifact hygiene and session revocation checks passed.
+==> running the Playwright tests
+
 Running 10 tests using 1 worker
 
-  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (721ms)
-  ✓   2 …/login.spec.ts:69:1 › bob (in no group) gets 403 and no session (476ms)
+  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (724ms)
+  ✓   2 …/login.spec.ts:83:1 › bob (in no group) gets 403 and no session (510ms)
   ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.9s)
-  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.0s)
-  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.7s)
+  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.4s)
+  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.5s)
   ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.7s)
-  ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.3s)
-  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (2.9s)
-  ✓   9 …kip with injected server clock advances to exact next occurrence (3.2s)
-  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (2.0s)
+  ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.6s)
+  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (2.7s)
+  ✓   9 …kip with injected server clock advances to exact next occurrence (3.0s)
+  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (1.8s)
   10 passed (25.8s)
 PASS  exactly 1 user in the database
 PASS  the user is alice
@@ -135,8 +127,49 @@ PASS  exactly 1 Inbox
 PASS  alice owns the Inbox
 
 All end-to-end checks passed.
-=== E2E RUN 3 FINISHED IN 30s ===
+=== E2E RUN 2 FINISHED IN 35s ===
 ```
+
+### Run 3 (34 s total; Playwright 24.3 s)
+```text
+PASS  negative control: scanner detected cookie & one-time URL in traced failure
+PASS  forced failure under real playwright.config.ts: 0 trace/media files, 0 cookie or one-time URL leaks
+PASS  runtime guard: aliceSessionCookie fails closed when --trace on is forced
+PASS  assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie (with negative controls)
+
+All E2E artifact hygiene and session revocation checks passed.
+==> running the Playwright tests
+
+Running 10 tests using 1 worker
+
+  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (743ms)
+  ✓   2 …/login.spec.ts:83:1 › bob (in no group) gets 403 and no session (525ms)
+  ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.9s)
+  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (3.9s)
+  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.4s)
+  ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.0s)
+  ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.5s)
+  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (2.5s)
+  ✓   9 …kip with injected server clock advances to exact next occurrence (3.1s)
+  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (1.7s)
+  10 passed (24.3s)
+PASS  exactly 1 user in the database
+PASS  the user is alice
+PASS  no user for bob
+PASS  exactly 1 Inbox
+PASS  alice owns the Inbox
+
+All end-to-end checks passed.
+=== E2E RUN 3 FINISHED IN 34s ===
+```
+
+## Review fix round 2 (`reviews/PR38-r2-gpt.md`)
+
+- **Important (`dev/testenv/e2e/helpers.ts` session cookie in retained failure traces + missing worker-teardown logout):**
+  - Disabled `trace`, `screenshot`, and `video` by default in `dev/testenv/e2e/playwright.config.ts` and explicitly via `test.use({ trace: 'off', screenshot: 'off', video: 'off' })` in all six live-flow specs (`organization.spec.ts`, `preferences-notifications.spec.ts`, `quick-add-search-shortcuts.spec.ts`, `smart-lists-live.spec.ts`, `tasks-detail.spec.ts`, `trash-restore-undo-completed.spec.ts`), keeping `trace: 'retain-on-failure'` scoped only to the isolated ephemeral throwaway-server `midnight-clock.spec.ts`.
+  - Added fail-closed runtime guards in `dev/testenv/e2e/helpers.ts`: `assertArtifactCaptureDisabled` (invoked in `aliceSessionCookie` before acquiring/importing the cookie, handling both string and `{ mode }` option forms) and a `recordVideo` rejection check in `loginAsAlice`.
+  - Added `revokeSessionCookie` in `dev/testenv/e2e/helpers.ts` (calling `POST http://127.0.0.1:8080/auth/logout` with `Origin: http://localhost:8080` and the session cookie via Node `fetch` outside Playwright's artifact recorder, asserting `204`, and verifying `GET /api/v1/me` returns `401` with sanitized errors that never contain the cookie value). Wired it into `aliceSessionCookie`'s `finally` worker teardown and `login.spec.ts`'s `finally` block. Verified against the live Podman database that the `sessions` table count stayed `34` -> `34` across three full runs.
+  - Added permanent standalone verification script `dev/testenv/e2e/check-artifact-hygiene.mjs` (wired into `dev/testenv/e2e.sh` and documented in `dev/testenv/README.md`) covering: (1) a negative control proving `trace: 'retain-on-failure'` leaks both a synthetic session cookie and a synthetic `/lc/<code>` URL into `trace.zip` and that the recursive Central-Directory ZIP scanner catches both; (2) forced failures under the real `playwright.config.ts` and `helpers.ts` asserting 0 `.zip`/screenshot/video files and 0 cookie or one-time URL leaks in retained files or output; (3) fail-closed rejection of `--trace on` and `recordVideo`; and (4) `revokeSessionCookie` success + sanitized failure negative controls (`500`, still-active `200`, network failure).
 
 ## Review fix round 1 (`reviews/PR38-r1-gpt.md`)
 
@@ -162,16 +195,16 @@ All commands were executed inside `nix develop` (with a throwaway private-socket
 - `pnpm --filter @brinketask/server exec drizzle-kit check`: passed (`Everything's fine`).
 - `nix fmt -- --fail-on-change`: passed (`formatted 0 files (0 changed)`).
 - `nix build --no-link .#checks.x86_64-linux.quality .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L`: passed (typecheck, lint, unit + Postgres integration tests, build, Nix formatting, shellcheck, module eval).
-- `dev/testenv/e2e.sh` fresh build run (52 s; 10/10 passed in 25.4 s) + 3 consecutive `--skip-build` runs (32 s, 30 s, 30 s; 10/10 passed in 26.5 s, 26.0 s, 25.8 s).
+- `dev/testenv/e2e.sh --skip-build` 3 consecutive runs (37 s, 35 s, 34 s; 10/10 Playwright tests passed in 25.0 s, 25.8 s, 24.3 s; `check-artifact-hygiene.mjs` passed 4/4 checks on each run; live `sessions` table count stayed `34` -> `34` across all runs).
 - `git diff --check origin/main...HEAD` and hygiene scan: clean.
 
 ## Self-review against `docs/CONVENTIONS.md`
 
 - [x] **Test-only scope:** Zero production server, core, web, schema, or NixOS module files were modified (`apps/server/src/test/e2e-clock-server.ts` is test-only and never imported by `src/main.ts`). Product gaps uncovered during the Section 8 audit are documented above for separate small PRs.
-- [x] **Auth & secrets hygiene (§4, §7):** Real OIDC login against Pocket ID (and `FakeIdp` in the clock harness) with zero auth bypass; API keys are read from `dev/testenv/.state/pocket-id-api-key` (never passed in `argv`); `signInToPocketId` sanitizes navigation/redemption errors without URL or cause; `login.spec.ts` disables retained browser artifacts and `alice-login-helper.mjs` runs outside Playwright's artifact recorder; `sessionSetCookie` never interpolates raw `Set-Cookie` headers; `e2e-clock-server.ts` generates ephemeral VAPID/device keys in memory and binds only to loopback with `0700` temp dirs cleaned up on exit.
+- [x] **Auth & secrets hygiene (§4, §7):** Real OIDC login against Pocket ID (and `FakeIdp` in the clock harness) with zero auth bypass; API keys are read from `dev/testenv/.state/pocket-id-api-key` (never passed in `argv`); `signInToPocketId` sanitizes navigation/redemption errors without URL or cause; `playwright.config.ts` and all live specs disable `trace`/`screenshot`/`video` with fail-closed guards in `helpers.ts`; `alice-login-helper.mjs` runs outside Playwright's artifact recorder; worker teardown and `login.spec.ts` revoke acquired sessions via `POST /auth/logout` + `401` verification; `check-artifact-hygiene.mjs` verifies zero leaked synthetic cookies or one-time URLs on forced failure; `sessionSetCookie` never interpolates raw `Set-Cookie` headers; `e2e-clock-server.ts` generates ephemeral VAPID/device keys in memory and binds only to loopback with `0700` temp dirs cleaned up on exit.
 - [x] **Clocks & determinism (§6, §11):** Fixed clocks via Playwright `page.clock` and the existing `createApp({ nowInstant })` hook; Temporal civil-date math throughout `helpers.ts` (zero `Date` calendar arithmetic); zero sleep-based synchronization (`waitForResponse` / auto-retrying assertions / deterministic `scheduler.tick()` only); `CleanupTracker` snapshots and restores pre-existing preferences using the latest `version` and surfaces any cleanup failures after running all steps; non-vacuous exact assertions throughout.
 - [x] **Shell scripts (§9):** `dev/testenv/e2e.sh` passes `.#checks.x86_64-linux.shellcheck` cleanly.
-- [x] **Docs & report hygiene (§12):** `dev/testenv/README.md` updated to document the expanded suite, artifact-free login helper, and clock hook; `git diff --check` clean; diff scan confirms zero secrets, internal IPs, hostnames, usernames, personal emails, absolute paths, or local file URI links; `research/` and `spikes/` untouched; `pnpm-lock.yaml` unchanged so `nix/package.nix` `pnpmDeps` hash did not need updating.
+- [x] **Docs & report hygiene (§12):** `dev/testenv/README.md` updated to document the expanded suite, artifact-free login helper, artifact hygiene check, and clock hook; `git diff --check` clean; diff scan confirms zero secrets, internal IPs, hostnames, usernames, personal emails, absolute paths, or local file URI links; `research/` and `spikes/` untouched; `pnpm-lock.yaml` unchanged so `nix/package.nix` `pnpmDeps` hash did not need updating.
 
 ## Commits
 
@@ -187,4 +220,8 @@ test(e2e): restrict live notification settings spec to controls
 test(e2e): run recurrence Skip against injected server clock
 test(server): cover SPEC 5.5 reminder trigger_type schema and time-only scheduling
 docs(testenv): update E2E guide and report for PR #38 review round 1
+docs: add PR review round 2 reports
+test(e2e): disable live-flow artifacts and revoke session in worker teardown
+test(e2e): add forced-failure artifact hygiene and logout verification script
+docs(testenv): document E2E artifact hygiene check and update report for PR #38 r2
 ```

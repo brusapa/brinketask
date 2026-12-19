@@ -197,8 +197,9 @@ on any failure.
 
 `dev/testenv/e2e.sh` (non-interactive, **not** destructive) runs `up.sh` (pass `--skip-build` to
 reuse the loaded image) and `seed.sh --no-links`, checks that `/auth/login` redirects to Pocket
-ID, builds `apps/web` for the fixed-clock server harness, type-checks `dev/testenv/e2e/`, and
-runs the Playwright suite in `dev/testenv/e2e/` with headless Chromium:
+ID, builds `apps/web` for the fixed-clock server harness, type-checks `dev/testenv/e2e/`, verifies
+artifact hygiene and session revocation (`check-artifact-hygiene.mjs`), and runs the Playwright
+suite in `dev/testenv/e2e/` with headless Chromium:
 
 - **`login.spec.ts`** (real OIDC login against Pocket ID; disables retained trace/screenshot/video
   artifacts because it navigates directly to single-use `/lc/<code>` URLs):
@@ -213,11 +214,13 @@ runs the Playwright suite in `dev/testenv/e2e/` with headless Chromium:
     `/api/v1/me` answers 401.
 - **Main flow specs against the live Podman pod** (reuse one real OIDC login for `alice` per worker
   via a worker-scoped Playwright fixture backed by `alice-login-helper.mjs` in an isolated child
-  process — outside Playwright's artifact recorder so retained traces/screenshots/video never
-  contain the credential-bearing `/lc/<code>` navigation — copying only `__Host-brinketask-session`
-  into each spec's fresh `BrowserContext` while keeping `localStorage`, `timezoneId`, and
-  Playwright's `page.clock` isolated; every spec cleans up its created records and restores Alice's
-  snapshotted profile preferences in `finally`, surfacing any cleanup failures):
+  process — outside Playwright's artifact recorder — and disable `trace`, `screenshot`, and `video`
+  by default in `playwright.config.ts`, per-spec via `test.use(...)`, and via a fail-closed runtime
+  guard in `helpers.ts` so neither `/lc/<code>` URLs nor the imported `__Host-brinketask-session`
+  cookie can land in retained failure artifacts; worker teardown always revokes the session via
+  `POST /auth/logout` and asserts `GET /api/v1/me` returns `401`; each spec keeps `localStorage`,
+  `timezoneId`, and Playwright's `page.clock` isolated, cleans up its created records, and restores
+  Alice's snapshotted profile preferences in `finally`, surfacing any cleanup failures):
   - **`organization.spec.ts`**: folder, list, and tag CRUD; Inbox immutability; keyboard Move up
     and pointer drag reordering; moving tasks between lists; folder delete detaching lists and
     list delete soft-deleting tasks.
@@ -258,10 +261,22 @@ runs the Playwright suite in `dev/testenv/e2e/` with headless Chromium:
     server instant (`2026-06-15T10:00:00Z`) and assert the exact next occurrence, open status, and
     saved weekdays without depending on the real system date.
 
+- **Artifact hygiene & session revocation verification (`check-artifact-hygiene.mjs`)**:
+  - Run automatically by `e2e.sh` (and runnable standalone inside `nix develop` with
+    `node dev/testenv/e2e/check-artifact-hygiene.mjs`, needing no Podman pod).
+  - Runs a negative control (confirming `trace: 'retain-on-failure'` leaks a synthetic session
+    cookie and `/lc/<code>` URL into `trace.zip` and that the ZIP scanner catches both), then
+    triggers forced failures under the real `playwright.config.ts` and `helpers.ts` and asserts
+    zero retained trace/screenshot/video files and zero occurrences of the synthetic cookie or
+    one-time login URL in any retained file or output. Also verifies the fail-closed `--trace on`
+    and `recordVideo` guards and `revokeSessionCookie` (`POST /auth/logout` -> 204, `GET /api/v1/me`
+    -> 401, sanitized errors on failure).
+
 Afterwards `e2e.sh` checks the pod database through `podman exec`: exactly one user (alice, by
 issuer and Pocket ID user id), no user for bob, exactly one Inbox, owned by alice. The data is
-kept, so running it repeatedly gives the same counts. Playwright traces of failed tests go to
-`dev/testenv/.e2e-results/`.
+kept, so running it repeatedly gives the same counts. Failure output goes to
+`dev/testenv/.e2e-results/` (live-pod specs disable `trace`, `screenshot`, and `video`; only the
+isolated throwaway-server `midnight-clock.spec.ts` retains traces on failure).
 
 The browsers come from nixpkgs (`playwright-driver.browsers`, exposed by `nix develop` through
 `PLAYWRIGHT_BROWSERS_PATH`); `@playwright/test` is pinned to the same version, and nothing is
