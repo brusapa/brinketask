@@ -11,13 +11,18 @@
 //   3. Runtime fail-closed guards: forcing `--trace on` causes `aliceSessionCookie` to reject
 //      before acquiring or importing a cookie; `assertArtifactCaptureDisabled` and `loginAsAlice`
 //      (`recordVideo`) reject unsafe capture settings.
-//   4. Worker teardown revocation: `revokeSessionCookie` calls `POST /auth/logout` with `Origin`
-//      and `Cookie`, verifies `GET /api/v1/me` returns 401, and raises sanitized errors (never
-//      containing the cookie value) on non-204 logout, still-active `/api/v1/me`, or network error.
-//   5. Login-spec forced failure right after `/auth/callback`: when a header assertion fails
-//      before `sessionCookie` is assigned, `revokeContextSessionCookie` fetches the cookie from
-//      the browser context in `finally` (before closing it), signs out, and leaves the original
-//      cookie returning HTTP 401 with zero retained artifacts or secret leaks.
+//   4. Worker teardown & origin-scoped revocation: `revokeSessionCookie` calls `POST /auth/logout`
+//      with `Origin` and `Cookie`, verifies `GET /api/v1/me` returns 401, and raises sanitized
+//      errors (never containing the cookie value) on non-204 logout, still-active `/api/v1/me`,
+//      or network error; `revokeContextSessionCookie` ignores same-named cookies stored on other
+//      hosts and revokes only origin-scoped or callback-captured credentials.
+//   5. Shared `runLoginCallbackFlow` forced failures (exercising the exact callback assertion +
+//      cleanup flow used by `login.spec.ts`): proves Chromium rejects `__Host-` cookies with a
+//      `Domain` attribute or missing `Secure` (leaving cookie-jar-only cleanup unable to revoke),
+//      then verifies forced failures across `SameSite=Strict`, `Domain`-rejected, missing-`Secure`
+//      rejected, bad HTTP status (200) with rejected cookie, and `forbidden` with leaked cookie
+//      all revoke the issued session in `finally` (replay -> 401) with zero retained artifacts or
+//      secret leaks.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -205,9 +210,11 @@ function assert(condition, message) {
 async function startStubServer(
   syntheticCookieValue,
   syntheticLoginToken,
-  syntheticCallbackCookieValue,
+  foreignHostCookieValue,
+  callbackFixtures,
 ) {
-  const activeSessions = new Set([syntheticCookieValue]);
+  const activeSessions = new Set([syntheticCookieValue, foreignHostCookieValue]);
+  let callbackMode = 'samesite-strict';
   let callbackCalls = 0;
   let logoutCalls = 0;
   let lastLogoutOrigin = null;
@@ -220,14 +227,24 @@ async function startStubServer(
 
     if (path === '/auth/callback' && req.method === 'GET') {
       callbackCalls += 1;
-      activeSessions.add(syntheticCallbackCookieValue);
-      // Intentionally return SameSite=Strict so a login-spec header assertion fails right after
-      // the callback, before the test body assigns `sessionCookie`.
-      res.writeHead(302, {
-        Location: '/',
-        'Set-Cookie': `__Host-brinketask-session=${syntheticCallbackCookieValue}; HttpOnly; Secure; SameSite=Strict; Path=/`,
-      });
-      res.end();
+      const fixture = callbackFixtures[callbackMode];
+      activeSessions.add(fixture.value);
+      const headers = {
+        'Set-Cookie': fixture.setCookie(fixture.value),
+      };
+      if (fixture.status === 302) {
+        headers.Location = '/';
+      } else {
+        headers['Content-Type'] = 'text/html; charset=utf-8';
+      }
+      res.writeHead(fixture.status, headers);
+      if (fixture.status === 302) {
+        res.end();
+      } else if (fixture.status === 403) {
+        res.end('<!doctype html><html><body><h1>Access denied</h1></body></html>');
+      } else {
+        res.end('<!doctype html><html><body><h1>Unexpected callback status</h1></body></html>');
+      }
       return;
     }
 
@@ -306,8 +323,19 @@ async function startStubServer(
       if (mode === 'reset') {
         activeSessions.clear();
         activeSessions.add(syntheticCookieValue);
+        activeSessions.add(foreignHostCookieValue);
+        callbackMode = 'samesite-strict';
+        callbackCalls = 0;
         forceLogoutStatus = null;
         skipRevocationOnLogout = false;
+      } else if (mode === 'set-callback') {
+        const variant = reqUrl.searchParams.get('variant');
+        if (!variant || !(variant in callbackFixtures)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unknown_variant' }));
+          return;
+        }
+        callbackMode = variant;
       } else if (mode === 'logout-500') {
         forceLogoutStatus = 500;
       } else if (mode === 'logout-no-revoke') {
@@ -315,7 +343,7 @@ async function startStubServer(
         skipRevocationOnLogout = true;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ logoutCalls, lastLogoutOrigin }));
+      res.end(JSON.stringify({ callbackCalls, logoutCalls, lastLogoutOrigin }));
       return;
     }
 
@@ -352,7 +380,36 @@ function isZipTraceOrNetworkHit(hit) {
 async function main() {
   const syntheticCookieValue = `bt-synthetic-session-${randomUUID()}`;
   const syntheticLoginToken = `bt-synthetic-lc-${randomUUID()}`;
-  const syntheticCallbackCookieValue = `bt-synthetic-callback-${randomUUID()}`;
+  const foreignHostCookieValue = `bt-synthetic-foreign-${randomUUID()}`;
+  const callbackFixtures = {
+    'samesite-strict': {
+      value: `bt-synthetic-cb-samesite-${randomUUID()}`,
+      status: 302,
+      setCookie: (val) =>
+        `__Host-brinketask-session=${val}; HttpOnly; Secure; SameSite=Strict; Path=/`,
+    },
+    'domain-rejected': {
+      value: `bt-synthetic-cb-domain-${randomUUID()}`,
+      status: 302,
+      setCookie: (val) =>
+        `__Host-brinketask-session=${val}; HttpOnly; Secure; SameSite=Lax; Path=/; Domain=localhost`,
+    },
+    'no-secure-rejected': {
+      value: `bt-synthetic-cb-nosecure-${randomUUID()}`,
+      status: 302,
+      setCookie: (val) => `__Host-brinketask-session=${val}; HttpOnly; SameSite=Lax; Path=/`,
+    },
+    'bad-status-rejected': {
+      value: `bt-synthetic-cb-status-${randomUUID()}`,
+      status: 200,
+      setCookie: (val) => `__Host-brinketask-session=${val}; HttpOnly; SameSite=Lax; Path=/`,
+    },
+    'forbidden-with-cookie': {
+      value: `bt-synthetic-cb-forbidden-${randomUUID()}`,
+      status: 403,
+      setCookie: (val) => `__Host-brinketask-session=${val}; HttpOnly; SameSite=Lax; Path=/`,
+    },
+  };
   const tempRoot = mkdtempSync(join(tmpdir(), 'brinketask-e2e-hygiene-'));
   chmodSync(tempRoot, 0o700);
   // Match the repository root's `"type": "module"` and node_modules resolution so Playwright loads
@@ -363,7 +420,8 @@ async function main() {
   const stub = await startStubServer(
     syntheticCookieValue,
     syntheticLoginToken,
-    syntheticCallbackCookieValue,
+    foreignHostCookieValue,
+    callbackFixtures,
   );
   const helpersPath = resolve(e2eDir, 'helpers.ts');
   const realConfigPath = resolve(e2eDir, 'playwright.config.ts');
@@ -371,7 +429,11 @@ async function main() {
   const syntheticLoginUrl = `${stub.origin}/lc/${syntheticLoginToken}`;
   const namedSecrets = [
     { label: 'synthetic session cookie', value: syntheticCookieValue },
-    { label: 'synthetic callback session cookie', value: syntheticCallbackCookieValue },
+    { label: 'synthetic foreign-host cookie', value: foreignHostCookieValue },
+    ...Object.entries(callbackFixtures).map(([variant, fixture]) => ({
+      label: `synthetic callback cookie (${variant})`,
+      value: fixture.value,
+    })),
     { label: 'synthetic one-time login token', value: syntheticLoginToken },
     { label: 'synthetic one-time login URL', value: syntheticLoginUrl },
   ];
@@ -572,8 +634,9 @@ test('aliceSessionCookie refuses to run when tracing is forced on', async ({ ali
     );
     console.log('PASS  runtime guard: aliceSessionCookie fails closed when --trace on is forced');
 
-    // --- 4. Unit checks for assertArtifactCaptureDisabled, loginAsAlice recordVideo guard, and
-    //        revokeSessionCookie (success + sanitized failure negative controls).
+    // --- 4. Unit checks for assertArtifactCaptureDisabled, loginAsAlice recordVideo guard,
+    //        revokeSessionCookie (success + sanitized failure negative controls), and
+    //        revokeContextSessionCookie origin scoping (never sends another host's cookie).
     const unitDir = join(tempRoot, 'unit');
     const unitOut = join(tempRoot, 'unit-out');
     const unitConfig = join(tempRoot, 'unit.config.ts');
@@ -595,6 +658,7 @@ import {
   SESSION_COOKIE,
   assertArtifactCaptureDisabled,
   loginAsAlice,
+  revokeContextSessionCookie,
   revokeSessionCookie,
   test,
 } from ${JSON.stringify(helpersPath)};
@@ -603,7 +667,7 @@ const stubOrigin = ${JSON.stringify(stub.origin)};
 const stubApiUrl = ${JSON.stringify(stub.apiUrl)};
 const syntheticCookie = {
   name: SESSION_COOKIE,
-  value: ${JSON.stringify(syntheticCookieValue)},
+  value: process.env.BT_SYNTHETIC_COOKIE!,
   domain: 'localhost',
   path: '/',
   expires: -1,
@@ -611,8 +675,18 @@ const syntheticCookie = {
   secure: true,
   sameSite: 'Lax' as const,
 };
+const foreignHostCookie = {
+  name: SESSION_COOKIE,
+  value: process.env.BT_FOREIGN_COOKIE!,
+  domain: '127.0.0.1',
+  path: '/',
+  expires: -1,
+  httpOnly: true,
+  secure: true,
+  sameSite: 'Lax' as const,
+};
 
-test('assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie', async ({ browser }) => {
+test('assertArtifactCaptureDisabled, recordVideo guard, revokeSessionCookie, and host-scoped revokeContextSessionCookie', async ({ browser }) => {
   // All-off passes (string and object forms).
   assertArtifactCaptureDisabled({ trace: 'off', screenshot: 'off', video: 'off' });
   assertArtifactCaptureDisabled({
@@ -693,32 +767,127 @@ test('assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie'
   expect(errNet).toBeInstanceOf(Error);
   expect((errNet as Error).message).toContain('POST /auth/logout failed');
   expect((errNet as Error).message).not.toContain(syntheticCookie.value);
+
+  // Host scoping check: a same-named cookie on another host (127.0.0.1) must NOT be selected or
+  // sent to the app's logout endpoint (localhost) when localhost has no stored cookie.
+  const resetAfterNeg = await fetch(\`\${stubApiUrl}/__control?mode=reset\`, { method: 'POST' });
+  const statsBeforeForeign = (await resetAfterNeg.json()) as { logoutCalls: number };
+  const scopedContext = await browser.newContext({ baseURL: stubOrigin });
+  try {
+    await scopedContext.addCookies([foreignHostCookie]);
+    // Prove an unscoped lookup WOULD have seen the foreign cookie, while origin-scoped does not.
+    expect((await scopedContext.cookies()).some((c) => c.name === SESSION_COOKIE)).toBe(true);
+    expect((await scopedContext.cookies(stubOrigin)).some((c) => c.name === SESSION_COOKIE)).toBe(
+      false,
+    );
+
+    await revokeContextSessionCookie(scopedContext, undefined, {
+      apiUrl: stubApiUrl,
+      origin: stubOrigin,
+    });
+    const statsAfterForeign = (await (
+      await fetch(\`\${stubApiUrl}/__control\`, { method: 'POST' })
+    ).json()) as { logoutCalls: number };
+    expect(statsAfterForeign.logoutCalls).toBe(statsBeforeForeign.logoutCalls);
+    const foreignStillActive = await fetch(\`\${stubApiUrl}/api/v1/me\`, {
+      headers: { Cookie: \`\${foreignHostCookie.name}=\${foreignHostCookie.value}\` },
+    });
+    expect(foreignStillActive.status).toBe(200);
+
+    // Adding an origin-scoped cookie IS revoked without touching the foreign-host cookie.
+    await scopedContext.addCookies([syntheticCookie]);
+    await revokeContextSessionCookie(scopedContext, undefined, {
+      apiUrl: stubApiUrl,
+      origin: stubOrigin,
+    });
+    const statsAfterOrigin = (await (
+      await fetch(\`\${stubApiUrl}/__control\`, { method: 'POST' })
+    ).json()) as { logoutCalls: number };
+    expect(statsAfterOrigin.logoutCalls).toBe(statsBeforeForeign.logoutCalls + 1);
+    const appRevoked = await fetch(\`\${stubApiUrl}/api/v1/me\`, {
+      headers: { Cookie: \`\${syntheticCookie.name}=\${syntheticCookie.value}\` },
+    });
+    expect(appRevoked.status).toBe(401);
+    const foreignUntouched = await fetch(\`\${stubApiUrl}/api/v1/me\`, {
+      headers: { Cookie: \`\${foreignHostCookie.name}=\${foreignHostCookie.value}\` },
+    });
+    expect(foreignUntouched.status).toBe(200);
+  } finally {
+    await scopedContext.close();
+  }
+});
+
+test('non-vacuity: Chromium rejects __Host- cookies with Domain or without Secure', async ({ browser }) => {
+  for (const [variant, envVar] of [
+    ['domain-rejected', 'BT_CB_DOMAIN'],
+    ['no-secure-rejected', 'BT_CB_NOSECURE'],
+  ] as const) {
+    await fetch(\`\${stubApiUrl}/__control?mode=reset\`, { method: 'POST' });
+    await fetch(\`\${stubApiUrl}/__control?mode=set-callback&variant=\${variant}\`, {
+      method: 'POST',
+    });
+    const context = await browser.newContext({ baseURL: stubOrigin });
+    try {
+      const page = await context.newPage();
+      const callbackPromise = page.waitForResponse((response) =>
+        response.url().startsWith(\`\${stubOrigin}/auth/callback\`),
+      );
+      await page.goto('/');
+      await page.getByRole('link', { name: 'Sign in' }).click();
+      await callbackPromise;
+
+      // Browser rejected the __Host- cookie, so the cookie jar is completely empty.
+      expect((await context.cookies(stubOrigin)).filter((c) => c.name === SESSION_COOKIE)).toEqual(
+        [],
+      );
+      expect((await context.cookies()).filter((c) => c.name === SESSION_COOKIE)).toEqual([]);
+
+      // Without Set-Cookie capture, revokeContextSessionCookie cannot revoke the active session.
+      await revokeContextSessionCookie(context, undefined, {
+        apiUrl: stubApiUrl,
+        origin: stubOrigin,
+      });
+      const issuedValue = process.env[envVar]!;
+      const stillActive = await fetch(\`\${stubApiUrl}/api/v1/me\`, {
+        headers: { Cookie: \`\${SESSION_COOKIE}=\${issuedValue}\` },
+      });
+      expect(stillActive.status).toBe(200);
+    } finally {
+      await context.close();
+    }
+  }
 });
 `,
     );
 
-    const unitRun = await runPlaywright(unitConfig);
+    const unitRun = await runPlaywright(unitConfig, [], {
+      BT_SYNTHETIC_COOKIE: syntheticCookieValue,
+      BT_FOREIGN_COOKIE: foreignHostCookieValue,
+      BT_CB_DOMAIN: callbackFixtures['domain-rejected'].value,
+      BT_CB_NOSECURE: callbackFixtures['no-secure-rejected'].value,
+    });
     assert(
       unitRun.status === 0,
       `helpers guard & logout verification failed:\n${unitRun.stdout}\n${unitRun.stderr}`,
     );
     const statsAfterUnit = stub.getStats();
     assert(
-      statsAfterUnit.logoutCalls >= 3,
-      `expected >= 3 logout requests, got ${statsAfterUnit.logoutCalls}`,
+      statsAfterUnit.logoutCalls >= 4,
+      `expected >= 4 logout requests, got ${statsAfterUnit.logoutCalls}`,
     );
     assert(
       statsAfterUnit.lastLogoutOrigin === stub.origin,
       `expected logout Origin ${stub.origin}, got ${statsAfterUnit.lastLogoutOrigin}`,
     );
     console.log(
-      'PASS  assertArtifactCaptureDisabled, recordVideo guard, and revokeSessionCookie (with negative controls)',
+      'PASS  guards, revokeSessionCookie, host-scoped revokeContextSessionCookie, and rejected-cookie non-vacuity',
     );
 
-    // --- 5. Login-spec forced assertion failure immediately after /auth/callback: verifies that
-    //        revokeContextSessionCookie fetches the session cookie from the browser context in
-    //        `finally` (when `sessionCookie` was not yet assigned), revokes it before closing the
-    //        context, and leaves the original cookie returning 401 afterward.
+    // --- 5. Shared `runLoginCallbackFlow` forced failures (same function used by `login.spec.ts`):
+    //        verifies that capturing the session cookie from `/auth/callback`'s `Set-Cookie`
+    //        BEFORE asserting status/attributes revokes the session even when the browser rejects
+    //        an invalid `__Host-` cookie (Domain attribute or missing Secure) or status fails,
+    //        leaving replay of every issued value returning 401 with zero artifacts or leaks.
     const resetRes = await fetch(`${stub.apiUrl}/__control?mode=reset`, { method: 'POST' });
     assert(resetRes.status === 200, `failed to reset stub server: HTTP ${resetRes.status}`);
 
@@ -738,46 +907,66 @@ export default {
     mkdirSyncIfNeeded(loginFailDir);
     writeFileSync(
       join(loginFailDir, 'login-callback-failure-cleanup.spec.ts'),
-      `import { expect, test, type Cookie } from '@playwright/test';
-import { SESSION_COOKIE, revokeContextSessionCookie } from ${JSON.stringify(helpersPath)};
+      `import { test } from '@playwright/test';
+import { runLoginCallbackFlow } from ${JSON.stringify(helpersPath)};
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
 const stubOrigin = ${JSON.stringify(stub.origin)};
 const stubApiUrl = ${JSON.stringify(stub.apiUrl)};
 
-test('forced header assertion failure after /auth/callback revokes issued session in finally', async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: stubOrigin });
-  let sessionCookie: Cookie | undefined;
-  try {
-    const page = await context.newPage();
-    await page.goto('/');
-    const callbackPromise = page.waitForResponse((response) =>
-      response.url().startsWith(\`\${stubOrigin}/auth/callback\`),
-    );
-    await page.getByRole('link', { name: 'Sign in' }).click();
-    const callback = await callbackPromise;
-    expect(callback.status()).toBe(302);
-
-    const header = (await callback.headerValue('set-cookie')) ?? '';
-    const attributes = header
-      .split(';')
-      .slice(1)
-      .map((attribute) => attribute.trim().toLowerCase());
-    expect(attributes, 'forced post-callback header assertion').toContain('samesite=lax');
-
-    // Never reached due to the forced header assertion failure above.
-    sessionCookie = (await context.cookies(stubOrigin)).find((c) => c.name === SESSION_COOKIE);
-  } finally {
-    try {
-      await revokeContextSessionCookie(context, sessionCookie, {
-        apiUrl: stubApiUrl,
-        origin: stubOrigin,
-      });
-    } finally {
-      await context.close();
-    }
+async function selectCallbackVariant(variant: string): Promise<void> {
+  const res = await fetch(\`\${stubApiUrl}/__control?mode=set-callback&variant=\${variant}\`, {
+    method: 'POST',
+  });
+  if (res.status !== 200) {
+    throw new Error(\`failed to set stub callback variant \${variant}: HTTP \${res.status}\`);
   }
+}
+
+test('forced failure: SameSite=Strict attribute fails and revokes session', async ({ browser }) => {
+  await selectCallbackVariant('samesite-strict');
+  await runLoginCallbackFlow(browser, {
+    apiUrl: stubApiUrl,
+    origin: stubOrigin,
+    expectedOutcome: 'session',
+  });
+});
+
+test('forced failure: browser-rejected Domain attribute on __Host- cookie still revokes session', async ({ browser }) => {
+  await selectCallbackVariant('domain-rejected');
+  await runLoginCallbackFlow(browser, {
+    apiUrl: stubApiUrl,
+    origin: stubOrigin,
+    expectedOutcome: 'session',
+  });
+});
+
+test('forced failure: browser-rejected missing Secure on __Host- cookie still revokes session', async ({ browser }) => {
+  await selectCallbackVariant('no-secure-rejected');
+  await runLoginCallbackFlow(browser, {
+    apiUrl: stubApiUrl,
+    origin: stubOrigin,
+    expectedOutcome: 'session',
+  });
+});
+
+test('forced failure: bad HTTP status (200) with rejected cookie still revokes session', async ({ browser }) => {
+  await selectCallbackVariant('bad-status-rejected');
+  await runLoginCallbackFlow(browser, {
+    apiUrl: stubApiUrl,
+    origin: stubOrigin,
+    expectedOutcome: 'session',
+  });
+});
+
+test('forced failure: forbidden (403) callback with leaked rejected cookie still revokes session', async ({ browser }) => {
+  await selectCallbackVariant('forbidden-with-cookie');
+  await runLoginCallbackFlow(browser, {
+    apiUrl: stubApiUrl,
+    origin: stubOrigin,
+    expectedOutcome: 'forbidden',
+  });
 });
 `,
     );
@@ -786,46 +975,57 @@ test('forced header assertion failure after /auth/callback revokes issued sessio
     const loginFailRun = await runPlaywright(loginFailConfig);
     assert(
       loginFailRun.status !== 0,
-      'login-spec forced post-callback failure test unexpectedly passed',
+      'shared runLoginCallbackFlow forced-failure tests unexpectedly passed',
     );
     const loginFailOutput = `${loginFailRun.stdout}\n${loginFailRun.stderr}`;
-    assert(
-      loginFailOutput.includes('forced post-callback header assertion'),
-      `login-spec forced failure did not hit expected post-callback assertion:\n${loginFailOutput}`,
-    );
+    for (const expectedFailure of [
+      '5 failed',
+      'Set-Cookie must include SameSite=Lax',
+      'Set-Cookie must omit Domain',
+      'Set-Cookie must include Secure',
+      'callback HTTP status',
+      'unexpected __Host-brinketask-session in Set-Cookie header',
+    ]) {
+      assert(
+        loginFailOutput.includes(expectedFailure),
+        `expected shared runLoginCallbackFlow failure output to include ${JSON.stringify(expectedFailure)}:\n${loginFailOutput}`,
+      );
+    }
     const statsAfterLoginFail = stub.getStats();
     assert(
-      statsAfterLoginFail.callbackCalls === 1,
-      `expected 1 /auth/callback request, got ${statsAfterLoginFail.callbackCalls}`,
+      statsAfterLoginFail.callbackCalls === 5,
+      `expected 5 /auth/callback requests, got ${statsAfterLoginFail.callbackCalls}`,
     );
+    for (const [variant, fixture] of Object.entries(callbackFixtures)) {
+      const replayRes = await fetch(`${stub.apiUrl}/api/v1/me`, {
+        headers: { Cookie: `__Host-brinketask-session=${fixture.value}` },
+      });
+      assert(
+        replayRes.status === 401,
+        `expected ${variant} callback session cookie to return 401 on replay after forced failure, got HTTP ${replayRes.status}`,
+      );
+    }
     assert(
-      statsAfterLoginFail.logoutCalls === logoutCountBefore + 1,
-      `expected 1 logout request from login-spec finally cleanup, got ${statsAfterLoginFail.logoutCalls - logoutCountBefore}`,
-    );
-    const replayRes = await fetch(`${stub.apiUrl}/api/v1/me`, {
-      headers: { Cookie: `__Host-brinketask-session=${syntheticCallbackCookieValue}` },
-    });
-    assert(
-      replayRes.status === 401,
-      `expected original callback session cookie to return 401 after forced failure, got HTTP ${replayRes.status}`,
+      statsAfterLoginFail.logoutCalls === logoutCountBefore + 5,
+      `expected 5 logout requests from runLoginCallbackFlow finally cleanup, got ${statsAfterLoginFail.logoutCalls - logoutCountBefore}`,
     );
     for (const secret of namedSecrets) {
       assert(
         !loginFailOutput.includes(secret.value),
-        `login-spec forced failure output leaked ${secret.label}`,
+        `runLoginCallbackFlow forced failure output leaked ${secret.label}`,
       );
     }
     const loginFailScan = scanArtifactsDir(loginFailOut, namedSecrets);
     assert(
       loginFailScan.forbiddenArtifactFiles.length === 0,
-      `login-spec forced failure retained forbidden artifact files: ${loginFailScan.forbiddenArtifactFiles.join(', ')}`,
+      `runLoginCallbackFlow forced failure retained forbidden artifact files: ${loginFailScan.forbiddenArtifactFiles.join(', ')}`,
     );
     assert(
       loginFailScan.hits.length === 0,
-      `login-spec forced failure leaked secrets into retained artifacts: ${JSON.stringify(loginFailScan.hits)}`,
+      `runLoginCallbackFlow forced failure leaked secrets into retained artifacts: ${JSON.stringify(loginFailScan.hits)}`,
     );
     console.log(
-      'PASS  login-spec forced failure after /auth/callback: session revoked in finally (original cookie -> 401), 0 artifacts/leaks',
+      'PASS  shared runLoginCallbackFlow forced failures (SameSite, Domain-rejected, missing-Secure-rejected, bad-status, forbidden-leak): all 5 revoked (replay -> 401), 0 artifacts/leaks',
     );
     console.log('\nAll E2E artifact hygiene and session revocation checks passed.');
   } finally {
