@@ -915,7 +915,7 @@ it.each(['schedule', 'prompt', 'skip'])('refreshes once after a conflicted %s', 
     clickButton('Skip occurrence');
     path += '/skip';
   }
-  await screen.findByText('This task changed. Review the latest version and try again.');
+  await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
   expect(reads.slice(5)).toEqual([taskPath]);
   expect(mutations.mock.calls).toEqual([[path, method, body]]);
 });
@@ -1788,7 +1788,11 @@ it('refetches Today after cannot_undo and keeps the advanced occurrence out of t
 });
 
 it.each([
-  [409, 'version_conflict', 'This task changed. Review the latest version and try again.'],
+  [
+    409,
+    'version_conflict',
+    'This task changed elsewhere. Review the latest version and try again.',
+  ],
   [404, 'not_found', 'This item is no longer available.'],
 ] as const)(
   'keeps the %s %s alert after Today finishes refreshing',
@@ -2367,4 +2371,204 @@ it('uses a midweek profile week start for Quick Add', async () => {
   );
   changeField('Add a task…', 'Plan next week');
   expect(screen.getByRole('button', { name: 'Remove due date 07/01/2026' })).toBeVisible();
+});
+
+it.each([409, 500])(
+  'rolls back optimistic checklist order and announces a rejected move (%i)',
+  async (status) => {
+    const item = {
+      id: eventId,
+      taskId,
+      text: 'First',
+      checked: false,
+      checkedAt: null,
+      sortKey: 'a0',
+      version: 4,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    const second = { ...item, id: profileId, text: 'Second', sortKey: 'a1' };
+    const row = { ...task, checklist: [item, second] };
+    const reads = await workspace([row], () =>
+      Response.json({ ...row, version: 2, checklist: [{ ...item, text: 'Latest' }, second] }),
+    );
+    clickButton(task.title);
+    let finish!: (response: Response) => void;
+    mutations.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    fireEvent.keyDown(screen.getByLabelText('Rename Second'), { key: 'ArrowUp', altKey: true });
+    const names = () =>
+      screen.getAllByRole('button', { name: /^Rename / }).map((b) => b.textContent);
+    expect(names()).toEqual(['Second', 'First']);
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/checklist/reorder', 'POST', { itemIds: [profileId, eventId], taskVersion: 1 }],
+    ]);
+    finish(Response.json({ error: status === 409 ? 'version_conflict' : 'failed' }, { status }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      status === 409 ? 'changed elsewhere' : 'request failed',
+    );
+    expect(names()).toEqual([status === 409 ? 'Latest' : 'First', 'Second']);
+    expect(reads.filter((r) => r === taskPath)).toHaveLength(status === 409 ? 1 : 0);
+  },
+);
+
+it('edits child tasks from the parent, keeps add focus and restores a deleted child', async () => {
+  const child = { ...task, id: eventId, parentId: task.id, title: 'Outline' };
+  let current = task;
+  await workspace([task], () => Response.json(current));
+  clickButton(task.title);
+  function enter(label: string, value: string) {
+    const field = screen.getByRole('textbox', { name: label });
+    field.focus();
+    fireEvent.change(field, { target: { value } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+  }
+  function next(row: typeof child | undefined, reply: unknown) {
+    mutations.mockImplementationOnce(() => {
+      current = { ...task, subtasks: row ? [row] : [] };
+      return Response.json(reply);
+    });
+  }
+  next(child, child);
+  enter('Add subtask', 'Outline');
+  await screen.findByText('Added Outline');
+  expect(screen.getByLabelText('Add subtask')).toHaveFocus();
+  expect(mutations.mock.calls[0]).toEqual([
+    '/api/v1/tasks',
+    'POST',
+    { id: expect.any(String) as unknown, title: 'Outline', parentId: taskId },
+  ]);
+  const renamed = { ...child, title: 'Proof', version: 2 };
+  next(renamed, renamed);
+  clickButton('Rename Outline');
+  enter('Rename Outline', 'Proof');
+  await screen.findByText('Changes saved');
+  const childPath = '/api/v1/tasks/' + child.id;
+  expect(mutations.mock.calls.at(-1)).toEqual([childPath, 'PATCH', { version: 1, title: 'Proof' }]);
+  clickButton('Open Proof');
+  expect(screen.getByLabelText('Title')).toHaveValue('Proof');
+  clickButton('Back to Review draft');
+  const completed = { ...renamed, status: 'completed' as const, version: 3 };
+  next(completed, { task: completed, completion: event, seriesEnded: false });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Proof' }));
+  await screen.findByText('Task completed');
+  expect(screen.getByRole('checkbox', { name: 'Proof' })).toBeChecked();
+  const reopened = { ...renamed, version: 4 };
+  next(reopened, { task: reopened, reversion: { ...event, kind: 'reverted' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Proof' }));
+  await screen.findByText('Changes saved');
+  expect(mutations.mock.calls.at(-1)).toEqual([
+    childPath + '/undo',
+    'POST',
+    { completionId: eventId },
+  ]);
+  next(undefined, { id: child.id, version: 5, deletedAt: stamp });
+  clickButton('Delete Proof');
+  await screen.findByText('Deleted Proof');
+  expect(screen.queryByRole('checkbox', { name: 'Proof' })).toBeNull();
+  next(reopened, reopened);
+  clickButton('Undo');
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Proof' })).toBeEnabled());
+  expect(mutations.mock.calls.at(-1)).toEqual([childPath + '/restore', 'POST', { version: 5 }]);
+});
+
+it('versions checklist add, rename, toggle, delete and Undo', async () => {
+  let current = task;
+  await workspace([task], () => Response.json(current));
+  clickButton(task.title);
+  const item = {
+    id: eventId,
+    taskId,
+    text: 'Draft',
+    checked: false,
+    checkedAt: null,
+    sortKey: 'a0',
+    version: 1,
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+  function next(items: TaskDto['checklist']) {
+    mutations.mockImplementationOnce(() => {
+      current = { ...current, checklist: items, version: current.version + 1 };
+      return Response.json({ taskVersion: current.version });
+    });
+  }
+  function enter(label: string, value: string) {
+    changeField(label, value);
+    fireEvent.keyDown(screen.getByLabelText(label), { key: 'Enter' });
+  }
+  next([item]);
+  enter('Add checklist item', 'Draft');
+  await screen.findByText('Added Draft');
+  const path = taskPath + '/checklist';
+  expect(mutations.mock.calls[0]).toEqual([
+    path,
+    'POST',
+    { id: expect.any(String) as unknown, text: 'Draft', taskVersion: 1 },
+  ]);
+  const renamed = { ...item, text: 'Read', version: 2 };
+  next([renamed]);
+  clickButton('Rename Draft');
+  enter('Rename Draft', 'Read');
+  await screen.findByText('Changes saved');
+  expect(mutations.mock.calls.at(-1)).toEqual([
+    path + '/' + eventId,
+    'PATCH',
+    { version: 1, text: 'Read', taskVersion: 2 },
+  ]);
+  const checked = { ...renamed, checked: true, version: 3 };
+  next([checked]);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Read' }));
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Read' })).toBeEnabled());
+  expect(mutations.mock.calls.at(-1)).toEqual([
+    path + '/' + eventId,
+    'PATCH',
+    { version: 2, checked: true, taskVersion: 3 },
+  ]);
+  fireEvent.click(screen.getByLabelText('Options for Read'));
+  next([]);
+  clickButton('Delete');
+  await screen.findByText('Deleted Read');
+  expect(mutations.mock.calls.at(-1)).toEqual([path + '/' + eventId, 'DELETE', { taskVersion: 4 }]);
+  next([checked]);
+  clickButton('Undo');
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Read' })).toBeChecked());
+  expect(mutations.mock.calls.at(-1)).toEqual([
+    path,
+    'POST',
+    {
+      id: expect.any(String) as unknown,
+      text: 'Read',
+      checked: true,
+      sortKey: 'a0',
+      taskVersion: 5,
+    },
+  ]);
+});
+
+it('reopens a previously completed child with its stored version', async () => {
+  const child = {
+    ...task,
+    id: eventId,
+    parentId: task.id,
+    title: 'Outline',
+    status: 'completed' as const,
+    version: 7,
+  };
+  const parent = { ...task, subtasks: [child] };
+  await workspace([parent], () =>
+    Response.json({ ...parent, subtasks: [{ ...child, status: 'open', version: 8 }] }),
+  );
+  clickButton(task.title);
+  mutations.mockReturnValueOnce(Response.json({ ...child, status: 'open', version: 8 }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Outline' }));
+  await screen.findByText('Changes saved');
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/tasks/' + eventId + '/reopen', 'POST', { version: 7 }],
+  ]);
+  expect(screen.getByRole('checkbox', { name: 'Outline' })).not.toBeChecked();
 });

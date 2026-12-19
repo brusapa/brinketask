@@ -6,7 +6,7 @@
 //   2. Fixed server clock harness (`createApp({ nowInstant })`): Skip occurrence on a custom
 //      4-occurrence series with exact next occurrence, open status, and saved weekdays (no
 //      dependence on the real system date).
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { ClockHarness, signInViaFakeOidc } from './clock-harness.js';
 import {
   apiGetJson,
@@ -174,7 +174,7 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     await detail.getByLabel('Title', { exact: true }).fill('Stale client title');
     await detail.getByRole('button', { name: 'Save changes', exact: true }).click();
     await expect(
-      page.getByText('This task changed. Review the latest version and try again.'),
+      page.getByText('This task changed elsewhere. Review the latest version and try again.'),
     ).toBeVisible();
     await expect(detail.getByLabel('Title', { exact: true })).toHaveValue(serverSideTitle);
 
@@ -245,6 +245,73 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     }
   }
 });
+
+async function exerciseTaskParts(page: Page, parentTitle: string) {
+  const panel = page.getByRole('complementary', { name: 'Task details' });
+  const button = (name: string) => panel.getByRole('button', { name, exact: true });
+  const enter = async (label: string, value: string) => {
+    const field = panel.getByRole('textbox', { name: label, exact: true });
+    await expect(field).toBeEditable();
+    await field.fill(value);
+    await field.press('Enter');
+  };
+  await enter('Add subtask', 'Prepare outline');
+  await expect(page.getByText('Added Prepare outline')).toBeVisible();
+  await expect(panel.getByLabel('Add subtask')).toBeFocused();
+  await button('Rename Prepare outline').click();
+  await enter('Rename Prepare outline', 'Review outline');
+  await button('Open Review outline').click();
+  await expect(panel.getByLabel('Title', { exact: true })).toHaveValue('Review outline');
+  await panel.getByLabel('Date type').selectOption('allday');
+  await panel.getByLabel('Due date', { exact: true }).fill('09/02/2027');
+  await expect(panel.getByLabel('Repeat', { exact: true })).toHaveCount(0);
+  await panel.getByLabel('Priority').selectOption({ label: 'High' });
+  await button('Add reminder').click();
+  await button('Save changes').click();
+  await button('Back to ' + parentTitle).click();
+  const child = panel.getByRole('checkbox', { name: 'Review outline', exact: true });
+  await child.click();
+  await expect(child).toBeChecked();
+  await child.click();
+  await expect(child).not.toBeChecked();
+  await button('Delete Review outline').click();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(child).toBeEnabled();
+  await enter('Add checklist item', 'Draft notes');
+  await enter('Add checklist item', 'Proofread');
+  await button('Rename Draft notes').click();
+  await enter('Rename Draft notes', 'Send notes');
+  const step = panel.getByRole('checkbox', { name: 'Send notes' });
+  await step.click();
+  await expect(step).toBeChecked();
+  await expect(step).toBeEnabled();
+  await step.press('Alt+ArrowDown');
+  await expect(page.getByText('Moved Send notes to position 2')).toBeVisible();
+  const handle = panel.locator('[draggable=true]').nth(1);
+  await handle.dragTo(panel.locator('[draggable=true]').first(), {
+    targetPosition: { x: 2, y: 1 },
+  });
+  await expect(page.getByText('Moved Send notes to position 1')).toBeVisible();
+  await panel.getByLabel('Options for Send notes').click();
+  await button('Move down').click();
+  await expect(page.getByText('Moved Send notes to position 2')).toBeVisible();
+  await button('Move up').click();
+  await expect(page.getByText('Moved Send notes to position 1')).toBeVisible();
+  await panel.locator('details[open]').getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(step).toBeEnabled();
+  await page.reload();
+  await page.getByRole('button', { name: parentTitle, exact: false }).first().click();
+  await expect(step).toBeChecked();
+  await expect(panel.getByText('High', { exact: true }).last()).toBeVisible();
+  if (process.env.PARTS_SCREENSHOTS) {
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await panel.getByLabel('Add checklist item').scrollIntoViewIfNeeded();
+      await panel.screenshot({ path: 'design/shots/impl/task-parts-' + theme + '.png' });
+    }
+  }
+}
 
 test('task detail recurrence Skip with injected server clock advances to exact next occurrence', async ({
   browser,
@@ -339,6 +406,7 @@ test('task detail recurrence Skip with injected server clock advances to exact n
     expect(afterSkip.rrule).toBe('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4');
     expect(afterSkip.occurrenceCount).toBe(1);
     await expect(detail.getByLabel('Due date', { exact: true })).toHaveValue('08/02/2027');
+    await exerciseTaskParts(page, title);
   } finally {
     try {
       await context.close();
