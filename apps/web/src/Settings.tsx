@@ -7,6 +7,8 @@ import { ApiError } from './api/tasks';
 import { NotificationReport } from './NotificationReport';
 import * as push from './push';
 
+const SOURCE_CODE_URL = 'https://github.com/brusapa/brinketask';
+
 export function Settings({
   profile,
   revision,
@@ -232,6 +234,19 @@ export function Settings({
           </Button>
         </div>
       )}
+      <section aria-labelledby="about-heading" className="grid gap-3 rounded-lg border p-5">
+        <h2 id="about-heading">{t('about.heading')}</h2>
+        <p>{t('app.name')}</p>
+        <p>{t('about.license')}</p>
+        <a
+          href={SOURCE_CODE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex min-h-6 items-center justify-self-start rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          {t('about.sourceCode')}
+        </a>
+      </section>
     </main>
   );
 }

@@ -3,6 +3,11 @@
     "name": "BrinkeTask",
     "tagline": "Your tasks, lists and reminders."
   },
+  "about": {
+    "heading": "About",
+    "license": "License: AGPL-3.0-or-later",
+    "sourceCode": "Source code"
+  },
   "session": {
     "loading": "Connecting to the server…",
     "error": "Could not reach the server.",

@@ -4,6 +4,11 @@ BrinkeTask is a single process that serves the JSON API (`/api/v1`), the web app
 in-process reminder scheduler. It speaks plain HTTP; place a TLS-terminating reverse proxy in
 front of it. It requires PostgreSQL (version 18 is the tested target).
 
+If you modify BrinkeTask and make it available to others over a network, AGPL section 13
+requires you to offer them the corresponding source for the version they use. Before building,
+set `SOURCE_CODE_URL` in `apps/web/src/Settings.tsx` so **Settings → About → Source code**
+links to your modified source.
+
 Two supported deployment paths, both built from the same Nix flake:
 
 - [NixOS (native module)](#nixos-native) — runs the native package as a hardened systemd service;

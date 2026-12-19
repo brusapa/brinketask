@@ -95,6 +95,12 @@ for (const theme of ['light', 'dark']) {
         expect(screen.getByRole('button', { name: 'Remove tag Planning' })).toBeVisible();
       }
       if (view === 'Settings') {
+        const about = screen.getByRole('region', { name: 'About' });
+        const link = screen.getByRole('link', { name: 'Source code' });
+        expect(about).toContainElement(link);
+        expect(link).toHaveAttribute('href', 'https://github.com/brusapa/brinketask');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+        expect(link).toHaveAttribute('target', '_blank');
         fireEvent.click(screen.getByRole('button', { name: 'Report' }));
         await screen.findByRole('table', { name: 'Daily notification activity' });
       }
