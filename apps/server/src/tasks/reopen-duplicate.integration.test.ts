@@ -426,6 +426,261 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(uReComplete.seriesEnded).toBe(true);
     expect(uReComplete.endReason).toBe('until');
     expect(uReComplete.task.occurrenceCount).toBe(1);
+
+    // Double reopen -> re-complete -> undo -> reopen -> skip cycle on COUNT series:
+    // Completed view never duplicates superseded rows, and re-completion/skip remains allowed.
+    const reopen2 = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${rec.id}/reopen`, {
+          version: c3.task.version,
+        })
+      ).json(),
+    );
+    expect(reopen2.occurrenceCount).toBe(1);
+    const completedAfterReopen2 = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedAfterReopen2.items.filter((i) => i.taskId === rec.id).map((i) => i.id)).toEqual(
+      [c1.completion.id],
+    );
+
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:10Z');
+    const c4 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${rec.id}/complete`, {
+        version: reopen2.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(c4.seriesEnded).toBe(true);
+    expect(c4.task.occurrenceCount).toBe(2);
+    const completedAfterC4 = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedAfterC4.items.filter((i) => i.taskId === rec.id).map((i) => i.id)).toEqual([
+      c4.completion.id,
+      c1.completion.id,
+    ]);
+
+    // Undo c4 -> task returns to open with occurrenceCount=1; earlier superseded c2/c3 stay dropped!
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:20Z');
+    const undoC4 = await apiRequest(alice, 'POST', `/tasks/${rec.id}/undo`, {
+      completionId: c4.completion.id,
+    });
+    expect(undoC4.status).toBe(200);
+    const undoneTask = ((await undoC4.json()) as { task: TaskDto }).task;
+    expect(undoneTask.status).toBe('open');
+    expect(undoneTask.occurrenceCount).toBe(1);
+    const completedAfterUndoC4 = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedAfterUndoC4.items.filter((i) => i.taskId === rec.id).map((i) => i.id)).toEqual([
+      c1.completion.id,
+    ]);
+
+    // Skip the reopened final occurrence -> series ends via skip; superseded completions stay dropped.
+    const skipEndRes = await apiRequest(alice, 'POST', `/tasks/${rec.id}/skip`, {
+      version: undoneTask.version,
+    });
+    expect(skipEndRes.status).toBe(200);
+    const skipEnd = (await skipEndRes.json()) as CompleteTaskResponse;
+    expect(skipEnd.seriesEnded).toBe(true);
+    expect(skipEnd.task.status).toBe('completed');
+    const completedAfterSkipEnd = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedAfterSkipEnd.items.filter((i) => i.taskId === rec.id).map((i) => i.id)).toEqual(
+      [c1.completion.id],
+    );
+  });
+
+  it('keeps non-reopened recurring history visible and enforces per-occurrence uniqueness on repeatFrom=completion early completion and backdated PATCH dueDate (B1/I1 regression)', async () => {
+    // Scenario 1: daily repeatFrom=completion due 2026-06-11, completed early on 2026-06-10.
+    // Advances to 2026-06-11 again (occurrenceCount = 1 > snapshot 0). History stays visible,
+    // and a second same-day completion on 2026-06-11 is rejected with 409 already_completed.
+    currentInstant = Temporal.Instant.from('2026-06-10T10:00:00Z');
+    const earlyTask = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Early completion task',
+      dateKind: 'allday',
+      dueDate: '2026-06-11',
+      rrule: 'FREQ=DAILY',
+      repeatFrom: 'completion',
+    });
+
+    const earlyCompRes = await apiRequest(alice, 'POST', `/tasks/${earlyTask.id}/complete`, {
+      version: earlyTask.version,
+    });
+    expect(earlyCompRes.status).toBe(200);
+    const earlyComp = (await earlyCompRes.json()) as CompleteTaskResponse;
+    expect(earlyComp.task.status).toBe('open');
+    expect(earlyComp.task.dueDate).toBe('2026-06-11');
+    expect(earlyComp.task.occurrenceCount).toBe(1);
+
+    const completedAfterEarly = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedAfterEarly.items.map((i) => i.completionId)).toEqual([earlyComp.completion.id]);
+
+    const secondSameDayRes = await apiRequest(alice, 'POST', `/tasks/${earlyTask.id}/complete`, {
+      version: earlyComp.task.version,
+    });
+    expect(secondSameDayRes.status).toBe(409);
+    expect(await secondSameDayRes.json()).toEqual({ error: 'already_completed' });
+    expect(await countCompletions(earlyTask.id)).toBe(1);
+
+    // Scenario 2: daily repeatFrom=due due 2026-06-10, completed -> advances to 2026-06-11.
+    // PATCH dueDate back to 2026-06-10 preserves occurrenceCount = 1: history stays visible,
+    // and completing 2026-06-10 again is rejected with 409 already_completed.
+    const dueTask = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Backdated due task',
+      dateKind: 'allday',
+      dueDate: '2026-06-10',
+      rrule: 'FREQ=DAILY',
+      repeatFrom: 'due',
+    });
+
+    const dueCompRes = await apiRequest(alice, 'POST', `/tasks/${dueTask.id}/complete`, {
+      version: dueTask.version,
+    });
+    expect(dueCompRes.status).toBe(200);
+    const dueComp = (await dueCompRes.json()) as CompleteTaskResponse;
+    expect(dueComp.task.dueDate).toBe('2026-06-11');
+    expect(dueComp.task.occurrenceCount).toBe(1);
+
+    const patchBackRes = await apiRequest(alice, 'PATCH', `/tasks/${dueTask.id}`, {
+      version: dueComp.task.version,
+      dueDate: '2026-06-10',
+    });
+    expect(patchBackRes.status).toBe(200);
+    const patchedBack = taskResponseSchema.parse(await patchBackRes.json());
+    expect(patchedBack.dueDate).toBe('2026-06-10');
+    expect(patchedBack.occurrenceCount).toBe(1);
+
+    const completedAfterPatch = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(
+      completedAfterPatch.items.filter((i) => i.taskId === dueTask.id).map((i) => i.completionId),
+    ).toEqual([dueComp.completion.id]);
+
+    const repeatBackdatedRes = await apiRequest(alice, 'POST', `/tasks/${dueTask.id}/complete`, {
+      version: patchedBack.version,
+    });
+    expect(repeatBackdatedRes.status).toBe(409);
+    expect(await repeatBackdatedRes.json()).toEqual({ error: 'already_completed' });
+    expect(await countCompletions(dueTask.id)).toBe(1);
+  });
+
+  it('drops reopened dated subtask of a recurring parent from Completed view and shows exactly 1 item after re-complete (B2 regression)', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-10T10:00:00Z');
+    const parent = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Weekly parent',
+      dateKind: 'allday',
+      dueDate: '2026-06-12',
+      rrule: 'FREQ=WEEKLY',
+      repeatFrom: 'due',
+    });
+    const datedSub = await createTaskApi(alice, {
+      parentId: parent.id,
+      title: 'Dated subtask',
+      dateKind: 'allday',
+      dueDate: '2026-06-11',
+    });
+
+    // Complete -> 1 item
+    const c1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${datedSub.id}/complete`, {
+        version: datedSub.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(c1.task.status).toBe('completed');
+    const viewAfterComplete = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(viewAfterComplete.items.map((i) => i.completionId)).toEqual([c1.completion.id]);
+
+    // Reopen -> 0 items
+    const reopenedSub = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${datedSub.id}/reopen`, {
+          version: c1.task.version,
+        })
+      ).json(),
+    );
+    expect(reopenedSub.status).toBe('open');
+    const viewAfterReopen = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(viewAfterReopen.items).toEqual([]);
+
+    // Re-complete -> exactly 1 item (the new completion)
+    currentInstant = Temporal.Instant.from('2026-06-10T10:05:00Z');
+    const c2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${datedSub.id}/complete`, {
+        version: reopenedSub.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(c2.task.status).toBe('completed');
+    const viewAfterReComplete = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(viewAfterReComplete.items).toHaveLength(1);
+    expect(viewAfterReComplete.items[0]?.completionId).toBe(c2.completion.id);
+
+    // Undated subtask of the same recurring parent: complete -> reopen (0) -> re-complete (1)
+    // -> advance parent (still 1 entry for the undated subtask's 2026-06-12 occurrence, not 2!).
+    const undatedSub = await createTaskApi(alice, {
+      parentId: parent.id,
+      title: 'Undated subtask',
+    });
+    const u1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${undatedSub.id}/complete`, {
+        version: undatedSub.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    const uReopened = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${undatedSub.id}/reopen`, {
+          version: u1.task.version,
+        })
+      ).json(),
+    );
+    const viewAfterUndatedReopen = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(viewAfterUndatedReopen.items.filter((i) => i.taskId === undatedSub.id)).toEqual([]);
+
+    currentInstant = Temporal.Instant.from('2026-06-10T10:10:00Z');
+    const u2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${undatedSub.id}/complete`, {
+        version: uReopened.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(
+      completedViewResponseSchema
+        .parse(await (await apiRequest(alice, 'GET', '/views/completed')).json())
+        .items.filter((i) => i.taskId === undatedSub.id)
+        .map((i) => i.completionId),
+    ).toEqual([u2.completion.id]);
+
+    // Advance parent to 2026-06-19 -> undatedSub reopens for the next occurrence, and its prior
+    // 2026-06-12 history entry stays visible ONCE (u2 only, not superseded u1).
+    currentInstant = Temporal.Instant.from('2026-06-12T10:00:00Z');
+    const pAdv = (await (
+      await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, {
+        version: parent.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(pAdv.task.dueDate).toBe('2026-06-19');
+    const viewAfterParentAdvance = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(
+      viewAfterParentAdvance.items
+        .filter((i) => i.taskId === undatedSub.id)
+        .map((i) => i.completionId),
+    ).toEqual([u2.completion.id]);
   });
 
   it('reopens a subtask alone when its parent is completed (both direct and cascade-completed subtasks)', async () => {
@@ -1012,5 +1267,112 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     const deletedDup = await apiRequest(alice, 'POST', `/tasks/${parent.id}/duplicate`, {});
     expect(deletedDup.status).toBe(404);
     expect(await deletedDup.json()).toEqual({ error: 'not_found' });
+  });
+
+  it('materializes duplicate reminder jobs ONLY for strictly future fire times (M2) and copies completed subtasks as open with unchecked checklist (M3)', async () => {
+    // Create task due 2026-06-10 15:00 Madrid (= 13:00Z) at 07:00Z with mixed reminders:
+    // - 300 min before -> 08:00Z (> 1 h past at 10:00Z)
+    // - 210 min before -> 09:30Z (30 min past at 10:00Z — within 1 h window; must NOT fire!)
+    // - 180 min before -> 10:00Z (exact `now`; must NOT fire!)
+    // - 60 min before  -> 12:00Z (strictly future)
+    // - 0 min before   -> 13:00Z (strictly future)
+    currentInstant = Temporal.Instant.from('2026-06-10T07:00:00Z');
+    const parent = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Meeting with past and future reminders',
+      dateKind: 'datetime',
+      dueDate: '2026-06-10',
+      dueTime: '15:00',
+      reminders: [
+        { kind: 'offset', offsetMinutes: 300 }, // 08:00Z
+        { kind: 'offset', offsetMinutes: 210 }, // 09:30Z
+        { kind: 'offset', offsetMinutes: 180 }, // 10:00Z
+        { kind: 'offset', offsetMinutes: 60 }, // 12:00Z
+        { kind: 'offset', offsetMinutes: 0 }, // 13:00Z
+      ],
+    });
+
+    // Add a completed subtask (with past & future reminders and checked checklist) and an open subtask.
+    const completedSub = await createTaskApi(alice, {
+      parentId: parent.id,
+      title: 'Completed prep subtask',
+      dateKind: 'datetime',
+      dueDate: '2026-06-10',
+      dueTime: '14:00', // 12:00Z
+      checklist: [
+        { text: 'Checked step 1', checked: true },
+        { text: 'Checked step 2', checked: true },
+      ],
+      reminders: [
+        { kind: 'offset', offsetMinutes: 150 }, // 09:30Z (30 min past at 10:00Z)
+        { kind: 'offset', offsetMinutes: 0 }, // 12:00Z (strictly future at 10:00Z)
+      ],
+    });
+    const openSub = await createTaskApi(alice, {
+      parentId: parent.id,
+      title: 'Open follow-up subtask',
+    });
+
+    currentInstant = Temporal.Instant.from('2026-06-10T08:30:00Z');
+    const subComp = (await (
+      await apiRequest(alice, 'POST', `/tasks/${completedSub.id}/complete`, {
+        version: completedSub.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(subComp.task.status).toBe('completed');
+    expect(subComp.task.completedAt).toBe('2026-06-10T08:30:00Z');
+    expect(subComp.task.completedBy).toBe(alice.id);
+
+    // Duplicate at 10:00Z -> all 5 parent reminder definitions are copied, but ONLY the 2 future
+    // reminders (12:00Z and 13:00Z) materialize pending jobs.
+    currentInstant = Temporal.Instant.from('2026-06-10T10:00:00Z');
+    const dupRes = await apiRequest(alice, 'POST', `/tasks/${parent.id}/duplicate`, {});
+    expect(dupRes.status).toBe(201);
+    const dup = taskResponseSchema.parse(await dupRes.json());
+
+    expect(dup.reminders).toHaveLength(5);
+    const dupParentPending = (await queryReminderJobs(dup.id)).filter(
+      (j) => j.status === 'pending',
+    );
+    expect(dupParentPending.map((j) => j.fire_at.toISOString())).toEqual([
+      '2026-06-10T12:00:00.000Z',
+      '2026-06-10T13:00:00.000Z',
+    ]);
+
+    // Both non-deleted subtasks (including the completed one) are copied as OPEN with unchecked checklist.
+    expect(dup.subtasks).toHaveLength(2);
+    const dupCompletedSub = dup.subtasks.find((s) => s.title === 'Completed prep subtask')!;
+    const dupOpenSub = dup.subtasks.find((s) => s.title === 'Open follow-up subtask')!;
+    expect(dupCompletedSub).toBeDefined();
+    expect(dupOpenSub).toBeDefined();
+    expect(dupOpenSub.id).not.toBe(openSub.id);
+    expect(dupOpenSub.status).toBe('open');
+    expect(dupCompletedSub.status).toBe('open');
+    expect(dupCompletedSub.completedAt).toBeNull();
+    expect(dupCompletedSub.completedBy).toBeNull();
+    expect(
+      dupCompletedSub.checklist.map((c) => ({
+        text: c.text,
+        checked: c.checked,
+        checkedAt: c.checkedAt,
+      })),
+    ).toEqual([
+      { text: 'Checked step 1', checked: false, checkedAt: null },
+      { text: 'Checked step 2', checked: false, checkedAt: null },
+    ]);
+    // Copied subtask keeps both reminder definitions, but ONLY its future reminder (12:00Z) gets a job!
+    expect(dupCompletedSub.reminders).toHaveLength(2);
+    const dupSubPending = (await queryReminderJobs(dupCompletedSub.id)).filter(
+      (j) => j.status === 'pending',
+    );
+    expect(dupSubPending.map((j) => j.fire_at.toISOString())).toEqual(['2026-06-10T12:00:00.000Z']);
+
+    // Original completed subtask stays completed with its checked checklist untouched.
+    const origSubAfter = taskResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', `/tasks/${completedSub.id}`)).json(),
+    );
+    expect(origSubAfter.status).toBe('completed');
+    expect(origSubAfter.completedAt).toBe('2026-06-10T08:30:00Z');
+    expect(origSubAfter.checklist.every((c) => c.checked)).toBe(true);
   });
 });
