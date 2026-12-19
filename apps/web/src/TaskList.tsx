@@ -159,7 +159,12 @@ export function TaskList({
       .then(async ({ tasks }) => {
         const detailId = linkedId.current;
         let detail = linked;
-        if (live && revision > 0 && detailId && !tasks.some((row) => row.id === detailId)) {
+        if (
+          live &&
+          (revision > 0 || detailId !== linked?.id) &&
+          detailId &&
+          !tasks.some((row) => row.id === detailId)
+        ) {
           try {
             const fresh = await api.get(detailId);
             const match = view || fresh.listId === list.id ? fresh : undefined;

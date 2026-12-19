@@ -2602,3 +2602,33 @@ it('keeps a failed checklist addition editable for retry', async () => {
   expect(input).toHaveValue('Keep this draft');
   expect(screen.queryByRole('checkbox', { name: 'Keep this draft' })).toBeNull();
 });
+
+it('refreshes Today after deleting and restoring its dated child from the parent', async () => {
+  const child = { ...other, parentId: task.id, dueDate: '2026-01-01', dateKind: 'allday' as const };
+  let deleted = false;
+  const parent = () => ({ ...task, subtasks: deleted ? [] : [child] });
+  await workspace([], undefined, false, (path) => {
+    if (path === todayPath) return todayRows(...(deleted ? [] : [child]));
+    if (path === taskPath) return Response.json(parent());
+  });
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(child.title));
+  clickButton('Back to parent task');
+  const remove = await screen.findByRole('button', { name: 'Delete ' + child.title });
+  await waitFor(() => expect(remove).toBeEnabled());
+  mutations.mockImplementationOnce(() => {
+    deleted = true;
+    return Response.json({ id: child.id, version: 2, deletedAt: stamp });
+  });
+  fireEvent.click(remove);
+  const undo = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  expect(screen.queryByLabelText('Complete ' + child.title)).toBeNull();
+  mutations.mockImplementationOnce(() => {
+    deleted = false;
+    return Response.json({ ...child, version: 3 });
+  });
+  fireEvent.click(undo);
+  await screen.findByLabelText('Complete ' + child.title);
+  expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+});
