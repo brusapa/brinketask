@@ -128,7 +128,7 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - id, reminder_id → reminders, task_id, user_id
 - `occurrence_date date not null`, `occurrence_time time null` (the occurrence it belongs to)
 - `fire_at timestamptz not null` (computed with the effective zone)
-- `status text` (pending|dispatching|done|cancelled|expired) — `done` when all its sends have finished
+- `status text` (pending|dispatching|done|cancelled|expired) — `done` when all its sends have finished (including mixed delivery sets where at least one delivery was `accepted` even if another device's retry later expired); `expired` only when overdue > 1 h with zero `accepted` deliveries (either discarded at claim time with 0 deliveries or finalized with an `expired` delivery and no `accepted` delivery)
 - `claimed_at timestamptz null`, `claim_expires_at null` (if the process dies, the job is claimed again),
   `handled_at timestamptz null` (set durably under the job lock when the notification is snoozed or completed,
   preventing delayed sibling retries from minting usable tokens or sending)
@@ -143,7 +143,7 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - Index (task_id) WHERE status='pending' (cancellation); partial indexes `(task_id)` and `(claim_expires_at)`
   WHERE status='dispatching' (cancellation and lease recovery).
 - Partial index (fire_at) WHERE status='pending'; index (user_id) WHERE status='pending' (recalculate on
-  zone change).
+  zone change); index `(user_id, fire_at)` (caller-scoped notification report range queries across all statuses).
 - They are created/cancelled in the same transaction as the task change (cancelling non-terminal deliveries of
   cancelled jobs in the same transaction). When `users.time_zone` changes, pending non-snoozed `fire_at` values of
   floating datetime and all-day tasks (`tasks.time_zone IS NULL`) are recalculated in bounded set-based batches in the
@@ -166,18 +166,25 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - id, job_id → reminder_jobs, subscription_id → push_subscriptions; UNIQUE(job_id, subscription_id);
   index `(subscription_id)`
 - `status text` (pending|sending|accepted|gone|failed), `attempts smallint`, `next_retry_at null`,
-  `claim_expires_at null` (claimable after 2 min),
-  `sent_at null`, `status_code int null`, `error text null`
+  `claim_expires_at null` (claimable after 2 min), `first_attempt_at null` (timestamp of the first send claim),
+  `sent_at null` (provider acceptance timestamp), `status_code int null`, `error text null`
 - `tag text` stable per job (the browser replaces duplicates if a retry arrives twice)
-- `clicked_at null`, `action text null` (recorded when the SW reports a click/action)
+- `clicked_at null` (timestamp of the first notification body click via `POST /api/v1/notification-clicks`),
+  `actioned_at null`, `action text null` (timestamp and action name recorded independently when an action button
+  is applied via `POST /api/v1/notification-actions`; stale actions invalidate sibling tokens without writing
+  `action` or `actioned_at`)
 - On 404/410 → `push_subscriptions.revoked_at` (not deleted: the history references it).
 
 **notification_action_tokens** (actions from the Service Worker without a cookie)
 - `token_hash text` PK, user_id, job_id → reminder_jobs (`ON DELETE CASCADE`),
   `delivery_id` → notification_deliveries (`ON DELETE CASCADE`, identifies which device delivery to record
-  `clicked_at`/`action` on), `generation integer` (= `tasks.version` at send time), `allowed_actions text[]`,
-  `expires_at` (24 h), `used_at null`
+  `clicked_at` or `actioned_at`/`action` on), `generation integer` (= `tasks.version` at send time),
+  `allowed_actions text[]`, `expires_at` (24 h), `used_at null`
 - Indexes `(job_id)`, `(delivery_id)`, `(expires_at)`, and `(used_at) WHERE used_at IS NOT NULL`.
+  Tokens issued for earlier send attempts of the same delivery stay valid until any token of the job is used
+  (actioned or snoozed) or expires — so a notification already delivered on an ambiguous earlier attempt stays
+  usable even if a later retry fails — while using any token invalidates all unused sibling tokens of the same
+  job (both other attempts of the same delivery and other devices). Hash-only storage is preserved.
 - Atomic consumption: `UPDATE … SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now()`
   + check that `generation` = current `tasks.version` (otherwise no-op: the task advanced or was edited), in the
   same transaction as the action; then all tokens of the same job (siblings) are marked used. Replay → 200

@@ -1204,38 +1204,39 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
       })
     ).json()) as TaskDto;
 
-    const subId = uuidv7();
-    await db.insert(pushSubscriptions).values({
-      id: subId,
-      userId: alice.id,
-      endpoint: 'https://push.example.com/sub/token-skip-locked',
-      p256dh: 'p256dh-placeholder',
-      auth: 'auth-placeholder',
-      userAgent: 'vitest',
-      platform: 'webpush',
-      createdAt: nowDate(),
-    });
     const [job] = await sql<{ id: string }[]>`
       SELECT id FROM reminder_jobs WHERE task_id = ${liveTask.id} LIMIT 1
     `;
-    const delivId = uuidv7();
-    await db.insert(notificationDeliveries).values({
-      id: delivId,
-      jobId: job!.id,
-      subscriptionId: subId,
-      status: 'accepted',
-      attempts: 1,
-      sentAt: nowDate(),
-      statusCode: 201,
-      tag: `reminder:${job!.id}`,
-    });
-
     const expiredAt = instantToDbTimestamp(t0.add({ hours: 1 }));
     // Insert out of lexical order so ORDER BY token_hash ASC is actually exercised.
+    // Each unused token belongs to its own (job, subscription) delivery per the partial unique index.
     const hashes = ['tok-hash-c', 'tok-hash-a', 'tok-hash-b'];
-    await db.insert(notificationActionTokens).values(
-      hashes.map((tokenHash) => ({
-        tokenHash,
+    const tokenRows: Array<typeof notificationActionTokens.$inferInsert> = [];
+    for (let i = 0; i < hashes.length; i += 1) {
+      const subId = uuidv7();
+      const delivId = uuidv7();
+      await db.insert(pushSubscriptions).values({
+        id: subId,
+        userId: alice.id,
+        endpoint: `https://push.example.com/sub/token-skip-locked-${i}`,
+        p256dh: 'p256dh-placeholder',
+        auth: 'auth-placeholder',
+        userAgent: 'vitest',
+        platform: 'webpush',
+        createdAt: nowDate(),
+      });
+      await db.insert(notificationDeliveries).values({
+        id: delivId,
+        jobId: job!.id,
+        subscriptionId: subId,
+        status: 'accepted',
+        attempts: 1,
+        sentAt: nowDate(),
+        statusCode: 201,
+        tag: `reminder:${job!.id}`,
+      });
+      tokenRows.push({
+        tokenHash: hashes[i]!,
         userId: alice.id,
         jobId: job!.id,
         deliveryId: delivId,
@@ -1243,8 +1244,9 @@ describe.skipIf(!databaseUrl)('30-day trash purge and maintenance (integration)'
         allowedActions: ['complete'],
         expiresAt: expiredAt,
         usedAt: null,
-      })),
-    );
+      });
+    }
+    await db.insert(notificationActionTokens).values(tokenRows);
 
     const holderSql = createSql(databaseUrl!, { max: 1 });
     const purgerSql = createSql(databaseUrl!, { max: 1 });

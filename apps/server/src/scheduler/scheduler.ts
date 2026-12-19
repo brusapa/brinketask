@@ -1,8 +1,14 @@
 import { REMINDER_EXPIRY_MINUTES, type PushPlatform } from '@brinketask/core';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { summarizeError } from '../db/errors.js';
-import { notificationDeliveries, pushSubscriptions, reminderJobs, tasks } from '../db/schema.js';
+import {
+  notificationActionTokens,
+  notificationDeliveries,
+  pushSubscriptions,
+  reminderJobs,
+  tasks,
+} from '../db/schema.js';
 import type { Logger } from '../logger.js';
 import { issueActionTokenInTx, purgeActionTokensBatch } from '../push/action-tokens.js';
 import { buildReminderPushPayload } from '../push/payload.js';
@@ -22,8 +28,17 @@ const DEFAULT_BATCH_SIZE = 50;
 const TERMINAL_DELIVERY_STATUSES = ['accepted', 'gone', 'failed'] as const;
 
 export interface SchedulerTestHooks {
-  readonly beforePrepareSecondLock?: (info: { deliveryId: string; jobId: string }) => Promise<void>;
-  readonly beforeOutcomeSecondLock?: (info: { deliveryId: string; jobId: string }) => Promise<void>;
+  readonly afterCandidatesSelected?: (info: { deliveryIds: readonly string[] }) => Promise<void>;
+  readonly beforePrepareSecondLock?: (info: {
+    deliveryId: string;
+    jobId: string;
+    backendPid: number;
+  }) => Promise<void>;
+  readonly beforeOutcomeSecondLock?: (info: {
+    deliveryId: string;
+    jobId: string;
+    backendPid: number;
+  }) => Promise<void>;
 }
 
 export interface ReminderSchedulerOptions {
@@ -80,10 +95,14 @@ async function finalizeJobIfAllDeliveriesTerminal(tx: Tx, jobId: string): Promis
   );
   if (!allTerminal) return;
 
+  const hasAcceptedDelivery = deliveries.some((d) => d.status === 'accepted');
   const hasExpiredDelivery = deliveries.some((d) => d.status === 'failed' && d.error === 'expired');
   await tx
     .update(reminderJobs)
-    .set({ status: hasExpiredDelivery ? 'expired' : 'done', claimExpiresAt: null })
+    .set({
+      status: hasExpiredDelivery && !hasAcceptedDelivery ? 'expired' : 'done',
+      claimExpiresAt: null,
+    })
     .where(and(eq(reminderJobs.id, jobId), eq(reminderJobs.status, 'dispatching')));
 }
 
@@ -227,6 +246,7 @@ export class ReminderScheduler {
     for (let iter = 0; iter < 20 && !this.stopped; iter += 1) {
       const candidateIds = await this.findClaimableDeliveryIds();
       if (candidateIds.length === 0) break;
+      await this.testHooks?.afterCandidatesSelected?.({ deliveryIds: candidateIds });
       for (const deliveryId of candidateIds) {
         if (this.stopped) break;
         const sent = await this.processOneDelivery(deliveryId);
@@ -407,20 +427,37 @@ export class ReminderScheduler {
             (nowInstant.epochMilliseconds - fireAtInstant.epochMilliseconds) / 1000,
           );
           if (stillActive.length === 0) {
-            await tx
-              .update(reminderJobs)
-              .set({ status: 'expired', claimedAt: nowTs, claimExpiresAt: null })
-              .where(eq(reminderJobs.id, job.id));
-            expired += 1;
-            this.logger.info(
-              {
-                jobId: job.id,
-                taskId: job.task_id,
-                overdueSeconds,
-                expiredDeliveries: expiredDeliveries.length,
-              },
-              'reminder job expired during recovery (overdue by more than 1 hour)',
-            );
+            const hasAccepted = existingDeliveries.some((d) => d.status === 'accepted');
+            if (hasAccepted) {
+              await tx
+                .update(reminderJobs)
+                .set({ status: 'done', claimedAt: nowTs, claimExpiresAt: null })
+                .where(eq(reminderJobs.id, job.id));
+              this.logger.info(
+                {
+                  jobId: job.id,
+                  taskId: job.task_id,
+                  overdueSeconds,
+                  expiredDeliveries: expiredDeliveries.length,
+                },
+                'reminder job finalized as done during overdue recovery (expired remaining deliveries)',
+              );
+            } else {
+              await tx
+                .update(reminderJobs)
+                .set({ status: 'expired', claimedAt: nowTs, claimExpiresAt: null })
+                .where(eq(reminderJobs.id, job.id));
+              expired += 1;
+              this.logger.info(
+                {
+                  jobId: job.id,
+                  taskId: job.task_id,
+                  overdueSeconds,
+                  expiredDeliveries: expiredDeliveries.length,
+                },
+                'reminder job expired during recovery (overdue by more than 1 hour)',
+              );
+            }
           } else {
             await tx
               .update(reminderJobs)
@@ -546,7 +583,16 @@ export class ReminderScheduler {
         .limit(1);
       if (!job) return { kind: 'skip' };
 
-      await this.testHooks?.beforePrepareSecondLock?.({ deliveryId, jobId: job.id });
+      if (this.testHooks?.beforePrepareSecondLock) {
+        const [pidRow] = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid()::int AS pid`,
+        );
+        await this.testHooks.beforePrepareSecondLock({
+          deliveryId,
+          jobId: job.id,
+          backendPid: pidRow!.pid,
+        });
+      }
 
       // 3. Lock the delivery (`FOR UPDATE SKIP LOCKED`) and re-check its state and attempt fence.
       const [delivery] = await tx
@@ -594,6 +640,29 @@ export class ReminderScheduler {
       }
 
       if (job.handledAt !== null) {
+        await tx
+          .update(notificationDeliveries)
+          .set({
+            status: 'failed',
+            error: 'job_handled',
+            claimExpiresAt: null,
+            nextRetryAt: null,
+          })
+          .where(eq(notificationDeliveries.id, delivery.id));
+        return { kind: 'finalize', jobId: job.id };
+      }
+
+      const [usedToken] = await tx
+        .select({ tokenHash: notificationActionTokens.tokenHash })
+        .from(notificationActionTokens)
+        .where(
+          and(
+            eq(notificationActionTokens.deliveryId, delivery.id),
+            isNotNull(notificationActionTokens.usedAt),
+          ),
+        )
+        .limit(1);
+      if (usedToken) {
         await tx
           .update(notificationDeliveries)
           .set({
@@ -686,12 +755,14 @@ export class ReminderScheduler {
       }
 
       const nextAttempts = delivery.attempts + 1;
+      const nowIso = nowInstant.toString();
       const claimedDelivery = await tx
         .update(notificationDeliveries)
         .set({
           status: 'sending',
           attempts: nextAttempts,
           claimExpiresAt: claimExpiresTs,
+          firstAttemptAt: sql`COALESCE(${notificationDeliveries.firstAttemptAt}, ${nowIso}::timestamptz)`,
         })
         .where(
           and(
@@ -778,10 +849,16 @@ export class ReminderScheduler {
         return false;
       }
 
-      await this.testHooks?.beforeOutcomeSecondLock?.({
-        deliveryId: prepared.deliveryId,
-        jobId: prepared.jobId,
-      });
+      if (this.testHooks?.beforeOutcomeSecondLock) {
+        const [pidRow] = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid()::int AS pid`,
+        );
+        await this.testHooks.beforeOutcomeSecondLock({
+          deliveryId: prepared.deliveryId,
+          jobId: prepared.jobId,
+          backendPid: pidRow!.pid,
+        });
+      }
 
       let updated: { id: string }[];
       if (result.outcome === 'accepted') {
@@ -913,6 +990,10 @@ export class ReminderScheduler {
               WHERE d.job_id = j.id
                 AND d.status = 'failed'
                 AND d.error = 'expired'
+            ) AND NOT EXISTS (
+              SELECT 1 FROM notification_deliveries d
+              WHERE d.job_id = j.id
+                AND d.status = 'accepted'
             ) THEN 'expired'
             ELSE 'done'
           END,

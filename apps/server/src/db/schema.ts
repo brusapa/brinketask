@@ -445,6 +445,7 @@ export const reminderJobs = pgTable(
     index('reminder_jobs_dispatching_task_id_idx')
       .on(t.taskId)
       .where(sql`${t.status} = 'dispatching'`),
+    index('reminder_jobs_user_id_fire_at_idx').on(t.userId, t.fireAt),
     uniqueIndex('reminder_jobs_snoozed_from_job_id_key')
       .on(t.snoozedFromJobId)
       .where(sql`${t.snoozedFromJobId} IS NOT NULL`),
@@ -500,11 +501,13 @@ export const notificationDeliveries = pgTable(
     attempts: smallint('attempts').notNull().default(0),
     nextRetryAt: timestamptz('next_retry_at'),
     claimExpiresAt: timestamptz('claim_expires_at'),
+    firstAttemptAt: timestamptz('first_attempt_at'),
     sentAt: timestamptz('sent_at'),
     statusCode: integer('status_code'),
     error: text('error'),
     tag: text('tag').notNull(),
     clickedAt: timestamptz('clicked_at'),
+    actionedAt: timestamptz('actioned_at'),
     action: text('action'),
   },
   (t) => [

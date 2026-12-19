@@ -59,7 +59,23 @@ type ClickDependencies = {
 export async function handleClick({ action, data }: Click, deps: ClickDependencies) {
   const url = safePath(data?.url, location.origin);
   if (!action) {
-    await deps.open(url).then(deps.close, () => undefined);
+    try {
+      await deps.open(url);
+    } catch {
+      return;
+    }
+    deps.close();
+    if (typeof data?.token === 'string' && data.token.length > 0) {
+      await deps
+        .fetch('/api/v1/notification-clicks', {
+          method: 'POST',
+          credentials: 'omit',
+          redirect: 'error',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: data.token }),
+        })
+        .catch(() => undefined);
+    }
     return;
   }
   try {

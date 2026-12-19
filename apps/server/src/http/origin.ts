@@ -8,7 +8,10 @@ const SAFE_METHODS = new Set(['GET', 'HEAD']);
  * cookie: an absent `Origin` header is allowed (e.g. Service Worker fetches without Origin), while
  * any present `Origin` header must still match `BRINKETASK_PUBLIC_URL`.
  */
-const OPTIONAL_ORIGIN_PATHS = new Set(['/api/v1/notification-actions']);
+const OPTIONAL_ORIGIN_PATHS = new Set([
+  '/api/v1/notification-actions',
+  '/api/v1/notification-clicks',
+]);
 
 /**
  * CSRF protection: every request other than GET/HEAD must carry an `Origin` header equal to the

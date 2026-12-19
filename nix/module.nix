@@ -30,7 +30,7 @@ let
   secretSettings = builtins.filter (name: cfg.settings ? ${name}) secretVariables;
 
   # Environment variables owned by dedicated, typed options.
-  reservedSettings = builtins.filter (name: cfg.settings ? ${name}) [
+  reservedSettingNames = [
     "HOST"
     "PORT"
     "BRINKETASK_PUBLIC_URL"
@@ -39,8 +39,56 @@ let
     "BRINKETASK_VAPID_SUBJECT"
     "BRINKETASK_VAPID_PRIVATE_KEY_FILE"
   ];
+  reservedSettings = builtins.filter (name: cfg.settings ? ${name}) reservedSettingNames;
+
+  # Runtime secret-file settings (`<SECRET>_FILE` variants not owned by a dedicated option, such as
+  # `DATABASE_URL_FILE` and `BRINKETASK_OIDC_CLIENT_SECRET_FILE`) are automatically delivered via
+  # systemd `LoadCredential` so root-owned 0400 files work under `DynamicUser` + `PrivateUsers`.
+  secretFileSettingNames = builtins.filter (name: !(builtins.elem name reservedSettingNames)) (
+    map (name: "${name}_FILE") secretVariables
+  );
+  configuredSecretFileSettings = builtins.filter (
+    name: cfg.settings ? ${name}
+  ) secretFileSettingNames;
+
+  isExternalSecretPath =
+    value:
+    lib.isString value
+    && !(builtins.hasContext value)
+    && lib.hasPrefix "/" value
+    && !(lib.hasPrefix builtins.storeDir value);
+
+  invalidSecretFileSettings = builtins.filter (
+    name: !(isExternalSecretPath cfg.settings.${name})
+  ) configuredSecretFileSettings;
+
+  credentialNameFor =
+    varName:
+    lib.toLower (
+      lib.replaceStrings [ "_" ] [ "-" ] (
+        lib.removePrefix "BRINKETASK_" (lib.removeSuffix "_FILE" varName)
+      )
+    );
+
+  validSecretFileSettings = builtins.filter (
+    name: isExternalSecretPath cfg.settings.${name}
+  ) configuredSecretFileSettings;
+
+  loadCredentials =
+    lib.optional (
+      cfg.push.vapidPrivateKeyFile != null
+    ) "vapid-private-key:${cfg.push.vapidPrivateKeyFile}"
+    ++ map (name: "${credentialNameFor name}:${cfg.settings.${name}}") validSecretFileSettings;
 
   localDatabaseUrl = "postgresql://${cfg.database.user}@/${cfg.database.name}?host=/run/postgresql";
+
+  renderedSettings = lib.mapAttrs (
+    name: value:
+    if builtins.elem name validSecretFileSettings then
+      "/run/credentials/brinketask.service/${credentialNameFor name}"
+    else
+      toEnvValue value
+  ) cfg.settings;
 
   environment = {
     HOST = cfg.host;
@@ -59,7 +107,7 @@ let
     BRINKETASK_VAPID_PRIVATE_KEY_FILE = "/run/credentials/brinketask.service/vapid-private-key";
   }
   // lib.optionalAttrs cfg.database.createLocally { DATABASE_URL = localDatabaseUrl; }
-  // lib.mapAttrs (_: toEnvValue) cfg.settings;
+  // renderedSettings;
 in
 {
   options.services.brinketask = {
@@ -124,8 +172,11 @@ in
         Extra environment variables for the service (see the configuration reference in the
         README). Do not put secrets here: they would end up in the world-readable Nix store; use
         {option}`services.brinketask.environmentFile` instead. The secret variables (`DATABASE_URL`,
-        `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`) are rejected; a `<NAME>_FILE`
-        variable pointing to a runtime path is accepted. Booleans become `true`/`false`.
+        `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`) are rejected; the remaining
+        `<NAME>_FILE` variants (`DATABASE_URL_FILE`, `BRINKETASK_OIDC_CLIENT_SECRET_FILE`) must be
+        absolute runtime path strings outside the Nix store and are automatically passed through
+        systemd `LoadCredential` so root-owned `0400` files work under `DynamicUser` and
+        `PrivateUsers`. Booleans become `true`/`false`.
         Variables owned by dedicated options (`HOST`, `PORT`, `BRINKETASK_PUBLIC_URL`,
         `BRINKETASK_SCHEDULER`, `BRINKETASK_VAPID_PUBLIC_KEY`, `BRINKETASK_VAPID_SUBJECT`,
         `BRINKETASK_VAPID_PRIVATE_KEY_FILE`) are rejected: use the corresponding options instead.
@@ -228,6 +279,14 @@ in
         assertion = secretSettings == [ ];
         message = "services.brinketask.settings must not set ${lib.concatStringsSep ", " secretSettings}: secrets would leak to the Nix store; use environmentFile (or the matching _FILE variable).";
       }
+      {
+        assertion = invalidSecretFileSettings == [ ];
+        message = "services.brinketask.settings must pass an absolute path string outside the Nix store for ${lib.concatStringsSep ", " invalidSecretFileSettings} (loaded via systemd LoadCredential).";
+      }
+      {
+        assertion = !(cfg.database.createLocally && (cfg.settings ? DATABASE_URL_FILE));
+        message = "services.brinketask.settings.DATABASE_URL_FILE cannot be set when services.brinketask.database.createLocally is true.";
+      }
     ];
 
     services.postgresql = mkIf cfg.database.createLocally {
@@ -258,9 +317,7 @@ in
       serviceConfig = {
         ExecStart = lib.getExe cfg.package;
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
-        LoadCredential = lib.mkIf (cfg.push.vapidPrivateKeyFile != null) [
-          "vapid-private-key:${cfg.push.vapidPrivateKeyFile}"
-        ];
+        LoadCredential = lib.mkIf (loadCredentials != [ ]) loadCredentials;
         Restart = "on-failure";
         RestartSec = 5;
         TimeoutStopSec = 20;

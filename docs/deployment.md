@@ -278,7 +278,7 @@ new pnpm dependency hash if your nixpkgs ships a different pnpm version.
 | `port` | `8080` | Listen port. |
 | `publicUrl` | `null` | Public URL (sets `BRINKETASK_PUBLIC_URL`). |
 | `environmentFile` | `null` | systemd `EnvironmentFile` for secrets, e.g. `DATABASE_URL=...`. An absolute path string outside the Nix store (`"/run/secrets/brinketask.env"`); path literals such as `./secrets.env` are rejected because Nix would copy them into the store. |
-| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). Variables owned by dedicated options (`HOST`, `PORT`, `BRINKETASK_PUBLIC_URL`, `BRINKETASK_SCHEDULER`, `BRINKETASK_VAPID_*`) and secret variables (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`; list in `apps/server/src/secret-variables.json`) are rejected: put secrets in `environmentFile`, `push.vapidPrivateKeyFile`, or a `<NAME>_FILE` runtime path. |
+| `settings` | `{ }` | Extra environment variables (no secrets: they end up in the Nix store). Variables owned by dedicated options (`HOST`, `PORT`, `BRINKETASK_PUBLIC_URL`, `BRINKETASK_SCHEDULER`, `BRINKETASK_VAPID_*`) and secret variables (`DATABASE_URL`, `BRINKETASK_OIDC_CLIENT_SECRET`, `BRINKETASK_VAPID_PRIVATE_KEY`; list in `apps/server/src/secret-variables.json`) are rejected: put secrets in `environmentFile`, `push.vapidPrivateKeyFile`, or a `<NAME>_FILE` runtime path (`DATABASE_URL_FILE`, `BRINKETASK_OIDC_CLIENT_SECRET_FILE`), which the module automatically loads via systemd `LoadCredential` so root-owned `0400` files work under `DynamicUser` and `PrivateUsers` (path literals, store paths, and relative paths are rejected). |
 | `scheduler.enable` | `true` | Run the in-process reminder scheduler (`BRINKETASK_SCHEDULER`). |
 | `push.vapidPublicKey` | `null` | Base64url-encoded VAPID public key (`BRINKETASK_VAPID_PUBLIC_KEY`). |
 | `push.vapidSubject` | `null` | VAPID contact URI (`mailto:` or `https://`; sets `BRINKETASK_VAPID_SUBJECT`). |
@@ -300,8 +300,8 @@ DATABASE_URL=postgres://brinketask:secret@db.example.com:5432/brinketask
 
 `nix flake check` boots a NixOS VM (`checks.<system>.nixos`) with the module
 (`database.createLocally = true`) behind nginx with a self-signed certificate and checks `/livez`,
-`/healthz` (including `scheduler.status == "ok"` with a runtime-generated root-owned `0400` VAPID
-private key loaded via `LoadCredential`), the API and the SPA over HTTPS, that `/auth/login`
+`/healthz` (including `scheduler.status == "ok"` with runtime-generated root-owned `0400` VAPID
+private key and OIDC client secret files loaded via `LoadCredential`), the API and the SPA over HTTPS, that `/auth/login`
 redirects to the configured issuer (a static discovery document served by nginx) with the expected
 login cookie, that `/api/v1/me` answers 401 and the `Origin` check, that a variable from a
 root-owned `environmentFile` reaches the service, that secrets never reach the journal, and the

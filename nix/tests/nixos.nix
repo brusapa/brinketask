@@ -54,9 +54,8 @@ testers.runNixOSTest {
           BRINKETASK_LOG_LEVEL = "debug";
           BRINKETASK_OIDC_ISSUER = issuer;
           BRINKETASK_OIDC_CLIENT_ID = "brinketask";
-          # Exercises the *_FILE variant. A throwaway value, world-readable inside the test VM
-          # only; real deployments keep the secret in environmentFile or a protected file.
-          BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/etc/brinketask-test/oidc-client-secret";
+          # Exercises the *_FILE variant loaded via systemd LoadCredential from a root-owned 0400 file.
+          BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/run/secrets/brinketask-oidc-client-secret";
           BRINKETASK_TRUST_PROXY = "127.0.0.1";
           # Node.js uses its own CA bundle; make it trust the test certificate as well.
           NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
@@ -96,6 +95,8 @@ testers.runNixOSTest {
             fs.chmodSync("/run/secrets", 0o700);
             fs.writeFileSync("/run/secrets/brinketask-vapid-private-key", privB64 + "\n", { mode: 0o400 });
             fs.chmodSync("/run/secrets/brinketask-vapid-private-key", 0o400);
+            fs.writeFileSync("/run/secrets/brinketask-oidc-client-secret", "${clientSecret}\n", { mode: 0o400 });
+            fs.chmodSync("/run/secrets/brinketask-oidc-client-secret", 0o400);
             fs.writeFileSync(
               "/run/secrets/brinketask.env",
               "${envMarker}\nBRINKETASK_VAPID_PUBLIC_KEY=" + pubB64 + "\n",
@@ -130,8 +131,6 @@ testers.runNixOSTest {
           '';
         };
       };
-
-      environment.etc."brinketask-test/oidc-client-secret".text = clientSecret;
 
       networking.hosts."127.0.0.1" = [
         domain
@@ -177,7 +176,13 @@ testers.runNixOSTest {
     with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 8"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 9"
+        )
+        machine.succeed(
+            "sudo -u postgres psql -d brinketask -tAc "
+            "\"SELECT to_regclass('public.reminder_jobs_user_id_fire_at_idx') IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'notification_deliveries' AND column_name = 'first_attempt_at') "
+            "AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'notification_deliveries' AND column_name = 'actioned_at')\" | grep -qx t"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
@@ -236,9 +241,10 @@ testers.runNixOSTest {
         machine.succeed("systemctl show brinketask -p ProtectSystem | grep -qx ProtectSystem=strict")
         machine.succeed("ss -ltnH 'sport = :8080' | grep -q '127.0.0.1:8080'")
 
-    with subtest("environmentFile and root-owned 0400 VAPID private key file (via LoadCredential) are loaded"):
+    with subtest("environmentFile and root-owned 0400 secret files (via LoadCredential) are loaded"):
         machine.succeed("stat -c '%U:%G %a' /run/secrets/brinketask.env | grep -qx 'root:root 400'")
         machine.succeed("stat -c '%U:%G %a' /run/secrets/brinketask-vapid-private-key | grep -qx 'root:root 400'")
+        machine.succeed("stat -c '%U:%G %a' /run/secrets/brinketask-oidc-client-secret | grep -qx 'root:root 400'")
         machine.succeed(
             "tr '\\0' '\\n' < /proc/$(systemctl show -p MainPID --value brinketask)/environ"
             " | grep -qx '${envMarker}'"
@@ -246,6 +252,10 @@ testers.runNixOSTest {
         machine.succeed(
             "tr '\\0' '\\n' < /proc/$(systemctl show -p MainPID --value brinketask)/environ"
             " | grep -qx 'BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/credentials/brinketask.service/vapid-private-key'"
+        )
+        machine.succeed(
+            "tr '\\0' '\\n' < /proc/$(systemctl show -p MainPID --value brinketask)/environ"
+            " | grep -qx 'BRINKETASK_OIDC_CLIENT_SECRET_FILE=/run/credentials/brinketask.service/oidc-client-secret'"
         )
 
     with subtest("health reports 503 when the database is unreachable"):
