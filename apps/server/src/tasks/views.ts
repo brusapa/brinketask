@@ -522,6 +522,82 @@ export async function listCompletedView(
             ? sql`AND t.completed_at <= ${decodedCursor.completedAtIso}::timestamptz`
             : sql`AND (t.completed_at, t.id) < (${decodedCursor.completedAtIso}::timestamptz, ${decodedCursor.id}::uuid)`;
 
+      const isNewerThanTc = (alias: string) => sql`
+        ${sql.raw(alias)}.completed_at > tc.completed_at
+        OR (
+          ${sql.raw(alias)}.completed_at = tc.completed_at
+          AND (
+            COALESCE((${sql.raw(alias)}.snapshot->>'taskVersion')::int, -1)
+              > COALESCE((tc.snapshot->>'taskVersion')::int, -1)
+            OR (
+              COALESCE((${sql.raw(alias)}.snapshot->>'taskVersion')::int, -1)
+                = COALESCE((tc.snapshot->>'taskVersion')::int, -1)
+              AND ${sql.raw(alias)}.id > tc.id
+            )
+          )
+        )
+      `;
+
+      const isCurrentTaskCompletion = sql`
+        t.status = 'completed'
+        AND t.completed_at = tc.completed_at
+        AND NOT EXISTS (
+          SELECT 1
+          FROM task_completions newer
+          WHERE newer.task_id = tc.task_id
+            AND newer.kind = 'completed'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM task_completions nrev
+              WHERE nrev.kind = 'reverted'
+                AND nrev.reverts_id = newer.id
+            )
+            AND (${isNewerThanTc('newer')})
+        )
+      `;
+
+      const hasNewerSameOccurrenceCompletionOrSkip = sql`
+        EXISTS (
+          SELECT 1
+          FROM task_completions newer
+          WHERE newer.task_id = tc.task_id
+            AND newer.kind IN ('completed', 'skipped')
+            AND newer.occurrence_date IS NOT DISTINCT FROM tc.occurrence_date
+            AND newer.occurrence_time IS NOT DISTINCT FROM tc.occurrence_time
+            AND NOT EXISTS (
+              SELECT 1
+              FROM task_completions nrev
+              WHERE nrev.kind = 'reverted'
+                AND nrev.reverts_id = newer.id
+            )
+            AND (${isNewerThanTc('newer')})
+        )
+      `;
+
+      const isReopenedSeriesEndingCompletion = sql`
+        t.status = 'open'
+        AND t.rrule IS NOT NULL
+        AND t.rrule = tc.snapshot->'task'->>'rrule'
+        AND to_char(t.series_start, 'YYYY-MM-DD') IS NOT DISTINCT FROM tc.snapshot->'task'->>'seriesStart'
+        AND tc.occurrence_date IS NOT DISTINCT FROM t.due_date
+        AND tc.occurrence_time IS NOT DISTINCT FROM t.due_time
+        AND jsonb_typeof(tc.snapshot->'task'->'occurrenceCount') = 'number'
+        AND t.occurrence_count = (tc.snapshot->'task'->>'occurrenceCount')::int
+        AND NOT EXISTS (
+          SELECT 1
+          FROM task_completions newer
+          WHERE newer.task_id = tc.task_id
+            AND newer.kind IN ('completed', 'skipped')
+            AND NOT EXISTS (
+              SELECT 1
+              FROM task_completions nrev
+              WHERE nrev.kind = 'reverted'
+                AND nrev.reverts_id = newer.id
+            )
+            AND (${isNewerThanTc('newer')})
+        )
+      `;
+
       const rawRows = await tx.execute<CompletedQueryRow>(sql`
         WITH completed_entries AS (
           (
@@ -562,6 +638,28 @@ export async function listCompletedView(
                 FROM task_completions rev
                 WHERE rev.kind = 'reverted'
                   AND rev.reverts_id = tc.id
+              )
+              AND (
+                jsonb_typeof(tc.snapshot->'task') IS DISTINCT FROM 'object'
+                OR CASE
+                  WHEN tc.snapshot->'task'->>'rrule' IS NOT NULL THEN (
+                    NOT (${isReopenedSeriesEndingCompletion})
+                    AND NOT (${hasNewerSameOccurrenceCompletionOrSkip})
+                  )
+                  ELSE (
+                    (
+                      t.parent_id IS NOT NULL
+                      AND p.rrule IS NOT NULL
+                      AND tc.snapshot->'task'->>'dateKind' = 'none'
+                      AND (
+                        tc.occurrence_date IS DISTINCT FROM p.due_date
+                        OR tc.occurrence_time IS DISTINCT FROM p.due_time
+                      )
+                      AND NOT (${hasNewerSameOccurrenceCompletionOrSkip})
+                    )
+                    OR (${isCurrentTaskCompletion})
+                  )
+                END
               )
               ${completionCursorFilter}
             ORDER BY tc.completed_at DESC, tc.id DESC

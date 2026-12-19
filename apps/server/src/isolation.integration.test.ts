@@ -349,15 +349,16 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
     });
 
     // Completed tasks (2 completions so Alice has a real pagination cursor on /views/completed).
-    const aliceCompletedTask = await asAlice<TaskDto>('POST', '/tasks', {
+    const aliceCompletedTaskCreated = await asAlice<TaskDto>('POST', '/tasks', {
       listId: alice.inboxId,
       title: `Alice Completed ${ALICE_SECRET}`,
     });
-    const comp1 = await asAlice<{ completion: { id: string } }>(
+    const comp1 = await asAlice<{ task: TaskDto; completion: { id: string } }>(
       'POST',
-      `/tasks/${aliceCompletedTask.id}/complete`,
-      { version: aliceCompletedTask.version },
+      `/tasks/${aliceCompletedTaskCreated.id}/complete`,
+      { version: aliceCompletedTaskCreated.version },
     );
+    const aliceCompletedTask = comp1.task;
     const aliceCompletedTask2 = await asAlice<TaskDto>('POST', '/tasks', {
       listId: alice.inboxId,
       title: `Alice Completed 2 ${ALICE_SECRET}`,
@@ -967,6 +968,51 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
         });
         expect(res.status).toBe(404);
         expect(res.json).toEqual({ error: 'not_found' });
+      },
+    },
+    {
+      route: 'POST /api/v1/tasks/:id/reopen',
+      run: async ({ fixture, request }) => {
+        // Send Alice's exact completed task version to prove 404 is isolation, not version check.
+        const res = await request('POST', `/api/v1/tasks/${fixture.aliceCompletedTask.id}/reopen`, {
+          body: { version: fixture.aliceCompletedTask.version },
+        });
+        expect(res.status).toBe(404);
+        expect(res.json).toEqual({ error: 'not_found' });
+
+        const [aliceTaskAfter] = await sql<{ status: string; version: number }[]>`
+          SELECT status, version FROM tasks WHERE id = ${fixture.aliceCompletedTask.id}
+        `;
+        expect(aliceTaskAfter).toEqual({
+          status: 'completed',
+          version: fixture.aliceCompletedTask.version,
+        });
+        const [aliceCompletionsAfter] = await sql<{ count: number }[]>`
+          SELECT count(*)::int AS count FROM task_completions WHERE task_id = ${fixture.aliceCompletedTask.id}
+        `;
+        expect(aliceCompletionsAfter?.count).toBe(1);
+      },
+    },
+    {
+      route: 'POST /api/v1/tasks/:id/duplicate',
+      run: async ({ fixture, request }) => {
+        const foreignSource = await request(
+          'POST',
+          `/api/v1/tasks/${fixture.aliceOpenTask.id}/duplicate`,
+          { body: {} },
+        );
+        expect(foreignSource.status).toBe(404);
+        expect(foreignSource.json).toEqual({ error: 'not_found' });
+
+        // Bob supplying Alice's task ID as the client idempotency ID on Bob's own task must return
+        // 404 (never 409 id_conflict or 500) and leave both Alice's and Bob's tasks untouched.
+        const foreignClientId = await request(
+          'POST',
+          `/api/v1/tasks/${fixture.bobTask.id}/duplicate`,
+          { body: { id: fixture.aliceOpenTask.id } },
+        );
+        expect(foreignClientId.status).toBe(404);
+        expect(foreignClientId.json).toEqual({ error: 'not_found' });
       },
     },
 
