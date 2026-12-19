@@ -100,10 +100,59 @@ let
       }) != [ ]
     ) (builtins.fromJSON (builtins.readFile ../../apps/server/src/secret-variables.json));
 
-    "the _FILE variant of a secret is accepted in settings" =
+    "the _FILE variants of secrets in settings are wired through systemd LoadCredential" =
+      let
+        configured = evalWith {
+          settings = {
+            DATABASE_URL_FILE = "/run/secrets/database-url";
+            BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/run/secrets/oidc-client-secret";
+          };
+          push.vapidPrivateKeyFile = "/run/secrets/vapid-private.key";
+        };
+      in
+      failedAssertions configured == [ ]
+      &&
+        configured.systemd.services.brinketask.serviceConfig.LoadCredential == [
+          "vapid-private-key:/run/secrets/vapid-private.key"
+          "database-url:/run/secrets/database-url"
+          "oidc-client-secret:/run/secrets/oidc-client-secret"
+        ]
+      &&
+        configured.systemd.services.brinketask.environment.DATABASE_URL_FILE
+        == "/run/credentials/brinketask.service/database-url"
+      &&
+        configured.systemd.services.brinketask.environment.BRINKETASK_OIDC_CLIENT_SECRET_FILE
+        == "/run/credentials/brinketask.service/oidc-client-secret"
+      &&
+        configured.systemd.services.brinketask.environment.BRINKETASK_VAPID_PRIVATE_KEY_FILE
+        == "/run/credentials/brinketask.service/vapid-private-key";
+
+    "the _FILE variants of secrets in settings reject path literals, store paths and relative paths" =
       failedAssertions (evalWith {
-        settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/run/secrets/oidc-client-secret";
-      }) == [ ];
+        settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE = ./module-eval.nix;
+      }) != [ ]
+      &&
+        failedAssertions (evalWith {
+          settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE = "${./module-eval.nix}";
+        }) != [ ]
+      &&
+        failedAssertions (evalWith {
+          settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE = "oidc-client-secret";
+        }) != [ ]
+      &&
+        failedAssertions (evalWith {
+          settings.DATABASE_URL_FILE = ./module-eval.nix;
+        }) != [ ]
+      &&
+        failedAssertions (evalWith {
+          settings.DATABASE_URL_FILE = "database-url";
+        }) != [ ];
+
+    "DATABASE_URL_FILE cannot be combined with database.createLocally" =
+      failedAssertions (evalWith {
+        database.createLocally = true;
+        settings.DATABASE_URL_FILE = "/run/secrets/database-url";
+      }) != [ ];
 
     "scheduler.enable defaults to true and can be disabled" =
       accepted.systemd.services.brinketask.environment.BRINKETASK_SCHEDULER == "true"
