@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# End-to-end OIDC login test against the test environment (not run in CI). Starts (or updates)
-# the environment with up.sh, seeds it with seed.sh, then runs the Playwright tests in
-# dev/testenv/e2e/ with Chromium from nixpkgs:
-#   - alice (group brinketask) signs in through Pocket ID: /api/v1/me answers 200, the session
-#     cookie is __Host-, HttpOnly, Secure, SameSite=Lax, Path=/ without Domain; she signs out;
-#   - bob (no group) gets 403 and no session.
+# End-to-end Playwright suite against the test environment (not run in CI). Starts (or updates)
+# the environment with up.sh, seeds it with seed.sh, builds web assets for the fixed-clock server
+# harness, then runs the Playwright specs in dev/testenv/e2e/ with Chromium from nixpkgs:
+#   - OIDC login (alice in group brinketask -> 302 + __Host- cookie + sign out; bob -> 403);
+#   - Main flows (organization, task detail, quick add, search, shortcuts, trash/restore/undo,
+#     Completed, preferences + zone notice, notification settings + test push, smart lists across
+#     midnight with both live zone rollover and the createApp({ nowInstant }) server clock hook).
 # Finally it checks the database: exactly 1 user (alice) and 1 Inbox, and no user for bob.
-# Not destructive: data is kept, so it can run repeatedly (the counts must stay the same).
+# Not destructive: data is kept and each spec cleans up its records so repeated runs stay clean.
 #
 # Usage: e2e.sh [--skip-build]   (--skip-build is passed to up.sh)
 # Outside `nix develop` it re-runs itself inside the flake's devShell (Node.js, pnpm, browsers).
@@ -46,6 +47,8 @@ location=$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 10 "$APP_LOCAL/a
 
 log "installing the workspace dependencies (pnpm install --frozen-lockfile)"
 (cd "$REPO_ROOT" && pnpm install --frozen-lockfile --silent)
+log "building the web assets for the fixed-clock server harness"
+(cd "$REPO_ROOT" && pnpm --filter @brinketask/web build)
 log "type-checking the e2e tests"
 (cd "$REPO_ROOT" && pnpm exec tsc -p dev/testenv/e2e)
 
