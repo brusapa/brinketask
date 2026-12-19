@@ -50,12 +50,12 @@ dockerTools.buildLayeredImage {
       StartPeriod = 15000000000;
       Retries = 3;
     };
-    # Omit org.opencontainers.image.licenses until a license is decided (see DECISIONS.md).
     Labels = {
       "org.opencontainers.image.title" = "BrinkeTask";
       "org.opencontainers.image.description" = brinketask.meta.description;
       "org.opencontainers.image.source" = brinketask.meta.homepage;
       "org.opencontainers.image.version" = brinketask.version;
+      "org.opencontainers.image.licenses" = "AGPL-3.0-or-later";
     }
     // lib.optionalAttrs (revision != null) {
       "org.opencontainers.image.revision" = revision;

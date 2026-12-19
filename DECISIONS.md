@@ -61,7 +61,8 @@
   - Real offline arrives with the mobile app.
 - **Database:** Postgres.
 - **Backend language:** TypeScript. TS monorepo: web in React, server in Node, and mobile with Expo later. Domain logic (recurrence, validations) is shared in a common package.
-- **Repository and license:** pending, to be discussed later.
+- **Repository and license:** public repository `brusapa/brinketask`; license **AGPL-3.0-or-later** (decided 2026-12-19,
+  before the v0.1.0 release). The app must link to its source code for network users (AGPL section 13).
 - **Backups:** they will be done, but later. Left out of the MVP, without blocking their inclusion (NixOS module and compose).
 - **Target server:** NixOS 26.11 stable. The flake uses `nixpkgs` at `nixos-26.11` as an input and the module must evaluate against that version.
 
