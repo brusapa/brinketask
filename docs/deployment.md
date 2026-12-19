@@ -211,20 +211,72 @@ proxy in front of it:
 - **WebSockets are NOT needed:** BrinkeTask uses standard HTTP/1.1 or HTTP/2 REST calls and
   outbound HTTPS Web Push. No WebSocket `Upgrade` proxying rules are required.
 
+### HTTP security headers (app vs. reverse proxy)
+
+BrinkeTask sets a baseline set of HTTP security headers on **every** response (SPA pages and static
+assets, `/api/*`, `/auth/*`, `/sw.js`, 404s, and 500s):
+
+| Header | Value sent by BrinkeTask |
+| --- | --- |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `no-referrer` |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+| `Permissions-Policy` | `accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), serial=(), usb=()` |
+| `X-Frame-Options` | `DENY` |
+| `Cache-Control` | `no-store` on all `/api/*` and `/auth/*` responses; `no-cache` on `/sw.js` |
+
+Notes on the app's CSP:
+
+- **`script-src 'self'`** allows no `'unsafe-inline'`, no `'unsafe-eval'`, and no per-request
+  nonces (preserving static SPA caching).
+- **`style-src 'self' 'unsafe-inline'`** is required because Radix UI Dialog/Sheet scroll locking
+  (`react-remove-scroll-bar` / `react-style-singleton`) injects a `<style>` element with runtime
+  scrollbar measurements, and standalone `/auth/*` error pages embed a `<style>` block.
+- **`connect-src 'self'`** is sufficient for Web Push: browser push endpoints are contacted
+  server-side by BrinkeTask (`WebPushProvider`), `PushManager.subscribe()` is handled by the
+  browser outside page CSP, and the Service Worker only calls same-origin `/api/v1/notification-*`
+  endpoints.
+- **`form-action 'self'`** is sufficient for OIDC login because sign-in uses a GET link navigation
+  (`/auth/login`) and sign-out uses a same-origin `fetch('/auth/logout')`.
+
+What the reverse proxy **must add**:
+
+- **`Strict-Transport-Security` (HSTS):** BrinkeTask listens on plain HTTP and intentionally does
+  **not** send `Strict-Transport-Security` (HSTS must only be emitted by the TLS-terminating layer).
+  Configure HSTS on your reverse proxy — for example
+  `Strict-Transport-Security: max-age=31536000` (add `; includeSubDomains` only if every subdomain
+  under that host serves HTTPS).
+
+What the reverse proxy **must not override or strip**:
+
+- **Do not add, replace, or strip** `Content-Security-Policy`, `X-Content-Type-Options`,
+  `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, or `X-Frame-Options`.
+  Browsers enforce the **intersection** of duplicate `Content-Security-Policy` headers, so a
+  generic proxy-level CSP can break Service Worker registration, Radix dialogs, or API calls.
+- **Do not override `Cache-Control`** on `/api/*`, `/auth/*` (must remain `no-store` so user data
+  and OIDC callbacks are never cached), or `/sw.js` (must remain `no-cache` so browsers revalidate
+  Service Worker updates).
+- **Do not strip or rewrite the request `Origin` header** (required for same-origin CSRF checks).
+
 ### Caddy (minimal)
 
 Caddy automatically obtains TLS certificates and sets `X-Forwarded-For`, `X-Forwarded-Proto`, and
-`X-Forwarded-Host`:
+`X-Forwarded-Host`. Add HSTS on the HTTPS vhost and let BrinkeTask's own security headers pass
+through untouched:
 
 ```caddyfile
 tasks.example.com {
+    header Strict-Transport-Security "max-age=31536000"
     reverse_proxy 127.0.0.1:8080
 }
 ```
 
 ### nginx (minimal)
 
-Standalone `nginx` virtual host (assuming TLS certificates are already provisioned):
+Standalone `nginx` virtual host (assuming TLS certificates are already provisioned). Add HSTS at
+the TLS proxy with `always` (so error responses also carry HSTS) and do not override BrinkeTask's
+`Content-Security-Policy` or `Cache-Control` headers:
 
 ```nginx
 server {
@@ -234,6 +286,8 @@ server {
 
     ssl_certificate     /etc/letsencrypt/live/tasks.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/tasks.example.com/privkey.pem;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
 
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -247,7 +301,8 @@ server {
 ```
 
 On NixOS, `services.nginx.recommendedProxySettings = true` sets `Host`, `X-Forwarded-Proto`,
-`X-Forwarded-Host`, and `X-Forwarded-For` automatically (see the NixOS example below).
+`X-Forwarded-Host`, and `X-Forwarded-For` automatically (see the NixOS example below, including
+`extraConfig` for HSTS).
 
 ---
 
@@ -330,6 +385,9 @@ file permissions:
             virtualHosts."tasks.example.com" = {
               enableACME = true;
               forceSSL = true;
+              extraConfig = ''
+                add_header Strict-Transport-Security "max-age=31536000" always;
+              '';
               locations."/".proxyPass = "http://127.0.0.1:8080";
             };
           };
