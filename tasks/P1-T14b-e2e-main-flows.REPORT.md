@@ -5,25 +5,26 @@ Branch: `p1/e2e-main-flows`
 ## What was built
 
 ### 1. Playwright E2E suite (`dev/testenv/e2e/`)
-- **`dev/testenv/e2e/helpers.ts`** & **`dev/testenv/e2e/login.spec.ts`**:
-  - Extracted shared real-OIDC Pocket ID helpers (`signInToPocketId`, `loginToApp`, `loginAsAlice`), authenticated API helpers, `CleanupTracker` (so repeated non-destructive runs leave Alice's workspace and preferences clean), and `findMidnightZonePair` (deterministic safe-margin civil-midnight zone pairs for the live Podman container).
-  - `loginAsAlice` performs one real OIDC login per Playwright worker and injects only `__Host-brinketask-session` into each spec's fresh `BrowserContext` (clean `localStorage`, `timezoneId`, and `page.clock`) so the suite stays well below Pocket ID's `/api/one-time-access-token/` rate limit across consecutive runs, while `login.spec.ts` exercises a full fresh OIDC login + cookie attribute verification + sign-out for `alice` and `403 Access denied` (no session, no DB user) for `bob`.
-  - Redacted `sessionSetCookie` error diagnostics so raw `Set-Cookie` headers are never printed on failure (`docs/CONVENTIONS.md §7`).
-- **`apps/server/src/test/e2e-clock-server.ts`** & **`dev/testenv/e2e/midnight-clock.spec.ts`** (server clock test hook):
+- **`dev/testenv/e2e/helpers.ts`**, **`dev/testenv/e2e/alice-login-helper.mjs`**, & **`dev/testenv/e2e/login.spec.ts`**:
+  - Extracted shared real-OIDC Pocket ID helpers (`signInToPocketId`, `loginToApp`, `loginAsAlice`), authenticated API helpers, `CleanupTracker` (snapshots Alice's pre-existing profile preferences before the first mutation, restores them using the latest `version`, accepts `404` only for resources a spec intentionally deleted, attempts every cleanup step, and throws an aggregated error on any unexpected status or request failure), and `findMidnightZonePair` / `addCivilDays` using `Temporal.PlainDate` + `Temporal.Instant` (no `Date` calendar arithmetic).
+  - `aliceSessionCookie` (worker-scoped fixture backed by `alice-login-helper.mjs` in an isolated child process outside Playwright's artifact recorder) performs one real OIDC login per worker and injects only `__Host-brinketask-session` into each spec's fresh `BrowserContext`, keeping retained traces/screenshots/video completely free of credential-bearing `/lc/<code>` navigations while staying well below Pocket ID's one-time-token rate limit.
+  - `login.spec.ts` disables retained browser artifacts (`trace`/`screenshot`/`video: 'off'`) while exercising fresh OIDC login + cookie attribute verification + sign-out for `alice` and `403 Access denied` (no session, no DB user) for `bob`. `signInToPocketId` catches navigation/redemption errors, leaves any partial login page (`about:blank`), and raises sanitized errors without the original URL or cause; `sessionSetCookie` never interpolates raw `Set-Cookie` headers (`docs/CONVENTIONS.md §7`).
+- **`apps/server/src/test/e2e-clock-server.ts`**, **`dev/testenv/e2e/clock-harness.ts`**, & **`dev/testenv/e2e/midnight-clock.spec.ts`** (server clock test hook):
   - **Existing server clock hook documented:** `apps/server/src/main.ts` does not expose a runtime clock override; the existing server clock injection hook is `createApp({ nowInstant })` together with `ReminderScheduler({ now })`.
-  - Added test-only `apps/server/src/test/e2e-clock-server.ts` (never imported by `src/main.ts` or bundled into `dist/main.js` / OCI images) that runs `createApp({ nowInstant })` against a throwaway PostgreSQL 18 cluster, the built `apps/web/dist` SPA, `FakeIdp`, and `FakePushServer`, controlled via JSON lines on `stdin` (`setNow`, `authorize`, `runSchedulerTick`, `getPushPayloads`, `resetPush`).
+  - Added test-only `apps/server/src/test/e2e-clock-server.ts` (never imported by `src/main.ts` or bundled into `dist/main.js` / OCI images) and shared `dev/testenv/e2e/clock-harness.ts` running `createApp({ nowInstant })` against a throwaway PostgreSQL 18 cluster, the built `apps/web/dist` SPA, `FakeIdp`, and `FakePushServer`, controlled via JSON lines on `stdin` (`setNow`, `authorize`, `runSchedulerTick`, `getPushPayloads`, `resetPush`).
   - `midnight-clock.spec.ts` synchronizes Playwright's `page.clock` API with the server's `nowInstant` hook to advance `Europe/Madrid` from `2026-06-15 23:55` to `2026-06-16 00:05` across midnight (verifying Today, Overdue, Tomorrow, Next 7 Days, and dated subtasks with parent references), then exercises a subscribed device, `Send test notification` (`Attempted 1, accepted 1, failed 0, gone 0.` with RFC 8291 `aes128gcm` payload decryption), a scheduled reminder delivery tick, and the Settings Notification Report (`Pass · 1 of 1 eligible (100%)`).
 - **Live Podman pod specs (`http://localhost:8080` + Pocket ID `http://localhost:1411`):**
   - `dev/testenv/e2e/organization.spec.ts`: folder/list/tag CRUD, Inbox immutability, keyboard `Move up` and pointer `dragTo` reordering, task move between lists via detail panel, folder delete detaching lists, list delete soft-deleting tasks, and tag delete detaching from tasks.
-  - `dev/testenv/e2e/tasks-detail.spec.ts`: fixed Playwright clock; title, description, priority, `allday` vs `datetime` dates, pinned IANA time zone, recurrence editor (Monthly day 31, Custom interval/weekdays/count, preview, `Skip occurrence`), reminders (add, remove, 5-reminder cap, date-type change warnings, clearing date removes recurrence & reminders), optimistic-concurrency `409` reload, subtasks & checklist display, and non-recurring parent "Complete subtasks too?" `No`/`Yes` prompt.
+  - `dev/testenv/e2e/tasks-detail.spec.ts`: fixed Playwright clock for title, description, priority, `allday` vs `datetime` dates, pinned IANA time zone, recurrence editor (Monthly day 31, Custom interval/weekdays/count + exact saved `BYDAY=MO,WE`, preview), reminders (add, remove, 5-reminder cap, date-type change warnings, clearing date removes recurrence & reminders), optimistic-concurrency `409` reload, subtasks & checklist display, and non-recurring parent "Complete subtasks too?" `No`/`Yes` prompt; plus a dedicated fixed-server-clock test via `ClockHarness` (`2026-06-15T10:00:00Z`) exercising `Skip occurrence` and asserting the exact next occurrence (`2027-02-08`), `open` status, `occurrenceCount = 1`, and saved `BYDAY=MO,WE` weekdays independent of the real date.
   - `dev/testenv/e2e/quick-add-search-shortcuts.spec.ts`: fixed Playwright clock (`2026-06-15T10:00:00Z`); Quick Add chips (`#tag`, `!high`, `^List`, `tomorrow 14:30`), dismissing a chip restores raw text, list override, unknown tokens remain plain text; Search across title, description, and checklist; keyboard shortcuts (`/`, `Esc`, `ArrowDown`, `ArrowUp`).
   - `dev/testenv/e2e/trash-restore-undo-completed.spec.ts`: Undo complete (non-recurring and recurring with `Next: <date>` toast), Completed view (one-off + recurring badge + opening detail), soft-delete (trash) + Undo restore (`POST /api/v1/tasks/:id/restore`), and `404` / "Task not found." after deletion.
-  - `dev/testenv/e2e/preferences-notifications.spec.ts`: browser time zone notice (`Switch to America/New_York?` with `Keep` persistence across reload and `Switch`), Preferences (time zone, week start, date format, 12h/24h clock, default all-day reminder time, System/Light/Dark theme), Notification settings, live `Send test notification`, and Notification Report range switching.
+  - `dev/testenv/e2e/preferences-notifications.spec.ts`: browser time zone notice (`Switch to America/New_York?` with `Keep` persistence across reload and `Switch`), Preferences (time zone, week start, date format, 12h/24h clock, default all-day reminder time, System/Light/Dark theme), Notification settings controls (without sending a live test push to existing devices; actual push send + payload verification lives in `midnight-clock.spec.ts`), and Notification Report range switching.
   - `dev/testenv/e2e/smart-lists-live.spec.ts`: Today (Overdue + Today), Tomorrow, Next 7 Days, priority sort, dated subtasks with parent references, and civil midnight rollover across a profile time zone transition on the live Podman pod.
 - **`dev/testenv/e2e.sh`** & **`dev/testenv/README.md`**: updated `e2e.sh` to build `apps/web` for the clock harness before running Playwright and documented the full E2E suite and `createApp({ nowInstant })` clock hook in `dev/testenv/README.md`.
 
-### 2. Automated test gap closed
+### 2. Automated test gaps closed
 - Added the `Tomorrow` smart list view to `apps/web/src/audit-fixture.test-data.ts`, `apps/web/src/accessibility.test.tsx` (light & dark jsdom axe-core audits, bringing `apps/web` to 271 tests), and `apps/web/scripts/accessibility.mjs` (Chromium contrast + >= 24 px target audit across light/dark themes and 1280/390 px viewports).
+- Added a targeted PostgreSQL integration test in `apps/server/src/tasks/tasks.integration.test.ts` covering SPEC §5.5 `trigger_type` (`time` | `location` | `wifi` schema support, `23514` constraint rejection for unsupported values, API time-only input rejection, clean task reads, and time-only `reminder_jobs` scheduling on task and zone updates; bringing `apps/server` to 414 tests).
 
 ## Section 8 gap audit (SPEC-MVP.md §5, §8, and §9 Phase 1b exit)
 
@@ -39,13 +40,14 @@ Branch: `p1/e2e-main-flows`
 | §5.3 | Three date modes, civil date + wall-clock + optional pinned IANA zone, `due_at`, floating default, DST nonexistent (`compatible`) & ambiguous (first instant), profile zone default `Europe/Madrid`, browser zone notice ("Switch to <zone>?"), zone change recalculating pending floating jobs, per-user prefs (week start, date format, 24 h, default all-day reminder 06:00) | `packages/core/src/dates.test.ts`, `time-zone.test.ts`, `smart-lists.test.ts`, `apps/server/src/tasks/preferences.integration.test.ts`, `views.integration.test.ts`, `apps/web/src/Preferences.test.tsx`, `Workspace.test.tsx`, `dev/testenv/e2e/preferences-notifications.spec.ts`, `tasks-detail.spec.ts`, `midnight-clock.spec.ts` | Covered |
 | §5.4 | TickTick recurrence (single row, append-only `task_completions`, advance date, uncheck checklist & reopen/shift subtasks, `repeat_from=due\|completion`, overdue jump, `COUNT`/`UNTIL`, Day 31 clamping without drift, presets + custom editor, rule edit restarts series, series end completes task, Undo complete with version guard & `reverted` log, Skip occurrence, Completed excludes skips & reverted) | `packages/core/src/rrule.test.ts` (94), `recurrence.test.ts` (98), `apps/server/src/tasks/tasks.integration.test.ts`, `views.integration.test.ts`, `apps/web/src/Workspace.test.tsx`, `dev/testenv/e2e/tasks-detail.spec.ts`, `trash-restore-undo-completed.spec.ts` | Covered |
 | §5.5 | Multiple reminders (max 5 under row lock), datetime & all-day types, civil-day `fire_at` + DST, date-type change rules, 3 retries with backoff, 404/410 revocation, snooze (+10 m, +1 h, Tomorrow) from notification & app with cross-device idempotency & stale no-op, atomic cancel/reschedule, 1 h late-delivery cutoff | `packages/core/src/reminders.test.ts` (25), `apps/server/src/tasks/tasks.integration.test.ts`, `reminder-jobs.test.ts`, `scheduler/scheduler-push.integration.test.ts` (23), `apps/web/src/Workspace.test.tsx`, `dev/testenv/e2e/tasks-detail.spec.ts`, `midnight-clock.spec.ts` | Covered |
+| §5.5 | Schema supports `trigger_type` = `time` \| `location` \| `wifi` (only `time` implemented) | Schema constraints `reminders_trigger_type_check` & `reminders_time_trigger_xor_check` (`apps/server/src/db/schema.ts`), response schema (`packages/core/src/task-schemas.ts`), time-only scheduling (`apps/server/src/tasks/reminder-jobs.ts`), and targeted integration test in `apps/server/src/tasks/tasks.integration.test.ts` (verifies `time`/`location`/`wifi` storage, `23514` check rejection of other values, API `unknown_field` rejection of non-time inputs, clean task reads, and 0 scheduled jobs for `location`/`wifi` on task and zone updates) | Covered |
 | §5.6 | Service Worker + VAPID, multi-device subscriptions, purge on 404/410, click opens task + telemetry, action buttons (full & compact 2), cookie-free atomic action token invalidating siblings, stable `tag`, Settings (permission, devices, Send test notification), delivery log, notification report + < 60 s latency SLA | `apps/server/src/push/outbound-policy.test.ts` (73), `web-push-provider.test.ts`, `notification-report.integration.test.ts` (9), `scheduler/scheduler-push.integration.test.ts`, `apps/web/src/sw/logic.test.ts` (25), `sw/worker.test.ts` (5), `Settings.test.tsx`, `Workspace.push.test.tsx`, `NotificationReport.test.tsx`, `dev/testenv/e2e/preferences-notifications.spec.ts`, `midnight-clock.spec.ts` | Covered |
 | §5.7 | 3-column desktop + stacked mobile layout; Smart lists (Today w/ Overdue, Tomorrow, Next 7 Days grouped by day, Inbox, Completed); Tag view; manual/date/priority sort | `packages/core/src/smart-lists.test.ts` (33), `apps/server/src/tasks/views.integration.test.ts` (7), `apps/web/src/Workspace.test.tsx`, `accessibility.test.tsx`, `scripts/accessibility.mjs`, `dev/testenv/e2e/smart-lists-live.spec.ts`, `midnight-clock.spec.ts`, `trash-restore-undo-completed.spec.ts` | Covered |
 | §5.7 | Quick add (`#tag`, `!prio`, `^List`, bounded English date grammar, dismissible chips, unknown tokens stay text, `en` parser in `core`) | `packages/core/src/quick-add/parser.test.ts` (128), `apps/web/src/Workspace.test.tsx`, `dev/testenv/e2e/quick-add-search-shortcuts.spec.ts` | Covered |
 | §5.7 | Search across title, description, and checklist (Postgres FTS + trigrams) with list and date | `packages/core/src/search-schemas.test.ts`, `apps/server/src/tasks/search.integration.test.ts` (7), `apps/web/src/Search.test.tsx`, `Workspace.test.tsx`, `dev/testenv/e2e/quick-add-search-shortcuts.spec.ts` | Covered |
 | §5.7 | Keyboard shortcuts: `N`/`Q` new task, `/` search, `Esc` close panel, arrows to navigate | `/`, `Esc`, `ArrowDown`/`ArrowUp`: `apps/web/src/Workspace.test.tsx`, `scripts/accessibility.mjs`, `dev/testenv/e2e/quick-add-search-shortcuts.spec.ts` | **Product gap (UI, follow-up PR):** `N` and `Q` global shortcuts to focus/open Quick Add are not yet implemented in `apps/web` |
 | §5.8 | Theme (System/Light/Dark), semantic tokens, ICU i18n catalog completeness (`en.json`, no hardcoded text, `Intl` dates/numbers), WCAG 2.2 AA (axe-core 0 critical/serious, keyboard nav, >= 24 px targets) | `apps/web/src/i18n/catalog.test.ts`, `accessibility.test.tsx` (30 tests incl. `Tomorrow`), `scripts/accessibility.mjs` (Chromium contrast + targets in both themes & viewports), `dev/testenv/e2e/preferences-notifications.spec.ts` | Covered (gap closed by adding `Tomorrow` view to axe-core audits) |
-| §8 | `core` exhaustive unit tests (fixed clock, tables); server Postgres integration + 2-user isolation on every endpoint; scheduler idempotency/restart/cancellation; Playwright E2E with fixed clock + Pocket ID; `nix flake check` | `packages/core` (595), `apps/server` (413 incl. 43-route router-enumerated `isolation.integration.test.ts`), `apps/web` (271 + Chromium `audit:a11y`), `dev/testenv/e2e/` (9 Playwright E2E tests), `nix flake check` (25 checks incl. `nixos` & `nixos-login`) | Covered |
+| §8 | `core` exhaustive unit tests (fixed clock, tables); server Postgres integration + 2-user isolation on every endpoint; scheduler idempotency/restart/cancellation; Playwright E2E with fixed clock + Pocket ID; `nix flake check` | `packages/core` (595), `apps/server` (414 incl. 43-route router-enumerated `isolation.integration.test.ts`), `apps/web` (271 + Chromium `audit:a11y`), `dev/testenv/e2e/` (10 Playwright E2E tests), `nix flake check` (25 checks incl. `nixos` & `nixos-login`) | Covered |
 
 *(Also noted from §3 / `docs/api.md`: automated `/api/v1/openapi.json` generation remains tracked as a separate follow-up.)*
 
@@ -55,24 +57,27 @@ Branch: `p1/e2e-main-flows`
 3. **Real-world screen-reader announcement timing, forced-colors/high-contrast mode, browser zoom/magnification, native picker internals across engines (Firefox / Safari / Android), and physical touch ergonomics.**
 4. **Phase 1b operational exit criterion (§9):** 2 weeks of real daily use without data loss, verifying in Settings -> Report that 100% of due notifications reach the provider in < 60 s and zero reminders go unseen.
 
-## Three consecutive `dev/testenv/e2e.sh` runs
+## Three consecutive `dev/testenv/e2e.sh` runs (post-review round 1)
 
-All three consecutive runs executed `dev/testenv/e2e.sh` back-to-back with zero flakiness and total runtime well under the 10-minute budget (46 s including fresh OCI image build + load on run 1; 27 s each on runs 2 and 3):
+*(Historical note: the initial submission ran 9 tests in 46 s / 27 s / 27 s. After PR #38 review round 1, the suite expanded to 10 tests by adding a dedicated fixed-server-clock recurrence `Skip occurrence` test in `tasks-detail.spec.ts`, isolating Alice's OIDC login helper outside Playwright's artifact recorder, snapshotting/restoring pre-existing preferences in `CleanupTracker`, and removing live push sending from `preferences-notifications.spec.ts`.)*
 
-### Run 1 (46 s total; Playwright 22.3 s)
+All three consecutive runs executed `dev/testenv/e2e.sh --skip-build` back-to-back (after a fresh full `dev/testenv/e2e.sh` build + load run that passed 10/10 in 52 s / Playwright 25.4 s) with zero flakiness and total runtime well under the 10-minute budget (32 s, 30 s, and 30 s):
+
+### Run 1 (32 s total; Playwright 26.5 s)
 ```text
-Running 9 tests using 1 worker
+Running 10 tests using 1 worker
 
-  ✓  1 …lice (in group brinketask) signs in, sees her name and signs out (869ms)
-  ✓  2 …e/login.spec.ts:65:1 › bob (in no group) gets 403 and no session (546ms)
-  ✓  3 …t (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.9s)
-  ✓  4 …ag CRUD, reorder (buttons + drag), move task and Inbox protection (4.5s)
-  ✓  5 … (Keep and Switch), preferences, theme, and notification settings (2.7s)
-  ✓  6 …search across title/description/checklist, and keyboard shortcuts (2.7s)
-  ✓  7 …row, Next 7 Days, sort, dated subtask) roll across civil midnight (1.3s)
-  ✓  8 …ecurrence editor, reminders, subtasks, checklist and 409 conflict (3.0s)
-  ✓  9 …complete, recurring undo, Completed view, soft-delete and restore (2.0s)
-  9 passed (22.3s)
+  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (696ms)
+  ✓   2 …/login.spec.ts:69:1 › bob (in no group) gets 403 and no session (461ms)
+  ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (4.0s)
+  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.3s)
+  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.7s)
+  ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.8s)
+  ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.4s)
+  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (3.0s)
+  ✓   9 …kip with injected server clock advances to exact next occurrence (3.2s)
+  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (2.0s)
+  10 passed (26.5s)
 PASS  exactly 1 user in the database
 PASS  the user is alice
 PASS  no user for bob
@@ -80,23 +85,24 @@ PASS  exactly 1 Inbox
 PASS  alice owns the Inbox
 
 All end-to-end checks passed.
-=== E2E RUN 1 FINISHED IN 46s ===
+=== E2E RUN 1 FINISHED IN 32s ===
 ```
 
-### Run 2 (27 s total; Playwright 22.5 s)
+### Run 2 (30 s total; Playwright 26.0 s)
 ```text
-Running 9 tests using 1 worker
+Running 10 tests using 1 worker
 
-  ✓  1 …lice (in group brinketask) signs in, sees her name and signs out (891ms)
-  ✓  2 …e/login.spec.ts:65:1 › bob (in no group) gets 403 and no session (568ms)
-  ✓  3 …t (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.9s)
-  ✓  4 …ag CRUD, reorder (buttons + drag), move task and Inbox protection (4.5s)
-  ✓  5 … (Keep and Switch), preferences, theme, and notification settings (2.6s)
-  ✓  6 …search across title/description/checklist, and keyboard shortcuts (2.8s)
-  ✓  7 …row, Next 7 Days, sort, dated subtask) roll across civil midnight (1.5s)
-  ✓  8 …ecurrence editor, reminders, subtasks, checklist and 409 conflict (3.0s)
-  ✓  9 …complete, recurring undo, Completed view, soft-delete and restore (1.9s)
-  9 passed (22.5s)
+  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (673ms)
+  ✓   2 …/login.spec.ts:69:1 › bob (in no group) gets 403 and no session (519ms)
+  ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.9s)
+  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.0s)
+  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.7s)
+  ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.9s)
+  ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.3s)
+  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (2.9s)
+  ✓   9 …kip with injected server clock advances to exact next occurrence (3.2s)
+  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (2.0s)
+  10 passed (26.0s)
 PASS  exactly 1 user in the database
 PASS  the user is alice
 PASS  no user for bob
@@ -104,23 +110,24 @@ PASS  exactly 1 Inbox
 PASS  alice owns the Inbox
 
 All end-to-end checks passed.
-=== E2E RUN 2 FINISHED IN 27s ===
+=== E2E RUN 2 FINISHED IN 30s ===
 ```
 
-### Run 3 (27 s total; Playwright 22.2 s)
+### Run 3 (30 s total; Playwright 25.8 s)
 ```text
-Running 9 tests using 1 worker
+Running 10 tests using 1 worker
 
-  ✓  1 …lice (in group brinketask) signs in, sees her name and signs out (875ms)
-  ✓  2 …e/login.spec.ts:65:1 › bob (in no group) gets 403 and no session (567ms)
-  ✓  3 …t (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.8s)
-  ✓  4 …ag CRUD, reorder (buttons + drag), move task and Inbox protection (4.4s)
-  ✓  5 … (Keep and Switch), preferences, theme, and notification settings (2.7s)
-  ✓  6 …search across title/description/checklist, and keyboard shortcuts (2.7s)
-  ✓  7 …row, Next 7 Days, sort, dated subtask) roll across civil midnight (1.3s)
-  ✓  8 …ecurrence editor, reminders, subtasks, checklist and 409 conflict (3.0s)
-  ✓  9 …complete, recurring undo, Completed view, soft-delete and restore (1.9s)
-  9 passed (22.2s)
+  ✓   1 …ice (in group brinketask) signs in, sees her name and signs out (721ms)
+  ✓   2 …/login.spec.ts:69:1 › bob (in no group) gets 403 and no session (476ms)
+  ✓   3 … (23:55 -> 00:05 Europe/Madrid), encrypted test push, and report (3.9s)
+  ✓   4 …g CRUD, reorder (buttons + drag), move task and Inbox protection (4.0s)
+  ✓   5 …(Keep and Switch), preferences, theme, and notification settings (1.7s)
+  ✓   6 …earch across title/description/checklist, and keyboard shortcuts (2.7s)
+  ✓   7 …ow, Next 7 Days, sort, dated subtask) roll across civil midnight (1.3s)
+  ✓   8 …currence editor, reminders, subtasks, checklist and 409 conflict (2.9s)
+  ✓   9 …kip with injected server clock advances to exact next occurrence (3.2s)
+  ✓  10 …omplete, recurring undo, Completed view, soft-delete and restore (2.0s)
+  10 passed (25.8s)
 PASS  exactly 1 user in the database
 PASS  the user is alice
 PASS  no user for bob
@@ -128,34 +135,43 @@ PASS  exactly 1 Inbox
 PASS  alice owns the Inbox
 
 All end-to-end checks passed.
-=== E2E RUN 3 FINISHED IN 27s ===
+=== E2E RUN 3 FINISHED IN 30s ===
 ```
+
+## Review fix round 1 (`reviews/PR38-r1-gpt.md`)
+
+All 4 `IMPORTANT` and 2 `MINOR` items were addressed:
+- **I-1 (`CleanupTracker` & `trackPreferences`):** `await cleanup.trackPreferences()` snapshots Alice's current profile (`timeZone`, `locale`, `weekStart`, `dateFormat`, `timeFormat24h`, `defaultAlldayReminderTime`, `theme`) before any mutation and restores those exact values using the latest profile `version`. `CleanupTracker.run()` executes every remaining cleanup step, collects unexpected HTTP statuses (accepting `404` only for resources explicitly marked via `allowAlreadyDeleted`) and request errors, and throws an aggregated error after the loop. Verified with negative controls: non-default preferences (`Asia/Tokyo`, week start `7`, `yyyy-MM-dd`, 12 h, `08:15`, `dark`) survived `preferences-notifications.spec.ts` and `smart-lists-live.spec.ts` intact, and simulated `500` / unexpected `404` delete responses were collected after running all remaining steps.
+- **I-2 (`preferences-notifications.spec.ts`):** Removed live clicking of `Send test notification` and the permissive regex assertion so routine live runs never send push notifications to existing subscriptions or alter subscription state; the live spec verifies the notification settings controls and Notification Report UI, while actual push delivery (`Attempted 1, accepted 1, failed 0, gone 0.` + decrypted RFC 8291 payload) stays isolated in `midnight-clock.spec.ts`.
+- **I-3 (`tasks-detail.spec.ts` recurrence Skip):** Extracted `ClockHarness` to `dev/testenv/e2e/clock-harness.ts`, removed the real-date-dependent Skip check from the live pod test, and added a fixed-server-clock test (`2026-06-15T10:00:00Z`) asserting the exact saved rule (`FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4`), `status === 'open'`, `dueDate === '2027-02-08'`, `dueTime === '09:30:00'`, `timeZone === 'America/New_York'`, `occurrenceCount === 1`, and updated UI due date `08/02/2027`.
+- **I-4 (`signInToPocketId` error & artifact hygiene):** Wrapped `page.goto` and redemption waiting in `try/catch` to navigate away (`about:blank`) and throw sanitized errors without the credential-bearing URL or original cause. Moved Alice's worker-level OIDC login to a standalone child process (`dev/testenv/e2e/alice-login-helper.mjs`) outside Playwright's artifact recorder and set `test.use({ trace: 'off', screenshot: 'off', video: 'off' })` in `login.spec.ts`. Verified with negative controls: aborted `/lc/*` navigation threw the exact sanitized message without URL or `cause`, and a forced failure after `loginAsAlice` produced a `trace.zip` containing zero Pocket ID or `/lc/` URLs.
+- **m-1 (SPEC §5.5 `trigger_type` audit + test):** Added an explicit SPEC §5.5 `trigger_type` row to the gap audit table above and a targeted PostgreSQL integration test in `apps/server/src/tasks/tasks.integration.test.ts`.
+- **m-2 (Temporal civil-day arithmetic):** Replaced `Date`-based civil-day arithmetic in `dev/testenv/e2e/helpers.ts` (`addCivilDays` and `formatCivilInZone`) with `Temporal.PlainDate.from(isoDate).add({ days }).toString()` and `Temporal.Instant.fromEpochMilliseconds(epochMs).toZonedDateTimeISO(timeZone)`, backed by `"ESNext.Temporal"` in `dev/testenv/e2e/tsconfig.json` and a guarded `temporal-polyfill/global` bootstrap for Node 24.
 
 ## Full verification
 
-All commands were executed inside `nix develop` (with a throwaway private-socket PostgreSQL 18 cluster for integration tests) and via `nix flake check`:
+All commands were executed inside `nix develop` (with a throwaway private-socket PostgreSQL 18 cluster for integration tests) and via Nix flake checks:
 
 - `pnpm typecheck`: passed (`packages/core`, `apps/server`, `apps/web`).
+- `pnpm exec tsc -p dev/testenv/e2e`: passed.
 - `pnpm lint`: passed (`eslint . && prettier --check .`, 0 errors/warnings).
 - `pnpm -r test` (with `BRINKETASK_TEST_DATABASE_URL`):
   - `packages/core`: 14 test files, 595 tests passed (0 failed, 0 skipped).
   - `apps/web`: 14 test files, 271 tests passed (0 failed, 0 skipped) — includes light & dark `Tomorrow` axe-core tests.
-  - `apps/server`: 27 test files, 413 tests passed (0 failed, 0 skipped).
-- `pnpm build`: passed (`packages/core`, `apps/server`, `apps/web`).
+  - `apps/server`: 27 test files, 414 tests passed (0 failed, 0 skipped) — includes SPEC §5.5 `trigger_type` schema & time-only scheduling test.
 - `pnpm --filter @brinketask/server exec drizzle-kit check`: passed (`Everything's fine`).
-- `pnpm --filter @brinketask/web audit:a11y`: passed (`Accessibility, contrast and target checks passed in both themes and viewports.`).
-- `nix fmt -- --fail-on-change`: passed (`formatted 10 files (0 changed)`).
-- `nix flake check --no-write-lock-file -L`: **`all checks passed!`** in `2m42s` (all 25 flake checks including `brinketask`, `quality`, `format`, `shellcheck`, `module-eval`, `nixos`, `nixos-login`).
-- `dev/testenv/e2e.sh` x3 consecutive runs: passed 3/3 (46 s, 27 s, 27 s).
+- `nix fmt -- --fail-on-change`: passed (`formatted 0 files (0 changed)`).
+- `nix build --no-link .#checks.x86_64-linux.quality .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L`: passed (typecheck, lint, unit + Postgres integration tests, build, Nix formatting, shellcheck, module eval).
+- `dev/testenv/e2e.sh` fresh build run (52 s; 10/10 passed in 25.4 s) + 3 consecutive `--skip-build` runs (32 s, 30 s, 30 s; 10/10 passed in 26.5 s, 26.0 s, 25.8 s).
 - `git diff --check origin/main...HEAD` and hygiene scan: clean.
 
 ## Self-review against `docs/CONVENTIONS.md`
 
 - [x] **Test-only scope:** Zero production server, core, web, schema, or NixOS module files were modified (`apps/server/src/test/e2e-clock-server.ts` is test-only and never imported by `src/main.ts`). Product gaps uncovered during the Section 8 audit are documented above for separate small PRs.
-- [x] **Auth & secrets hygiene (§4, §7):** Real OIDC login against Pocket ID (and `FakeIdp` in the clock harness) with zero auth bypass; API keys are read from `dev/testenv/.state/pocket-id-api-key` (never passed in `argv`); `login.spec.ts` no longer interpolates raw `Set-Cookie` headers in failure messages; `e2e-clock-server.ts` generates ephemeral VAPID/device keys in memory and binds only to loopback with `0700` temp dirs cleaned up on exit.
-- [x] **Clocks & determinism (§6, §11):** Fixed clocks via Playwright `page.clock` and the existing `createApp({ nowInstant })` hook; zero sleep-based synchronization (`waitForResponse` / auto-retrying assertions / deterministic `scheduler.tick()` only); every live-pod spec tracks and deletes its created records and restores Alice's preferences in `finally`; non-vacuous exact assertions throughout.
+- [x] **Auth & secrets hygiene (§4, §7):** Real OIDC login against Pocket ID (and `FakeIdp` in the clock harness) with zero auth bypass; API keys are read from `dev/testenv/.state/pocket-id-api-key` (never passed in `argv`); `signInToPocketId` sanitizes navigation/redemption errors without URL or cause; `login.spec.ts` disables retained browser artifacts and `alice-login-helper.mjs` runs outside Playwright's artifact recorder; `sessionSetCookie` never interpolates raw `Set-Cookie` headers; `e2e-clock-server.ts` generates ephemeral VAPID/device keys in memory and binds only to loopback with `0700` temp dirs cleaned up on exit.
+- [x] **Clocks & determinism (§6, §11):** Fixed clocks via Playwright `page.clock` and the existing `createApp({ nowInstant })` hook; Temporal civil-date math throughout `helpers.ts` (zero `Date` calendar arithmetic); zero sleep-based synchronization (`waitForResponse` / auto-retrying assertions / deterministic `scheduler.tick()` only); `CleanupTracker` snapshots and restores pre-existing preferences using the latest `version` and surfaces any cleanup failures after running all steps; non-vacuous exact assertions throughout.
 - [x] **Shell scripts (§9):** `dev/testenv/e2e.sh` passes `.#checks.x86_64-linux.shellcheck` cleanly.
-- [x] **Docs & report hygiene (§12):** `dev/testenv/README.md` updated to document the expanded suite and clock hook; `git diff --check` clean; diff scan confirms zero secrets, internal IPs, hostnames, usernames, personal emails, absolute paths, or local file URI links; `research/` and `spikes/` untouched; `pnpm-lock.yaml` unchanged so `nix/package.nix` `pnpmDeps` hash did not need updating.
+- [x] **Docs & report hygiene (§12):** `dev/testenv/README.md` updated to document the expanded suite, artifact-free login helper, and clock hook; `git diff --check` clean; diff scan confirms zero secrets, internal IPs, hostnames, usernames, personal emails, absolute paths, or local file URI links; `research/` and `spikes/` untouched; `pnpm-lock.yaml` unchanged so `nix/package.nix` `pnpmDeps` hash did not need updating.
 
 ## Commits
 
@@ -165,4 +181,10 @@ test(e2e): add Playwright main-flow specs with fixed clocks
 test(web): add Tomorrow view to jsdom and Chromium axe-core audits
 docs(testenv): document main-flow E2E specs and server clock test hook
 docs(tasks): add P1-T14b Playwright E2E and Section 8 gap audit report
+docs: add PR38 r1 GPT review
+test(e2e): harden cleanup snapshot, Temporal date math, and login artifact hygiene
+test(e2e): restrict live notification settings spec to controls
+test(e2e): run recurrence Skip against injected server clock
+test(server): cover SPEC 5.5 reminder trigger_type schema and time-only scheduling
+docs(testenv): update E2E guide and report for PR #38 review round 1
 ```

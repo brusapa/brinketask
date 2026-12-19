@@ -200,7 +200,8 @@ reuse the loaded image) and `seed.sh --no-links`, checks that `/auth/login` redi
 ID, builds `apps/web` for the fixed-clock server harness, type-checks `dev/testenv/e2e/`, and
 runs the Playwright suite in `dev/testenv/e2e/` with headless Chromium:
 
-- **`login.spec.ts`** (real OIDC login against Pocket ID):
+- **`login.spec.ts`** (real OIDC login against Pocket ID; disables retained trace/screenshot/video
+  artifacts because it navigates directly to single-use `/lc/<code>` URLs):
   - **alice**: requests a 16-minute one-time access token from the Pocket ID admin API (v2 issues
     6-character codes up to 15 minutes, which its code page does not submit when email login codes
     are disabled), redeems `/lc/<code>`, clicks **Sign in** in BrinkeTask and accepts consent if
@@ -211,17 +212,20 @@ runs the Playwright suite in `dev/testenv/e2e/` with headless Chromium:
   - **bob**: same flow; callback answers 403 with "Access denied", no session cookie is set and
     `/api/v1/me` answers 401.
 - **Main flow specs against the live Podman pod** (reuse one real OIDC login for `alice` per worker
-  by copying only `__Host-brinketask-session` into each spec's fresh `BrowserContext`, keeping
-  `localStorage`, `timezoneId`, and Playwright's `page.clock` isolated while staying below Pocket
-  ID's one-time-token rate limit; every spec cleans up its created records and restores Alice's
-  profile preferences in `finally`):
+  via a worker-scoped Playwright fixture backed by `alice-login-helper.mjs` in an isolated child
+  process — outside Playwright's artifact recorder so retained traces/screenshots/video never
+  contain the credential-bearing `/lc/<code>` navigation — copying only `__Host-brinketask-session`
+  into each spec's fresh `BrowserContext` while keeping `localStorage`, `timezoneId`, and
+  Playwright's `page.clock` isolated; every spec cleans up its created records and restores Alice's
+  snapshotted profile preferences in `finally`, surfacing any cleanup failures):
   - **`organization.spec.ts`**: folder, list, and tag CRUD; Inbox immutability; keyboard Move up
     and pointer drag reordering; moving tasks between lists; folder delete detaching lists and
     list delete soft-deleting tasks.
   - **`tasks-detail.spec.ts`**: priorities, all-day vs datetime dates, pinned time zone, recurrence
-    editor presets/custom/preview and skip occurrence, reminders (add, remove, 5-reminder cap,
+    editor presets/custom/preview (with saved weekdays), reminders (add, remove, 5-reminder cap,
     date-type change warnings), subtasks & checklist rendering, non-recurring parent "Complete
-    subtasks too?" Yes/No prompt, and optimistic-concurrency `409` reload.
+    subtasks too?" Yes/No prompt, optimistic-concurrency `409` reload, and a fixed-server-clock
+    `Skip occurrence` test asserting the exact next occurrence, open status, and saved weekdays.
   - **`quick-add-search-shortcuts.spec.ts`**: Playwright `page.clock` fixed clock for Quick Add
     chips (`#tag`, `!high`, `^List`, English dates), chip dismissal restoring text, unknown tokens
     staying text; Search across title, description, and checklist; keyboard shortcuts (`/`, `Esc`,
@@ -232,23 +236,27 @@ runs the Playwright suite in `dev/testenv/e2e/` with headless Chromium:
     deletion.
   - **`preferences-notifications.spec.ts`**: browser time zone notice (`Switch to America/New_York?`
     with both Keep persistence and Switch), Preferences (time zone, first day of week, date/time
-    format, default all-day reminder time, System/Light/Dark theme), Notification settings, live
-    `Send test notification`, and Notification Report range switching.
+    format, default all-day reminder time, System/Light/Dark theme), Notification settings controls
+    (without sending a live push to existing devices), and Notification Report range switching.
   - **`smart-lists-live.spec.ts`**: Today (Overdue + Today), Tomorrow, Next 7 Days, priority sort,
     dated subtasks with parent references, and civil midnight rollover across a profile time zone
     transition on the live Podman container.
-- **Fixed server clock hook (`midnight-clock.spec.ts`)**:
+- **Fixed server clock hook (`midnight-clock.spec.ts`, `tasks-detail.spec.ts`)**:
   - The production binary (`apps/server/src/main.ts`) does not expose a runtime clock override;
     the existing server clock injection hook is `createApp({ nowInstant })` (and
     `ReminderScheduler({ now })`).
   - `apps/server/src/test/e2e-clock-server.ts` (test-only, never imported by `main.ts` or bundled
     into production) boots `createApp({ nowInstant })` against a throwaway PostgreSQL 18 cluster,
     the built `apps/web/dist` SPA, `FakeIdp`, and `FakePushServer`, accepting JSON commands on
-    `stdin` to advance `nowInstant` and run deterministic scheduler ticks.
+    `stdin` to advance `nowInstant` and run deterministic scheduler ticks (wrapped by
+    `dev/testenv/e2e/clock-harness.ts`).
   - `midnight-clock.spec.ts` synchronizes Playwright's `page.clock` and the server's `nowInstant`
     hook to step `Europe/Madrid` from `2026-06-15 23:55` to `2026-06-16 00:05` across midnight in
     Today/Overdue/Tomorrow/Next 7 Days, then verifies an encrypted RFC 8291 test push, a scheduled
     reminder push, and the Settings Notification Report (`Pass · 1 of 1 eligible (100%)`).
+  - `tasks-detail.spec.ts` also uses `ClockHarness` to evaluate `Skip occurrence` against a fixed
+    server instant (`2026-06-15T10:00:00Z`) and assert the exact next occurrence, open status, and
+    saved weekdays without depending on the real system date.
 
 Afterwards `e2e.sh` checks the pod database through `podman exec`: exactly one user (alice, by
 issuer and Pocket ID user id), no user for bob, exactly one Inbox, owned by alice. The data is

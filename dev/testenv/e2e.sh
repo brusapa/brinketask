@@ -4,8 +4,9 @@
 # harness, then runs the Playwright specs in dev/testenv/e2e/ with Chromium from nixpkgs:
 #   - OIDC login (alice in group brinketask -> 302 + __Host- cookie + sign out; bob -> 403);
 #   - Main flows (organization, task detail, quick add, search, shortcuts, trash/restore/undo,
-#     Completed, preferences + zone notice, notification settings + test push, smart lists across
-#     midnight with both live zone rollover and the createApp({ nowInstant }) server clock hook).
+#     Completed, preferences + zone notice, notification settings controls, smart lists across
+#     midnight with both live zone rollover and the createApp({ nowInstant }) server clock hook
+#     covering midnight rollover, recurrence Skip, and isolated encrypted test push).
 # Finally it checks the database: exactly 1 user (alice) and 1 Inbox, and no user for bob.
 # Not destructive: data is kept and each spec cleans up its records so repeated runs stay clean.
 #
