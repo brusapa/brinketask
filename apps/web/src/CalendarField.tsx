@@ -20,7 +20,8 @@ export function CalendarField({
   change: (value: string) => void;
 }) {
   const { t } = useTranslation();
-  const [month, setMonth] = useState<Temporal.PlainDate>();
+  const [activeDate, setActiveDate] = useState<Temporal.PlainDate>();
+  const month = activeDate?.with({ day: 1 });
   const [editing, setEditing] = useState<{ text: string; iso: string }>();
   const toggle = useRef<HTMLButtonElement>(null);
   const selected = isValidIsoPlainDateString(value) ? Temporal.PlainDate.from(value) : undefined;
@@ -43,7 +44,7 @@ export function CalendarField({
     change(iso);
   }
   function close() {
-    setMonth(undefined);
+    setActiveDate(undefined);
     toggle.current?.focus();
   }
   return (
@@ -83,10 +84,8 @@ export function CalendarField({
           aria-label={t('prefs.calendar', { label })}
           aria-expanded={!!month}
           onClick={() =>
-            setMonth(
-              month
-                ? undefined
-                : (selected ?? Temporal.Now.plainDateISO(profile.timeZone)).with({ day: 1 }),
+            setActiveDate(
+              activeDate ? undefined : (selected ?? Temporal.Now.plainDateISO(profile.timeZone)),
             )
           }
         >
@@ -100,7 +99,7 @@ export function CalendarField({
               type="button"
               variant="ghost"
               aria-label={t('prefs.previous')}
-              onClick={() => setMonth(month.subtract({ months: 1 }))}
+              onClick={() => setActiveDate(month.subtract({ months: 1 }))}
             >
               <ChevronLeft />
             </Button>
@@ -111,7 +110,7 @@ export function CalendarField({
               type="button"
               variant="ghost"
               aria-label={t('prefs.next')}
-              onClick={() => setMonth(month.add({ months: 1 }))}
+              onClick={() => setActiveDate(month.add({ months: 1 }))}
             >
               <ChevronRight />
             </Button>
@@ -129,7 +128,7 @@ export function CalendarField({
                   type="button"
                   key={i}
                   className="h-8 min-w-6 px-0"
-                  autoFocus={day.day === (selected?.day ?? 1)}
+                  autoFocus={activeDate?.equals(day)}
                   style={
                     i === 0
                       ? { gridColumnStart: ((month.dayOfWeek - firstWeekday + 7) % 7) + 1 }

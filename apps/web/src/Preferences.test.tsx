@@ -67,6 +67,23 @@ it('starts the calendar on the preferred weekday and emits ISO dates', async () 
   expect(change).toHaveBeenCalledWith('2026-01-16');
   expect(toggle).toHaveFocus();
 });
+it('focuses today in the profile zone when an empty calendar opens', async () => {
+  const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
+  const now = Temporal.Instant.from('2026-01-15T23:30:00Z');
+  vi.spyOn(Temporal.Now, 'plainDateISO').mockImplementation((zone = 'UTC') =>
+    now.toZonedDateTimeISO(zone).toPlainDate(),
+  );
+  await mount(
+    <CalendarField
+      profile={{ ...profile, timeZone: 'Asia/Tokyo' }}
+      label="Due date"
+      value=""
+      change={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Choose Due date' }));
+  expect(screen.getByRole('button', { name: '16/01/2026' })).toHaveFocus();
+});
 it.each(['default', 'granted', 'denied'])(
   'shows inline notification controls for %s permission',
   async (permission) => {
