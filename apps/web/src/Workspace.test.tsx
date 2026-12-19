@@ -2572,3 +2572,33 @@ it('reopens a previously completed child with its stored version', async () => {
   ]);
   expect(screen.getByRole('checkbox', { name: 'Outline' })).not.toBeChecked();
 });
+
+it('keeps the parent breadcrumb destination open across a Today refresh', async () => {
+  const child = { ...other, parentId: task.id, parent: { id: task.id, title: task.title } };
+  const parent = { ...task, subtasks: [child] };
+  const reads = await workspace([], undefined, false, (path) => {
+    if (path === todayPath) return Response.json({ overdue: [], today: [child] });
+    if (path === taskPath) return Response.json(parent);
+  });
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(child.title));
+  clickButton('Back to ' + task.title);
+  await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue(task.title));
+  const start = reads.length;
+  showTab();
+  await waitFor(() => expect(reads.slice(start)).toContain(taskPath));
+  await waitFor(() => expect(screen.getByLabelText('Open ' + child.title)).toBeEnabled());
+  expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+});
+
+it('keeps a failed checklist addition editable for retry', async () => {
+  await workspace();
+  clickButton(task.title);
+  mutations.mockReturnValueOnce(Response.json({ error: 'failed' }, { status: 500 }));
+  const input = screen.getByLabelText('Add checklist item');
+  changeField('Add checklist item', 'Keep this draft');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByRole('alert');
+  expect(input).toHaveValue('Keep this draft');
+  expect(screen.queryByRole('checkbox', { name: 'Keep this draft' })).toBeNull();
+});

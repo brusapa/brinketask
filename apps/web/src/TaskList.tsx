@@ -84,6 +84,7 @@ export function TaskList({
   const loaded = loadedRevision === revision;
   const refreshing = loadedRevision !== undefined && !loaded;
   const [linkedTask, setLinkedTask] = useState(linked);
+  const linkedId = useRef(linked?.id);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, retry] = useState(0);
   const [selected, select] = useState<string | undefined>(linked?.id);
@@ -156,23 +157,25 @@ export function TaskList({
       : api.tasks(list.id, sort);
     request
       .then(async ({ tasks }) => {
-        let linkedId = linked?.id;
-        if (live && revision > 0 && linked && !tasks.some((row) => row.id === linked.id)) {
+        const detailId = linkedId.current;
+        let detail = linked;
+        if (live && revision > 0 && detailId && !tasks.some((row) => row.id === detailId)) {
           try {
-            const fresh = await api.get(linked.id);
-            const match = fresh.listId === list.id ? fresh : undefined;
-            linkedId = match?.id;
+            const fresh = await api.get(detailId);
+            const match = view || fresh.listId === list.id ? fresh : undefined;
+            detail = match;
             if (live) setLinkedTask(match);
           } catch (e) {
             if (!(e instanceof api.ApiError && e.kind === 'not_found')) throw e;
-            linkedId = undefined;
+            detail = undefined;
             if (live) setLinkedTask(undefined);
           }
         }
         if (live) {
           setRows(tasks);
           select((id) =>
-            id === linkedId ||
+            id === detail?.id ||
+            detail?.subtasks.some((child) => child.id === id) ||
             tasks.some((row) => row.id === id || row.subtasks.some((child) => child.id === id))
               ? id
               : undefined,
@@ -218,13 +221,26 @@ export function TaskList({
                 subtasks: row.subtasks.map((child) => (child.id === task.id ? task : child)),
               }
             : row;
-      setRows((prev) => prev.map(update));
+      setRows((prev) => prev.map(update).filter((row) => !view || row.status === 'open'));
+      if (view && task.status !== 'open') select((id) => (id === task.id ? undefined : id));
       setLinkedTask((prev) => prev && update(prev));
       return;
     }
     setLinkedTask((prev) => (prev?.id === task.id ? task : prev));
     if (search) return;
-    const visible = (view || task.listId === list.id) && task.status === 'open';
+    if (view) {
+      setRows((current) =>
+        current.flatMap((row) => {
+          if (row.id === task.id) return task.status === 'open' ? [{ ...row, ...task }] : [];
+          if (row.parentId !== task.id) return [row];
+          const child = task.subtasks.find((part) => part.id === row.id);
+          return child?.status === 'open' ? [{ ...row, ...child }] : [];
+        }),
+      );
+      if (task.status !== 'open') select((id) => (id === task.id ? undefined : id));
+      return;
+    }
+    const visible = task.listId === list.id && task.status === 'open';
     if (!visible) select((current) => (current === task.id ? undefined : current));
     setRows((prev) => {
       const next = prev.filter((r) => r.id !== task.id);
@@ -442,6 +458,7 @@ export function TaskList({
           busy={busy}
           expired={onExpired}
           open={(task) => {
+            linkedId.current = task.id;
             setLinkedTask(task);
             select(task.id);
           }}
@@ -498,7 +515,11 @@ export function TaskList({
         {loadedRevision !== undefined && !loadFailed ? (
           <>
             {(view ? groups : [{ heading: '', tasks: visibleRows }]).map((group) => {
-              const tasks = group.tasks.filter((row) => row.id !== completing);
+              const tasks = view
+                ? group.tasks.flatMap(
+                    (entry) => visibleRows.find((row) => row.id === entry.id) ?? [],
+                  )
+                : group.tasks;
               return (
                 <section key={group.heading} className="mb-5">
                   <h2
@@ -673,7 +694,10 @@ export function TaskList({
           snooze={(id, preset, original) => snooze(active, id, preset, original)}
           mobile={mobile}
           noticeHostRef={setNoticeHost}
-          parentTitle={containers.find((row) => row.id === active.parentId)?.title}
+          parentTitle={
+            containers.find((row) => row.id === active.parentId)?.title ??
+            (active as Partial<ViewTaskDto>).parent?.title
+          }
           openPart={(id) => {
             if (
               containers.some(
@@ -684,6 +708,7 @@ export function TaskList({
             else
               void run(async () => {
                 const parent = await api.get(id);
+                linkedId.current = parent.id;
                 setLinkedTask(parent);
                 select(parent.id);
               });
@@ -691,15 +716,20 @@ export function TaskList({
           changeParts={(preview, write, message, undo) => {
             void run(async () => {
               replace(preview);
-              let fresh: TaskDto;
               try {
                 await write();
-                fresh = await api.get(active.id);
-                replace(fresh);
               } catch (error) {
                 replace(active);
                 throw error;
               }
+              let fresh: TaskDto;
+              try {
+                fresh = await api.get(active.id);
+              } catch (error) {
+                invalidate();
+                throw error;
+              }
+              replace(fresh);
               notify({
                 text: message,
                 duration: undo ? 10000 : 3000,

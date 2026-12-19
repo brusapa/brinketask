@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { dueLabel } from './view-format';
 import type { Me, TaskDto, ChecklistItemDto, SubtaskDto } from '@brinketask/core';
@@ -24,13 +24,23 @@ function InlineText({
   value?: string;
   label: string;
   busy: boolean;
-  save: (text: string) => void;
+  save: (text: string, clear: () => void) => void;
 }) {
   const [draft, setDraft] = useState(value ?? '');
   const [editing, edit] = useState(false);
+  const rename = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (restoreFocus.current && !editing && !busy) {
+      rename.current?.focus();
+      restoreFocus.current = false;
+    }
+  }, [editing, busy]);
   if (value !== undefined && !editing)
     return (
       <Button
+        ref={rename}
+        disabled={busy}
         variant="ghost"
         className="min-w-0 flex-1 justify-start truncate px-1"
         aria-label={label}
@@ -57,13 +67,14 @@ function InlineText({
       onKeyDown={(e) => {
         if (e.key === 'Escape' && editing) {
           e.stopPropagation();
+          restoreFocus.current = true;
           edit(false);
         }
         if (e.key !== 'Enter' || e.nativeEvent.isComposing || busy || !draft.trim()) return;
         e.preventDefault();
-        if (draft.trim() !== value) save(draft.trim());
+        restoreFocus.current = editing;
+        if (draft.trim() !== value) save(draft.trim(), () => setDraft(''));
         edit(false);
-        setDraft('');
       }}
     />
   );
@@ -86,6 +97,22 @@ export function TaskParts({
   const recent = useRef(new Map<string, { id: string; version: number; until: number }>());
   const dragging = useRef<string | null>(null);
   const [line, setLine] = useState<number>();
+  const focusAfterMove = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!busy && focusAfterMove.current) {
+      focusAfterMove.current.focus();
+      focusAfterMove.current = null;
+    }
+  }, [busy, task.checklist]);
+  const openMenu = useRef<HTMLDetailsElement | null>(null);
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      const menu = openMenu.current;
+      if (menu && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    }
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, []);
   const items = task.checklist;
   const children = task.subtasks;
   function editItem(item: ChecklistItemDto, patch: { checked?: boolean; text?: string }) {
@@ -95,8 +122,9 @@ export function TaskParts({
       t('shell.saved'),
     );
   }
-  function reorder(from: number, to: number) {
+  function reorder(from: number, to: number, focus?: HTMLElement | null) {
     if (busy || from < 0 || to < 0 || to >= items.length || from === to) return;
+    focusAfterMove.current = focus ?? null;
     const ordered = [...items];
     ordered.splice(to, 0, ...ordered.splice(from, 1));
     change(
@@ -232,7 +260,7 @@ export function TaskParts({
           <InlineText
             label={t('parts.addChild')}
             busy={busy}
-            save={(title) => {
+            save={(title, clear) => {
               const { id, done } = createId('child', title);
               change(
                 {
@@ -240,7 +268,25 @@ export function TaskParts({
                   subtasks: [
                     ...children,
                     {
-                      ...task,
+                      listId: task.listId,
+                      createdBy: profile.id,
+                      createdAt: task.createdAt,
+                      updatedAt: task.updatedAt,
+                      sortKey: '',
+                      description: '',
+                      dateKind: 'none',
+                      dueTime: null,
+                      timeZone: null,
+                      dueAt: null,
+                      rrule: null,
+                      repeatFrom: null,
+                      seriesStart: null,
+                      occurrenceCount: 0,
+                      completedAt: null,
+                      completedBy: null,
+                      version: 1,
+                      checklist: [],
+                      tagIds: [],
                       id,
                       parentId: task.id,
                       title,
@@ -254,6 +300,7 @@ export function TaskParts({
                 async () => {
                   await api.create({ id, title, parentId: task.id });
                   done();
+                  clear();
                 },
                 t('parts.added', { name: title }),
               );
@@ -284,9 +331,10 @@ export function TaskParts({
                   : 'border-transparent')
             }
             onKeyDown={(e) => {
+              if (e.target instanceof HTMLInputElement) return;
               if (e.altKey && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
                 e.preventDefault();
-                reorder(index, index + (e.key === 'ArrowDown' ? 1 : -1));
+                reorder(index, index + (e.key === 'ArrowDown' ? 1 : -1), e.target as HTMLElement);
               }
             }}
             onDragOver={(e) => {
@@ -332,7 +380,20 @@ export function TaskParts({
               busy={busy}
               save={(text) => editItem(item, { text })}
             />
-            <details className="relative">
+            <details
+              className="relative"
+              name={'options-' + task.id}
+              onToggle={(e) => {
+                if (e.currentTarget.open) openMenu.current = e.currentTarget;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && e.currentTarget.open) {
+                  e.stopPropagation();
+                  e.currentTarget.open = false;
+                  e.currentTarget.querySelector('summary')?.focus();
+                }
+              }}
+            >
               <summary
                 className="grid size-8 cursor-pointer place-items-center"
                 aria-label={t('parts.options', { name: item.text })}
@@ -345,7 +406,11 @@ export function TaskParts({
                     variant="ghost"
                     key={delta}
                     disabled={busy || !items[index + delta]}
-                    onClick={() => reorder(index, index + delta)}
+                    onClick={(e) => {
+                      const menu = e.currentTarget.closest('details');
+                      if (menu) menu.open = false;
+                      reorder(index, index + delta, menu?.querySelector('summary'));
+                    }}
                   >
                     {t(delta < 0 ? 'parts.up' : 'parts.down')}
                   </Button>
@@ -378,7 +443,7 @@ export function TaskParts({
         <InlineText
           label={t('parts.addItem')}
           busy={busy}
-          save={(text) => {
+          save={(text, clear) => {
             const { id, done } = createId('item', text);
             change(
               {
@@ -401,6 +466,7 @@ export function TaskParts({
               async () => {
                 await api.checklist(task, '', 'POST', { id, text });
                 done();
+                clear();
               },
               t('parts.added', { name: text }),
             );

@@ -287,6 +287,7 @@ async function exerciseTaskParts(page: Page, parentTitle: string) {
   await expect(step).toBeEnabled();
   await step.press('Alt+ArrowDown');
   await expect(page.getByText('Moved Send notes to position 2')).toBeVisible();
+  await expect(step).toBeFocused();
   const handle = panel.locator('[draggable=true]').nth(1);
   await handle.dragTo(panel.locator('[draggable=true]').first(), {
     targetPosition: { x: 2, y: 1 },
@@ -295,8 +296,11 @@ async function exerciseTaskParts(page: Page, parentTitle: string) {
   await panel.getByLabel('Options for Send notes').click();
   await button('Move down').click();
   await expect(page.getByText('Moved Send notes to position 2')).toBeVisible();
+  await expect(panel.getByLabel('Options for Send notes')).toBeFocused();
+  await panel.getByLabel('Options for Send notes').click();
   await button('Move up').click();
   await expect(page.getByText('Moved Send notes to position 1')).toBeVisible();
+  await panel.getByLabel('Options for Send notes').click();
   await panel.locator('details[open]').getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(step).toBeEnabled();
