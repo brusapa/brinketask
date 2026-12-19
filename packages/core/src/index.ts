@@ -314,6 +314,7 @@ export {
 } from './search-schemas.js';
 export {
   applyDismissals,
+  QUICK_ADD_WEEK_STARTS,
   englishQuickAddLanguagePack,
   parseQuickAdd,
   type QuickAddContext,

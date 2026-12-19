@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { Me, TaskDto } from '@brinketask/core';
 
 export function dateLabel(date: Temporal.PlainDate, format: string) {
@@ -12,24 +13,28 @@ export function timeLabel(time: Temporal.PlainTime, profile: Me) {
     hourCycle: profile.timeFormat24h ? 'h23' : 'h12',
   });
 }
-function dateTimeLabel(date: Temporal.PlainDateTime, profile: Me) {
-  return (
-    dateLabel(date.toPlainDate(), profile.dateFormat) +
-    ', ' +
-    timeLabel(date.toPlainTime(), profile)
-  );
+function dateTimeLabel(date: Temporal.PlainDateTime, profile: Me, t: TFunction) {
+  return t('views.dateTime', {
+    date: dateLabel(date.toPlainDate(), profile.dateFormat),
+    time: timeLabel(date.toPlainTime(), profile),
+  });
 }
-export function instantLabel(value: string, profile: Me) {
+export function instantLabel(value: string, profile: Me, t: TFunction) {
   return dateTimeLabel(
     Temporal.Instant.from(value).toZonedDateTimeISO(profile.timeZone).toPlainDateTime(),
     profile,
+    t,
   );
 }
-export function dueLabel(task: Pick<TaskDto, 'dueAt' | 'dueDate' | 'dueTime'>, profile: Me) {
+export function dueLabel(
+  task: Pick<TaskDto, 'dueAt' | 'dueDate' | 'dueTime'>,
+  profile: Me,
+  t: TFunction,
+) {
   if (!task.dueDate) return '';
-  if (task.dueAt) return instantLabel(task.dueAt, profile);
+  if (task.dueAt) return instantLabel(task.dueAt, profile, t);
   const date = Temporal.PlainDate.from(task.dueDate);
   return task.dueTime
-    ? dateTimeLabel(date.toPlainDateTime(task.dueTime), profile)
+    ? dateTimeLabel(date.toPlainDateTime(task.dueTime), profile, t)
     : dateLabel(date, profile.dateFormat);
 }

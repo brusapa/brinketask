@@ -232,6 +232,8 @@
     "delete_tags": "Delete tag"
   },
   "views": {
+    "weekdayDate": "{weekday}, {date}",
+    "dateTime": "{date}, {time}",
     "today": "Today",
     "tomorrow": "Tomorrow",
     "next7": "Next 7 Days",

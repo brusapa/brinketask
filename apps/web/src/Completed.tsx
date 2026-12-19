@@ -107,7 +107,7 @@ export function Completed({
                 style={{ backgroundColor: item.listColor ?? undefined }}
               />
               {item.listName}
-              <time dateTime={item.completedAt}>{instantLabel(item.completedAt, profile)}</time>
+              <time dateTime={item.completedAt}>{instantLabel(item.completedAt, profile, t)}</time>
               {item.isRecurring && <span>{t('views.recurring')}</span>}
               {item.parent && t('views.parent', { title: item.parent.title })}
             </div>

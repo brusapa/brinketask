@@ -300,7 +300,7 @@ export function TaskList({
     notify({
       text:
         message === 'shell.completed' && task.rrule && !result.seriesEnded && result.task.dueDate
-          ? t('views.next', { date: dueLabel(result.task, profile) })
+          ? t('views.next', { date: dueLabel(result.task, profile, t) })
           : t(message),
       duration: 10000,
       undo: () =>
@@ -403,6 +403,12 @@ export function TaskList({
       });
     }, task.id);
   }
+  function dayHeading(date: Temporal.PlainDate) {
+    return t('views.weekdayDate', {
+      weekday: date.toLocaleString(profile.locale, { weekday: 'long' }),
+      date: dateLabel(date, profile.dateFormat),
+    });
+  }
   function renderList() {
     if (search)
       return (
@@ -482,7 +488,7 @@ export function TaskList({
                     {group.heading === 'today' || group.heading === 'overdue'
                       ? t(`views.${group.heading}`)
                       : group.heading
-                        ? dateLabel(Temporal.PlainDate.from(group.heading), profile.dateFormat)
+                        ? dayHeading(Temporal.PlainDate.from(group.heading))
                         : t('shell.count', { count: tasks.length })}
                   </h2>
                   <ul aria-busy={refreshing}>
@@ -547,7 +553,7 @@ export function TaskList({
                                     (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
                                   }
                                 >
-                                  {dueLabel(row, profile)}
+                                  {dueLabel(row, profile, t)}
                                 </time>
                               </small>
                             )}

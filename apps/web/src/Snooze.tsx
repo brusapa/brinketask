@@ -51,7 +51,10 @@ export function Snooze({
                   daysBefore: r.daysBefore ?? 0,
                   atTime: r.atTime ? Temporal.PlainTime.from(r.atTime) : null,
                 },
-            { userTimeZone: profile.timeZone },
+            {
+              userTimeZone: profile.timeZone,
+              defaultAllDayReminderTime: Temporal.PlainTime.from(profile.defaultAlldayReminderTime),
+            },
           ).epochMilliseconds;
           const saved = snoozedFirings[r.id];
           const at =
@@ -75,7 +78,7 @@ export function Snooze({
       <fieldset key={job.id}>
         <legend>
           {t('schedule.fired', {
-            when: instantLabel(job.at.toString(), profile),
+            when: instantLabel(job.at.toString(), profile, t),
           })}
         </legend>
         <div className="flex flex-wrap gap-1">

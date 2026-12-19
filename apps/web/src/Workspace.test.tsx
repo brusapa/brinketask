@@ -1493,7 +1493,7 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
     await screen.findByText('Subtask of Project draft');
     go('Next 7 Days');
-    await screen.findByRole('heading', { name: '02/01/2026' });
+    await screen.findByRole('heading', { name: 'Friday, 02/01/2026' });
     expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
     expect(within(screen.getByRole('main')).getAllByRole('status')).toHaveLength(1);
     go('Tomorrow');
@@ -2152,6 +2152,84 @@ it('switches browser zone, focuses the main heading and refetches tasks after co
   ]);
 });
 
+it.each([
+  ['MM/dd/yyyy', '01/15/2026', '01/04/2026'],
+  ['yyyy-MM-dd', '2026-01-15', '2026-01-04'],
+])(
+  'applies %s, a Sunday week, a 12-hour clock, reminder defaults and the server theme',
+  async (dateFormat, label, sunday) => {
+    const timed: TaskDto = {
+      ...dated,
+      dateKind: 'datetime',
+      dueDate: '2026-01-15',
+      dueTime: '13:45:00',
+    };
+    const allDay = {
+      ...dated,
+      id: eventId,
+      title: 'All day',
+      reminders: [{ ...reminder, taskId: eventId, atTime: null }],
+    };
+    localStorage.setItem('brinketask.theme', 'light');
+    await workspace([timed, allDay], undefined, false, (path) =>
+      path === '/api/v1/me'
+        ? Response.json({
+            ...profile,
+            dateFormat,
+            weekStart: 7,
+            timeFormat24h: false,
+            defaultAlldayReminderTime: '07:15',
+            theme: 'dark',
+          })
+        : undefined,
+    );
+    expect(document.documentElement).toHaveClass('dark');
+    expect(localStorage.getItem('brinketask.theme')).toBe('dark');
+    expect(screen.getByText(label + ', 01:45 PM')).toHaveAttribute(
+      'datetime',
+      '2026-01-15T13:45:00',
+    );
+    changeField('Add a task…', 'Plan next week');
+    expect(screen.getByText(sunday)).toBeVisible();
+    if (dateFormat === 'MM/dd/yyyy') {
+      changeField('Add a task…', 'Plan 02/03/2026');
+      expect(screen.getByText('02/03/2026')).toBeVisible();
+    }
+    fireEvent.click(screen.getByRole('button', { name: /All day/ }));
+    expect(
+      screen.getByRole('group', {
+        name:
+          'Reminder for ' +
+          (dateFormat === 'MM/dd/yyyy' ? '12/31/2025' : '2025-12-31') +
+          ', 07:15 AM',
+      }),
+    ).toBeVisible();
+    expect(screen.getByLabelText('Reminder time')).toHaveValue('07:15 AM');
+    clickButton('Add reminder');
+    expect(
+      screen.getAllByLabelText('Reminder time').map((field) => (field as HTMLInputElement).value),
+    ).toEqual(['07:15 AM', '07:15 AM']);
+    clickButton('Choose Due date');
+    expect(screen.getByText('Sun').nextElementSibling).toHaveTextContent('Mon');
+  },
+);
+
+it('keeps a partial due date editable when selecting a repeat preset', async () => {
+  await openEditor();
+  changeField('Due date', '15/01/202');
+  changeField('Repeat', 'monthly_on_day');
+  expect(screen.getByLabelText('Due date')).toHaveValue('15/01/202');
+  expect(screen.getByLabelText('Due date')).toBeInvalid();
+  expect(screen.getByLabelText('Repeat')).toHaveValue('monthly_on_day');
+});
+
+it('guards recurrence preset defaults when a draft contains a partial date', () => {
+  const { result } = renderHook(() => useSchedule(dated, profile));
+  act(() => result.current.update({ date: '15/01/202', preset: 'monthly_on_day' }));
+  expect(result.current.draft.date).toBe('15/01/202');
+  expect(result.current.result.error).toBe('invalid_rrule');
+});
+
 it('enrolls from Add reminder after a grant and confirms subscription', async () => {
   await openEditor();
   vi.spyOn(push, 'supported').mockReturnValue(true);
@@ -2218,18 +2296,10 @@ it('shows the zone notice in Settings even when browser storage is unavailable',
   expect(main.queryByRole('button', { name: 'Switch' })).toBeNull();
 });
 
-it('keeps a partial due date editable when selecting a repeat preset', async () => {
-  await openEditor();
-  changeField('Due date', '15/01/202');
-  changeField('Repeat', 'monthly_on_day');
-  expect(screen.getByLabelText('Due date')).toHaveValue('15/01/202');
-  expect(screen.getByLabelText('Due date')).toBeInvalid();
-  expect(screen.getByLabelText('Repeat')).toHaveValue('monthly_on_day');
-});
-
-it('guards recurrence preset defaults when a draft contains a partial date', () => {
-  const { result } = renderHook(() => useSchedule(dated, profile.dateFormat));
-  act(() => result.current.update({ date: '15/01/202', preset: 'monthly_on_day' }));
-  expect(result.current.draft.date).toBe('15/01/202');
-  expect(result.current.result.error).toBe('invalid_rrule');
+it('uses a midweek profile week start for Quick Add', async () => {
+  await workspace(undefined, undefined, false, (path) =>
+    path === '/api/v1/me' ? Response.json({ ...profile, weekStart: 3 }) : undefined,
+  );
+  changeField('Add a task…', 'Plan next week');
+  expect(screen.getByRole('button', { name: 'Remove due date 07/01/2026' })).toBeVisible();
 });

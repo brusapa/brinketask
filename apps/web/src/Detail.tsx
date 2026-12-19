@@ -108,7 +108,7 @@ export function Detail({
 }) {
   const { t } = useTranslation();
   const formId = useId();
-  const editor = useSchedule(task, profile.dateFormat);
+  const editor = useSchedule(task, profile);
   const heading = useRef<HTMLHeadingElement>(null);
   // Crossing the mobile breakpoint moves the form into or out of a portal.
   const draft = useRef<{ key: string; fields: FormData; focus: string | null }>(null);

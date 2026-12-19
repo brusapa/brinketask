@@ -29,7 +29,7 @@ for (const theme of ['light', 'dark']) {
     ['Inbox', 'Review draft'],
     ['Search tasks', 'Proofread draft'],
     ['Today', 'Overdue'],
-    ['Next 7 Days', '01/01/2026'],
+    ['Next 7 Days', 'Thursday, 01/01/2026'],
     ['Completed', 'Finished draft'],
     ['Roadmap', 'Review draft'],
     ['Planning', 'Planning'],

@@ -178,7 +178,9 @@ function Results({
                   <small className="flex flex-wrap gap-x-3 text-muted-foreground">
                     <span>{task.list.name}</span>
                     {task.dueDate && (
-                      <time dateTime={task.dueAt ?? task.dueDate}>{dueLabel(task, profile)}</time>
+                      <time dateTime={task.dueAt ?? task.dueDate}>
+                        {dueLabel(task, profile, t)}
+                      </time>
                     )}
                     {task.status === 'completed' && <span>{t('views.completed')}</span>}
                     {task.parent && <span>{t('views.parent', { title: task.parent.title })}</span>}

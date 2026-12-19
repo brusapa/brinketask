@@ -10,7 +10,7 @@ import {
   formatRRule,
   validateRepeatFromRule,
   isValidIsoPlainDateString,
-  DEFAULT_ALLDAY_REMINDER_TIME_STR,
+  type Me,
   ISO_TO_WEEKDAY,
   type IsoWeekday,
   type WeekdayCode,
@@ -34,7 +34,7 @@ export const presets = [
 type Preset = (typeof presets)[number] | 'stored';
 export const units = { minutes: 1, hours: 60, days: 1440 };
 export type Unit = keyof typeof units;
-function initial(task: TaskDto) {
+function initial(task: TaskDto, defaultTime: string) {
   const stored = task.rrule ? parseRRule(task.rrule, { mode: 'stored' }) : null;
   const reminders = task.reminders.map<{ id: string; amount: string; unit: Unit; time: string }>(
     (r) => {
@@ -49,7 +49,7 @@ function initial(task: TaskDto) {
         id: r.id,
         amount: String(r.daysBefore ?? minutes / units[unit]),
         unit,
-        time: r.atTime?.slice(0, 5) ?? DEFAULT_ALLDAY_REMINDER_TIME_STR,
+        time: r.atTime?.slice(0, 5) ?? defaultTime,
       };
     },
   );
@@ -180,15 +180,15 @@ function evaluate(d: Draft, task: TaskDto, dateFormat: string) {
     return { error, rule: null, parsed: null, dates: [], completion: false, from: null } as const;
   }
 }
-export function useSchedule(task: TaskDto, dateFormat: string) {
+export function useSchedule(task: TaskDto, profile: Me) {
   const key = task.id + ':' + task.version;
   const [savedKey, setKey] = useState(key);
-  const [draft, setDraft] = useState(() => initial(task));
+  const [draft, setDraft] = useState(() => initial(task, profile.defaultAlldayReminderTime));
   if (key !== savedKey) {
     setKey(key);
-    setDraft(initial(task));
+    setDraft(initial(task, profile.defaultAlldayReminderTime));
   }
-  const result = evaluate(draft, task, dateFormat);
+  const result = evaluate(draft, task, profile.dateFormat);
   function patch(): Partial<UpdateTaskInput> | null {
     if (result.error) return null;
     const p: Partial<UpdateTaskInput> = {};

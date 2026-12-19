@@ -9,6 +9,7 @@ import { initI18n } from './i18n';
 import { auditResponse } from './audit-fixture.test-data';
 import * as push from './push';
 import { ApiError } from './api/tasks';
+import { dueLabel } from './view-format';
 import { TimeField } from './TimeField';
 import { useState, type ReactNode } from 'react';
 async function mount(child: ReactNode) {
@@ -225,4 +226,17 @@ it('refreshes inline permission when the window regains focus', async () => {
   expect(config).toHaveBeenCalledTimes(2);
   await waitFor(() => expect(screen.getByText('Enable notifications')).toBeEnabled());
   expect(screen.queryByText(/Allow notifications in your browser/)).toBeNull();
+});
+
+it('uses the catalog to join date and time in task labels', async () => {
+  const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
+  const i18n = (await initI18n()).cloneInstance({ forkResourceStore: true });
+  i18n.addResource('en', 'translation', 'views.dateTime', '{time} on {date}');
+  expect(
+    dueLabel(
+      { dueDate: '2026-01-15', dueTime: '16:30', dueAt: null },
+      profile,
+      i18n.getFixedT('en'),
+    ),
+  ).toBe('16:30 on 15/01/2026');
 });
