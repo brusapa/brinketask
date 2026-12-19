@@ -138,19 +138,19 @@ export async function signInToPocketId(page: Page, username: string): Promise<vo
  * Starts the app login from its Sign in button, accepts the Pocket ID consent screen if it is
  * shown, and returns the response of the app's /auth/callback.
  */
-export async function loginToApp(page: Page): Promise<Response> {
+export async function loginToApp(page: Page, origin = APP_URL): Promise<Response> {
+  const normalizedOrigin = new URL(origin).origin;
   const callback = page.waitForResponse((response) =>
-    response.url().startsWith(`${APP_URL}/auth/callback`),
+    response.url().startsWith(`${normalizedOrigin}/auth/callback`),
   );
   await page.goto('/');
   await page.getByRole('link', { name: 'Sign in' }).click();
   // Pocket ID v2 shows a "Sign in to <client>" page with the requested scopes (consent) the first
   // time a user authorizes the client; its Sign in button grants them.
   const consent = page.getByRole('button', { name: 'Sign in', exact: true });
-  const first = await Promise.race([
-    callback.then(() => 'callback' as const),
-    consent.waitFor({ state: 'visible' }).then(() => 'consent' as const),
-  ]);
+  const consentWait = consent.waitFor({ state: 'visible' }).then(() => 'consent' as const);
+  consentWait.catch(() => {});
+  const first = await Promise.race([callback.then(() => 'callback' as const), consentWait]);
   if (first === 'consent') await consent.click();
   return callback;
 }
@@ -224,13 +224,53 @@ export function assertArtifactCaptureDisabled(options: {
   }
 }
 
+export type SessionCookieCredential = Pick<Cookie, 'name' | 'value'>;
+
+export interface ParsedCallbackSessionCookies {
+  /** All non-empty session credentials emitted by `/auth/callback` (for teardown revocation). */
+  credentials: SessionCookieCredential[];
+  /** Normalized lowercase attributes of the final non-empty `Set-Cookie` header, if any. */
+  attributes: string[] | undefined;
+}
+
+/**
+ * Extracts `__Host-brinketask-session` values and attributes from `/auth/callback` `Set-Cookie`
+ * headers without exposing raw headers or cookie values in diagnostics.
+ */
+export async function extractCallbackSessionSetCookie(
+  callback: Response,
+): Promise<ParsedCallbackSessionCookies> {
+  const rawHeaders = await callback.headerValues('set-cookie');
+  const lines = rawHeaders.flatMap((header) => header.split('\n'));
+  const credentials: SessionCookieCredential[] = [];
+  const seenValues = new Set<string>();
+  let attributes: string[] | undefined;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith(`${SESSION_COOKIE}=`)) continue;
+    const [pair, ...rawAttrs] = line.split(';');
+    const value = (pair ?? '').slice(SESSION_COOKIE.length + 1).trim();
+    if (value.length === 0) continue;
+    if (!seenValues.has(value)) {
+      seenValues.add(value);
+      credentials.push({ name: SESSION_COOKIE, value });
+    }
+    attributes = rawAttrs
+      .map((attr) => attr.trim().toLowerCase())
+      .filter((attr) => attr.length > 0);
+  }
+
+  return { credentials, attributes };
+}
+
 /**
  * Revokes a BrinkeTask session cookie via `POST /auth/logout` outside Playwright's browser/trace
  * pipeline, then verifies `/api/v1/me` rejects the revoked token with HTTP 401. Never interpolates
  * cookie values or raw errors.
  */
 export async function revokeSessionCookie(
-  cookie: Cookie,
+  cookie: SessionCookieCredential,
   options: { apiUrl?: string; origin?: string } = {},
 ): Promise<void> {
   const apiUrl = (options.apiUrl ?? APP_API).replace(/\/$/, '');
@@ -278,22 +318,157 @@ export async function revokeSessionCookie(
 }
 
 /**
- * Revokes a saved BrinkeTask session cookie, or falls back to reading `__Host-brinketask-session`
- * from `context` before it is closed so assertion failures immediately after `/auth/callback`
- * never leave a valid server session behind.
+ * Revokes BrinkeTask session credentials before closing `context` so assertion failures
+ * immediately after `/auth/callback` (including when the browser rejects an invalid `__Host-`
+ * `Set-Cookie` header) never leave an active server session behind.
+ *
+ * Uses any callback-captured credential(s) plus the application-scoped cookie jar for `origin`
+ * only (never an unscoped lookup across other hosts visited during OIDC login).
  */
 export async function revokeContextSessionCookie(
   context: BrowserContext,
-  savedCookie?: Cookie,
+  capturedCredentials?: SessionCookieCredential | readonly SessionCookieCredential[],
   options: { apiUrl?: string; origin?: string } = {},
 ): Promise<void> {
   const origin = new URL(options.origin ?? APP_URL).origin;
-  const cookie =
-    savedCookie ??
-    (await context.cookies(origin)).find((c) => c.name === SESSION_COOKIE) ??
-    (await context.cookies()).find((c) => c.name === SESSION_COOKIE);
-  if (cookie) {
-    await revokeSessionCookie(cookie, options);
+  const scopedCookie = (await context.cookies(origin)).find((c) => c.name === SESSION_COOKIE);
+  const capturedList: readonly SessionCookieCredential[] =
+    capturedCredentials === undefined
+      ? []
+      : 'name' in capturedCredentials
+        ? [capturedCredentials]
+        : capturedCredentials;
+
+  const candidates: SessionCookieCredential[] = [];
+  const seenValues = new Set<string>();
+  for (const candidate of [...capturedList, scopedCookie]) {
+    if (candidate && candidate.value.length > 0 && !seenValues.has(candidate.value)) {
+      seenValues.add(candidate.value);
+      candidates.push({ name: candidate.name, value: candidate.value });
+    }
+  }
+
+  const failures: string[] = [];
+  for (const credential of candidates) {
+    try {
+      await revokeSessionCookie(credential, options);
+    } catch (err) {
+      failures.push(err instanceof Error ? err.message : 'session revocation failed');
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(failures.join('; '));
+  }
+}
+
+export interface LoginCallbackFlowOptions {
+  apiUrl?: string;
+  origin?: string;
+  contextOptions?: BrowserContextOptions;
+  /** Optional setup run before triggering `/auth/callback` (e.g. `signInToPocketId`). */
+  beforeLogin?: (page: Page) => Promise<void>;
+  /**
+   * Expected `/auth/callback` outcome:
+   * - `'session'` (default): 302 with strict `__Host-` `Set-Cookie` attributes and a stored
+   *   host-only browser cookie for `origin`.
+   * - `'forbidden'`: 403 with no `__Host-` session cookie in `Set-Cookie` or browser jar.
+   */
+  expectedOutcome?: 'session' | 'forbidden';
+  /** Optional assertions run after callback checks pass (still covered by teardown revocation). */
+  afterCallback?: (args: {
+    context: BrowserContext;
+    page: Page;
+    callback: Response;
+  }) => Promise<void>;
+}
+
+/**
+ * Shared OIDC login callback assertion and session-cleanup flow used by both `login.spec.ts` and
+ * `check-artifact-hygiene.mjs`.
+ *
+ * Captures any issued `__Host-brinketask-session` value from `/auth/callback`'s `Set-Cookie`
+ * header BEFORE asserting status or cookie attributes, keeps cookie values out of all assertion
+ * diagnostics, and always revokes captured/origin-scoped sessions in `finally` before closing
+ * the browser context.
+ */
+export async function runLoginCallbackFlow(
+  browser: Browser,
+  options: LoginCallbackFlowOptions = {},
+): Promise<void> {
+  const origin = new URL(options.origin ?? APP_URL).origin;
+  const apiUrl = options.apiUrl ?? APP_API;
+  const expectedOutcome = options.expectedOutcome ?? 'session';
+  const context = await newAppContext(browser, {
+    ...options.contextOptions,
+    baseURL: origin,
+  });
+  let capturedCredentials: SessionCookieCredential[] = [];
+  try {
+    const page = await context.newPage();
+    if (options.beforeLogin) {
+      await options.beforeLogin(page);
+    }
+
+    const callback = await loginToApp(page, origin);
+    // Capture any issued session value from Set-Cookie BEFORE asserting status or attributes so
+    // teardown still revokes the session if the browser rejects an invalid __Host- cookie (e.g.
+    // Domain attribute or missing Secure) or if callback status fails.
+    const parsed = await extractCallbackSessionSetCookie(callback);
+    capturedCredentials = parsed.credentials;
+
+    if (expectedOutcome === 'session') {
+      expect(callback.status(), 'callback HTTP status').toBe(302);
+      if (!parsed.attributes) {
+        throw new Error(`missing ${SESSION_COOKIE} in Set-Cookie header`);
+      }
+      // Session cookie as sent by the server: __Host- prefix, HttpOnly, Secure, SameSite=Lax,
+      // Path=/ and no Domain.
+      expect(parsed.attributes, 'Set-Cookie must include HttpOnly').toContain('httponly');
+      expect(parsed.attributes, 'Set-Cookie must include Secure').toContain('secure');
+      expect(parsed.attributes, 'Set-Cookie must include SameSite=Lax').toContain('samesite=lax');
+      expect(parsed.attributes, 'Set-Cookie must include Path=/').toContain('path=/');
+      expect(
+        parsed.attributes.some((attribute) => attribute.startsWith('domain=')),
+        'Set-Cookie must omit Domain',
+      ).toBe(false);
+
+      // ...and as stored by the browser (a host-only cookie for origin's hostname). Project only
+      // non-secret attributes so an assertion diff can never print the cookie value.
+      const storedCookie = (await context.cookies(origin)).find((c) => c.name === SESSION_COOKIE);
+      const storedAttributes = storedCookie
+        ? {
+            domain: storedCookie.domain,
+            path: storedCookie.path,
+            httpOnly: storedCookie.httpOnly,
+            secure: storedCookie.secure,
+            sameSite: storedCookie.sameSite,
+          }
+        : undefined;
+      expect(storedAttributes, 'stored browser cookie attributes').toEqual({
+        domain: new URL(origin).hostname,
+        path: '/',
+        httpOnly: true,
+        secure: true,
+        sameSite: 'Lax',
+      });
+    } else {
+      expect(callback.status(), 'forbidden callback HTTP status').toBe(403);
+      expect(
+        parsed.credentials.length === 0,
+        `unexpected ${SESSION_COOKIE} in Set-Cookie header`,
+      ).toBe(true);
+      expect((await context.cookies(origin)).some((c) => c.name === SESSION_COOKIE)).toBe(false);
+    }
+
+    if (options.afterCallback) {
+      await options.afterCallback({ context, page, callback });
+    }
+  } finally {
+    try {
+      await revokeContextSessionCookie(context, capturedCredentials, { apiUrl, origin });
+    } finally {
+      await context.close();
+    }
   }
 }
 
