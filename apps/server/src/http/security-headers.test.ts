@@ -23,54 +23,117 @@ afterAll(() => {
   rmSync(emptyStaticDir, { recursive: true, force: true });
 });
 
-function parseCsp(header: string): Map<string, string> {
+const EXPECTED_CSP_DIRECTIVES: Readonly<Record<string, string>> = {
+  'default-src': "'self'",
+  'script-src': "'self'",
+  'style-src': "'self' 'unsafe-inline'",
+  'img-src': "'self' data:",
+  'connect-src': "'self'",
+  'worker-src': "'self'",
+  'manifest-src': "'self'",
+  'frame-ancestors': "'none'",
+  'base-uri': "'none'",
+  'form-action': "'self'",
+  'object-src': "'none'",
+};
+
+const EXPECTED_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; " +
+  "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+
+const EXPECTED_DISABLED_PERMISSIONS = [
+  'accelerometer',
+  'autoplay',
+  'camera',
+  'display-capture',
+  'encrypted-media',
+  'fullscreen',
+  'geolocation',
+  'gyroscope',
+  'hid',
+  'magnetometer',
+  'microphone',
+  'midi',
+  'payment',
+  'picture-in-picture',
+  'serial',
+  'usb',
+] as const;
+
+const EXPECTED_PERMISSIONS_POLICY =
+  'accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), ' +
+  'fullscreen=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), ' +
+  'midi=(), payment=(), picture-in-picture=(), serial=(), usb=()';
+
+const EXPECTED_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'Content-Security-Policy': EXPECTED_CSP,
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Permissions-Policy': EXPECTED_PERMISSIONS_POLICY,
+  'X-Frame-Options': 'DENY',
+};
+
+function parseCspStrict(header: string): Map<string, string> {
   const directives = new Map<string, string>();
-  for (const part of header.split(';')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
+  for (const rawPart of header.split(';')) {
+    const trimmed = rawPart.trim();
+    expect(trimmed, 'empty CSP directive').not.toBe('');
     const space = trimmed.indexOf(' ');
-    const name = space === -1 ? trimmed : trimmed.slice(0, space);
+    const name = (space === -1 ? trimmed : trimmed.slice(0, space)).toLowerCase();
     const value = space === -1 ? '' : trimmed.slice(space + 1).trim();
+    expect(directives.has(name), `duplicate CSP directive: ${name}`).toBe(false);
     directives.set(name, value);
   }
   return directives;
 }
 
+function parsePermissionsPolicyStrict(header: string): Map<string, string> {
+  const features = new Map<string, string>();
+  for (const rawPart of header.split(',')) {
+    const trimmed = rawPart.trim();
+    expect(trimmed, 'empty Permissions-Policy entry').not.toBe('');
+    const eq = trimmed.indexOf('=');
+    expect(eq, `malformed Permissions-Policy entry: ${trimmed}`).toBeGreaterThan(0);
+    const name = trimmed.slice(0, eq).trim().toLowerCase();
+    const allowlist = trimmed.slice(eq + 1).trim();
+    expect(features.has(name), `duplicate Permissions-Policy feature: ${name}`).toBe(false);
+    features.set(name, allowlist);
+  }
+  return features;
+}
+
 function assertSecurityHeaders(response: Response): void {
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+  for (const [name, value] of Object.entries(EXPECTED_SECURITY_HEADERS)) {
     expect(response.headers.get(name), `missing or mismatched ${name}`).toBe(value);
   }
   expect(response.headers.get('strict-transport-security')).toBeNull();
 }
 
 describe('security headers policy', () => {
-  it('defines a strict CSP without unsafe-eval, script unsafe-inline, or nonces', () => {
-    const directives = parseCsp(CONTENT_SECURITY_POLICY);
-    expect(directives.get('default-src')).toBe("'self'");
-    expect(directives.get('script-src')).toBe("'self'");
-    expect(directives.get('style-src')).toBe("'self' 'unsafe-inline'");
-    expect(directives.get('img-src')).toBe("'self' data:");
-    expect(directives.get('connect-src')).toBe("'self'");
-    expect(directives.get('worker-src')).toBe("'self'");
-    expect(directives.get('manifest-src')).toBe("'self'");
-    expect(directives.get('frame-ancestors')).toBe("'none'");
-    expect(directives.get('base-uri')).toBe("'none'");
-    expect(directives.get('form-action')).toBe("'self'");
-    expect(directives.get('object-src')).toBe("'none'");
+  it('pins the exact complete CSP without duplicates, unsafe-eval, script unsafe-inline, or nonces', () => {
+    expect(CONTENT_SECURITY_POLICY).toBe(EXPECTED_CSP);
+    const directives = parseCspStrict(CONTENT_SECURITY_POLICY);
+    expect(Object.fromEntries(directives)).toEqual(EXPECTED_CSP_DIRECTIVES);
+    expect(directives.size).toBe(Object.keys(EXPECTED_CSP_DIRECTIVES).length);
     expect(CONTENT_SECURITY_POLICY).not.toContain('unsafe-eval');
     expect(CONTENT_SECURITY_POLICY).not.toContain('nonce-');
   });
 
-  it('disables unused device features in Permissions-Policy and omits HSTS', () => {
-    for (const feature of [
-      'camera=()',
-      'microphone=()',
-      'geolocation=()',
-      'payment=()',
-      'usb=()',
-    ]) {
-      expect(PERMISSIONS_POLICY).toContain(feature);
-    }
+  it('rejects duplicate CSP and Permissions-Policy directives in the strict parsers', () => {
+    expect(() => parseCspStrict("default-src 'self'; default-src 'none'")).toThrow();
+    expect(() => parsePermissionsPolicyStrict('camera=(), camera=()')).toThrow();
+  });
+
+  it('pins the exact complete Permissions-Policy and header map, and omits HSTS', () => {
+    expect(PERMISSIONS_POLICY).toBe(EXPECTED_PERMISSIONS_POLICY);
+    const features = parsePermissionsPolicyStrict(PERMISSIONS_POLICY);
+    expect(Object.fromEntries(features)).toEqual(
+      Object.fromEntries(EXPECTED_DISABLED_PERMISSIONS.map((name) => [name, '()'])),
+    );
+    expect(features.size).toBe(EXPECTED_DISABLED_PERMISSIONS.length);
+    expect(SECURITY_HEADERS).toEqual(EXPECTED_SECURITY_HEADERS);
     expect(Object.keys(SECURITY_HEADERS).map((k) => k.toLowerCase())).not.toContain(
       'strict-transport-security',
     );

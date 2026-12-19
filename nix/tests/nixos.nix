@@ -176,6 +176,16 @@ testers.runNixOSTest {
         machine.succeed(f"curl --fail --silent {base}/some/client/route | grep -q '<div id=\"root\">'")
 
     with subtest("HTTP security headers forwarded cleanly through nginx without app-set HSTS"):
+        expected_csp = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+        )
+        expected_permissions = (
+            "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), "
+            "fullscreen=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), "
+            "midi=(), payment=(), picture-in-picture=(), serial=(), usb=()"
+        )
         for path, expected_cc in [
             ("/", None),
             ("/sw.js", "no-cache"),
@@ -190,13 +200,12 @@ testers.runNixOSTest {
                 if ":" in line:
                     k, v = line.split(":", 1)
                     hdrs[k.strip().lower()] = v.strip()
-            assert "content-security-policy" in hdrs, (path, hdrs)
-            assert "script-src 'self'" in hdrs["content-security-policy"], (path, hdrs)
+            assert hdrs.get("content-security-policy") == expected_csp, (path, hdrs)
             assert hdrs.get("x-content-type-options") == "nosniff", (path, hdrs)
             assert hdrs.get("referrer-policy") == "no-referrer", (path, hdrs)
             assert hdrs.get("cross-origin-opener-policy") == "same-origin", (path, hdrs)
             assert hdrs.get("x-frame-options") == "DENY", (path, hdrs)
-            assert "camera=()" in hdrs.get("permissions-policy", ""), (path, hdrs)
+            assert hdrs.get("permissions-policy") == expected_permissions, (path, hdrs)
             assert "strict-transport-security" not in hdrs, (path, hdrs)
             if expected_cc is not None:
                 assert hdrs.get("cache-control") == expected_cc, (path, hdrs)

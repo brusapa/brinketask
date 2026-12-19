@@ -15,11 +15,25 @@ import {
   createLoopbackTestOutboundPolicy,
   generateTestVapidConfig,
 } from '../test/fake-push-provider.js';
-import { SECURITY_HEADERS } from './security-headers.js';
 
 const databaseUrl = process.env.BRINKETASK_TEST_DATABASE_URL;
 const logger = createLogger(process.env.TEST_LOG_LEVEL ?? 'silent');
 const PUBLIC_URL = 'http://localhost:8080';
+
+const EXPECTED_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; " +
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Permissions-Policy':
+    'accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), ' +
+    'fullscreen=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), ' +
+    'midi=(), payment=(), picture-in-picture=(), serial=(), usb=()',
+  'X-Frame-Options': 'DENY',
+};
 
 const alice: FakeUser = {
   sub: 'sec-headers-alice',
@@ -35,7 +49,7 @@ const bob: FakeUser = {
 };
 
 function assertSecurityHeaders(response: Response): void {
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+  for (const [name, value] of Object.entries(EXPECTED_SECURITY_HEADERS)) {
     expect(response.headers.get(name), `missing or mismatched ${name}`).toBe(value);
   }
   expect(response.headers.get('strict-transport-security')).toBeNull();
