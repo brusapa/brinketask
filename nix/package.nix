@@ -16,7 +16,7 @@ let
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "brinketask";
-  version = "0.0.0";
+  version = (lib.importJSON ../package.json).version;
 
   src = lib.fileset.toSource {
     root = ../.;
