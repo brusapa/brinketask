@@ -102,6 +102,7 @@ export const updateChecklistItemInputSchema = z
   .strictObject(
     {
       version: versionSchema,
+      taskVersion: versionSchema.optional(),
       text: checklistItemTextSchema.optional(),
       checked: z.boolean({ error: 'invalid_checked' }).optional(),
       sortKey: sortKeySchema.optional(),

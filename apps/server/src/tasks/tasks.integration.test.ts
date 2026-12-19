@@ -2545,6 +2545,20 @@ describe.skipIf(!databaseUrl)('task & reminder REST API (integration)', () => {
     const item2Body = (await item2Res.json()) as { item: { id: string }; taskVersion: number };
     expect(item2Body.taskVersion).toBe(3);
 
+    // A concurrent sibling addition invalidates a patch even when the item version matches.
+    const stalePatch = await apiRequest(
+      alice,
+      'PATCH',
+      `/tasks/${created.id}/checklist/${item1Id}`,
+      {
+        version: 1,
+        taskVersion: 2,
+        text: 'Stale edit',
+      },
+    );
+    expect(stalePatch.status).toBe(409);
+    expect(await stalePatch.json()).toEqual({ error: 'version_conflict', currentVersion: 3 });
+
     // 2. Checklist reorder: stale taskVersion -> 409 version_conflict.
     const staleReorder = await apiRequest(alice, 'POST', `/tasks/${created.id}/checklist/reorder`, {
       itemIds: [item2Body.item.id, item1Body.item.id],

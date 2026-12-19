@@ -73,7 +73,7 @@
     "p5": "High"
   },
   "errors": {
-    "version_conflict": "This task changed. Review the latest version and try again.",
+    "version_conflict": "This task changed elsewhere. Review the latest version and try again.",
     "unauthenticated": "Please sign in again.",
     "not_found": "This item is no longer available.",
     "id_conflict": "This task ID is already in use. Try adding the task again.",
@@ -318,5 +318,25 @@
     "ms": "{value, number} ms",
     "noSample": "No samples",
     "pass": "Pass · {within, number} of {total, number} eligible ({share, number, percent})"
+  },
+  "parts": {
+    "childHint": "Full tasks with their own dates and reminders.",
+    "itemHint": "Quick steps within this task.",
+    "progress": "Checklist progress",
+    "parent": "Back to {name}",
+    "parentTask": "parent task",
+    "rename": "Rename {name}",
+    "open": "Open {name}",
+    "remove": "Delete {name}",
+    "delete": "Delete",
+    "added": "Added {name}",
+    "deleted": "Deleted {name}",
+    "moved": "Moved {name} to position {position}",
+    "options": "Options for {name}",
+    "up": "Move up",
+    "down": "Move down",
+    "addItem": "Add checklist item",
+    "addChild": "Add subtask",
+    "reminders": "{count, plural, one {# reminder} other {# reminders}}"
   }
 }

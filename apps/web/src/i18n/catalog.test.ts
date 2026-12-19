@@ -46,6 +46,7 @@ const domains: Record<string, readonly string[]> = {
   'actions.${result.status}': ['snoozed', 'already_handled'],
   'shell.${v}': ['system', 'light', 'dark'],
   'push.${permission}': ['granted', 'denied', 'default'],
+  'priority.p${row.priority}': ['1', '3', '5'],
   'priority.p${p}': ['0', '1', '3', '5'],
   'priority.p${token.value}': ['1', '3', '5'],
   'quickAdd.${token.type}': ['tag', 'list', 'priority', 'date'],
