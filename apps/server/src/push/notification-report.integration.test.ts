@@ -923,7 +923,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
 
     currentInstant = Temporal.Instant.from('2026-06-14T07:00:05Z');
     await scheduler.tick();
-    const token1A = decryptPayloads(devA)[0]!.token!;
+    const token1A = decryptPayloads(devA).find((p) => p.taskId === task1.id)!.token!;
 
     // Order 1: body click first, then action 'complete' on the SAME delivery (devA).
     currentInstant = Temporal.Instant.from('2026-06-14T07:01:00Z');
@@ -967,7 +967,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
     // Order 2: action 'snooze_10m' first, then body click on the SAME delivery (devA).
     currentInstant = Temporal.Instant.from('2026-06-14T08:00:05Z');
     await scheduler.tick();
-    const token2A = decryptPayloads(devA)[1]!.token!;
+    const token2A = decryptPayloads(devA).find((p) => p.taskId === task2.id)!.token!;
 
     currentInstant = Temporal.Instant.from('2026-06-14T08:01:00Z');
     const order2Action = await apiRequest(
@@ -1021,8 +1021,8 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
     // Task 3: fire reminder, edit task (bumping version), then press action -> stale (no action written, sibling invalidated).
     currentInstant = Temporal.Instant.from('2026-06-14T09:00:05Z');
     await scheduler.tick();
-    const token3A = decryptPayloads(devA)[2]!.token!;
-    const token3B = decryptPayloads(devB)[2]!.token!;
+    const token3A = decryptPayloads(devA).find((p) => p.taskId === task3.id)!.token!;
+    const token3B = decryptPayloads(devB).find((p) => p.taskId === task3.id)!.token!;
 
     const patchRes = await apiRequest(alice, 'PATCH', `/tasks/${task3.id}`, {
       version: task3.version,
@@ -1440,11 +1440,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
     expect(await upperBoundRes.json()).toEqual({ error: 'invalid_date_range' });
 
     // to-only at 9999-12-31 in America/New_York -> 400 invalid_date_range
-    const toOnlyUpperBoundRes = await apiRequest(
-      bob,
-      'GET',
-      '/notifications/report?to=9999-12-31',
-    );
+    const toOnlyUpperBoundRes = await apiRequest(bob, 'GET', '/notifications/report?to=9999-12-31');
     expect(toOnlyUpperBoundRes.status).toBe(400);
     expect(await toOnlyUpperBoundRes.json()).toEqual({ error: 'invalid_date_range' });
 
