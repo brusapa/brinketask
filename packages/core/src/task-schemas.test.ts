@@ -4,6 +4,8 @@ import {
   createChecklistItemInputSchema,
   createReminderInputSchema,
   createTaskInputSchema,
+  duplicateTaskInputSchema,
+  reopenTaskInputSchema,
   reorderChecklistInputSchema,
   restoreTaskInputSchema,
   skipTaskInputSchema,
@@ -101,6 +103,8 @@ describe('task API schemas', () => {
       [skipTaskInputSchema, { version: 1, extra: true }],
       [undoTaskInputSchema, { completionId: TASK_ID, extra: true }],
       [restoreTaskInputSchema, { version: 1, extra: true }],
+      [reopenTaskInputSchema, { version: 1, extra: true }],
+      [duplicateTaskInputSchema, { extra: true }],
       [createChecklistItemInputSchema, { text: 'a', extra: true }],
       [updateChecklistItemInputSchema, { version: 1, text: 'a', extra: true }],
       [reorderChecklistInputSchema, { itemIds: [ITEM_ID], extra: true }],
@@ -157,6 +161,7 @@ describe('task API schemas', () => {
       [createChecklistItemInputSchema, { id: UUID_V4, text: 'a' }],
       [createReminderInputSchema, { id: UUID_V4, kind: 'offset', offsetMinutes: 10 }],
       [createReminderInputSchema, { id: UUID_V4, kind: 'allday', daysBefore: 0 }],
+      [duplicateTaskInputSchema, { id: UUID_V4 }],
     ] as const) {
       const res = schema.safeParse(payload);
       expect(res.success).toBe(false);
@@ -338,6 +343,34 @@ describe('task API schemas', () => {
     expect(inlineReminder.success).toBe(false);
     if (!inlineReminder.success) {
       expect(inlineReminder.error.issues[0]?.message).toBe('unknown_field');
+    }
+  });
+
+  it('validates reopenTaskInputSchema and duplicateTaskInputSchema', () => {
+    expect(reopenTaskInputSchema.parse({ version: 2 })).toEqual({ version: 2 });
+    const badReopen = reopenTaskInputSchema.safeParse({ version: 0 });
+    expect(badReopen.success).toBe(false);
+    if (!badReopen.success) {
+      expect(badReopen.error.issues[0]?.message).toBe('invalid_version');
+    }
+
+    expect(duplicateTaskInputSchema.parse({})).toEqual({});
+    const upperV7 = '01950000-0000-7ABC-8DEF-0000000000D4';
+    expect(duplicateTaskInputSchema.parse({ id: upperV7, title: '  Custom title  ' })).toEqual({
+      id: upperV7.toLowerCase(),
+      title: 'Custom title',
+    });
+
+    const blankTitle = duplicateTaskInputSchema.safeParse({ title: '   ' });
+    expect(blankTitle.success).toBe(false);
+    if (!blankTitle.success) {
+      expect(blankTitle.error.issues[0]?.message).toBe('invalid_title');
+    }
+
+    const longTitle = duplicateTaskInputSchema.safeParse({ title: 'a'.repeat(501) });
+    expect(longTitle.success).toBe(false);
+    if (!longTitle.success) {
+      expect(longTitle.error.issues[0]?.message).toBe('title_too_long');
     }
   });
 });
