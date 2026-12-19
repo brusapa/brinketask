@@ -251,6 +251,71 @@ Addressed all accepted items from `reviews/PR39-r1-claude.md` and `reviews/PR39-
    returned zero hits; `git diff --check origin/main...HEAD` clean; no home paths, private IPs, or
    frozen-tree changes in diff.
 
+## PR #39 Fix Round 2
+
+Addressed all items from `reviews/PR39-r2-gpt.md` and `reviews/PR39-r2-claude.md`:
+
+1. **Restore ends with application stopped & safe rollback commands (`docs/deployment.md`):**
+   Removed the trailing `systemctl start` and `docker compose start app` from the shared restore
+   blocks so both NixOS and Compose procedures end with BrinkeTask **stopped**. Updated the NixOS
+   rollback section, Compose rollback section, and post-restore guidance to switch releases **only
+   after** the verification query succeeds: `sudo nixos-rebuild switch --rollback` on NixOS, or
+   reverting `BRINKETASK_IMAGE` in `.env` and running `docker compose up -d --force-recreate app`
+   (never `docker compose start app`, which reuses the existing container, and never restarting the
+   release being rolled back before switching).
+2. **Fail-fast restore with pre-drop archive validation (`docs/deployment.md`):** Wrapped both the
+   NixOS and Compose restore procedures in fail-fast `bash` blocks (`set -euo pipefail`) that check
+   `test -r "$DUMP"` and `pg_restore --list < "$DUMP" > /dev/null` **before** stopping the service
+   or dropping the database, so missing/unreadable/corrupt archives abort before mutating state and
+   any subsequent failure leaves BrinkeTask stopped.
+3. **Single `nix flake check` per push to `main` and release tags (`.github/workflows/ci.yml`):**
+   Consolidated `build-and-verify` and `publish` from `.github/workflows/image.yml` into
+   `.github/workflows/ci.yml` (removing the duplicate workflow) so every push to `main` and every
+   `v*` tag push runs `nix flake check -L` **once**, with zero cache-key save collisions.
+   `publish` remains gated on `needs: [flake-check, build-and-verify]` for the exact same
+   `github.sha`, preserves tag/version matching and `origin/main` ancestry verification, keeps PRs
+   in dry-run mode, and confines `packages: write` exclusively to `publish`.
+4. **Fresh-install-ready `TRUST_PROXY` defaults (`docs/deployment.md`):** Shipped `TRUST_PROXY=`
+   empty in the Compose `.env` template and commented out `# Environment=BRINKETASK_TRUST_PROXY=...`
+   in the Quadlet `brinketask.container` unit so fresh installs start cleanly before the operator
+   inspects the container network peer.
+5. **Accurate peer-IP discovery guidance (`docs/deployment.md`):** Replaced the inaccurate "debug
+   logs" advice in Section 3 with starting with `BRINKETASK_TRUST_PROXY` empty, signing in once
+   through the reverse proxy, and reading `SELECT ip FROM sessions ORDER BY created_at DESC LIMIT 1;`
+   from PostgreSQL.
+
+### Round-2 verification results
+
+1. **Nix CI-parity checks (`nix build --no-link .#checks.x86_64-linux.{quality,actionlint,format,shellcheck,module-eval} -L`):**
+   - `checks.quality`: passed (`packages/core`: 15 files / 596 tests; `apps/web`: 14 files / 269
+     tests; `apps/server`: 28 files / 417 tests incl. PostgreSQL integration tests; `typecheck`,
+     `lint`, `build`).
+   - `checks.actionlint`: passed (0 findings with embedded `shellcheck` on consolidated `ci.yml`).
+   - `checks.format`, `checks.shellcheck`, `checks.module-eval`: passed.
+2. **Local `pnpm`, `actionlint`, and Drizzle checks:** `pnpm typecheck`, `pnpm lint`,
+   `actionlint -shellcheck="$(command -v shellcheck)" .github/workflows/*.yml`, and
+   `pnpm --filter @brinketask/server exec drizzle-kit check` passed.
+3. **PostgreSQL 18 fail-fast restore & session query test:**
+   - Negative control 1 (missing dump): failed on `test -r` before `DROP DATABASE`; simulated
+     later-migration table remained intact.
+   - Negative control 2 (corrupt dump): failed on `pg_restore --list` before `DROP DATABASE`;
+     simulated later-migration table remained intact.
+   - Happy path: `test -r`, `pg_restore --list`, `DROP`/`CREATE DATABASE ... OWNER brinketask`,
+     `pg_restore --no-owner --no-acl --role=brinketask --exit-on-error`, and
+     `SET ROLE brinketask; SELECT count(*) ...` passed (`users=0`, `tasks=0`, `migrations=9`),
+     with `non_app=0` and `has_later=0`.
+   - Verified `SET ROLE brinketask; SELECT ip FROM sessions ORDER BY created_at DESC LIMIT 1;`
+     succeeds against the migrated schema.
+4. **Quadlet dry-run & Compose `.env` template check:**
+   - `quadlet -user -dryrun` on the 4 unit files extracted from `docs/deployment.md` exited `0`,
+     omitted `BRINKETASK_TRUST_PROXY` from `brinketask.service`'s `ExecStart`, and emitted no
+     `--health-cmd`.
+   - `podman-compose config` with the extracted `.env` template resolved
+     `BRINKETASK_TRUST_PROXY: ''`, and `parseTrustedProxies("")` returned `{"entries":[]}`.
+5. **Diff & hygiene scan:** `git diff --check` clean; added-line scan across `git diff origin/main`
+   confirmed zero literal file-URI prefixes, zero home paths, zero private IPs, and untouched
+   `research/` / `spikes/`.
+
 ## Commits
 
 - `chore: bump version to 0.1.0 and add version sync test`
@@ -265,3 +330,8 @@ Addressed all accepted items from `reviews/PR39-r1-claude.md` and `reviews/PR39-
 - `docs: fix restore ownership, Quadlet, Compose upgrade, and proxy docs`
 - `docs: replace literal file-URI prefix in PR39 Claude review`
 - `docs: update P1-T15 report with PR39 round-1 fixes`
+- `docs: add PR review round 2 reports`
+- `docs: remove literal file-URI prefix from review`
+- `docs: make restore fail-fast, end stopped, and fix container TRUST_PROXY docs`
+- `ci: consolidate OCI image verification and publish into ci.yml`
+- `docs: update P1-T15 report with PR39 round-2 fixes`
