@@ -222,6 +222,7 @@ try {
       );
       for (const [view, marker] of [
         ['Today', 'Overdue'],
+        ['Tomorrow', 'Tomorrow draft'],
         ['Next 7 Days', 'Thursday, 01/01/2026'],
         ['Completed', 'Finished draft'],
         ['Roadmap', 'Review draft'],
@@ -233,7 +234,9 @@ try {
         await expect(
           view === 'Next 7 Days'
             ? page.getByRole('heading', { name: marker })
-            : page.getByRole('main').getByText(marker, { exact: true }),
+            : view === 'Tomorrow'
+              ? page.getByRole('checkbox', { name: 'Complete ' + marker })
+              : page.getByRole('main').getByText(marker, { exact: true }),
         ).toBeVisible();
         if (view === 'Planning') await expect(row).toBeVisible();
         await audit(view);

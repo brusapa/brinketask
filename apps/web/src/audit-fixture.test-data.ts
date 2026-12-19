@@ -67,6 +67,8 @@ export function auditResponse(path: string, state = 'ready'): Response {
   if (path.endsWith('/folders')) return Response.json({ folders: [] });
   if (path.endsWith('/tags')) return Response.json({ tags: [tag] });
   if (path.includes('/views/today')) return Response.json({ today: [], overdue: [dated] });
+  if (path.includes('/views/tomorrow'))
+    return Response.json({ tasks: [{ ...dated, title: 'Tomorrow draft', dueDate: '2026-01-02' }] });
   if (path.includes('/views/next7'))
     return Response.json({
       days: Array.from({ length: 7 }, (_, i) => ({
