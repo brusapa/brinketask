@@ -23,6 +23,10 @@ Critical = auth, permissions, recurrence, reminders, migrations, NixOS (two revi
 | T13 | Notification report (scheduled / accepted / discarded / actioned) + delivery latency metric (< 60 s), Settings view | T9a | Gemini + GPT | yes (reminders) | SPEC 5.6, 9 (Phase 1b exit) | #14 |
 | T14 | Trash purge at 30 days, retention tests; section 8 gap audit: two-user isolation test on every endpoint, Playwright E2E of the main flows with a fixed clock | all | Gemini | yes (data) | SPEC 8 | #8, #12 |
 | T15 | First release: OCI image published to ghcr.io from CI, CHANGELOG + v0.1.0, complete deployment guide (NixOS module, Docker/Podman compose, reverse proxy, Pocket ID, VAPID, backups) verified by nixosTest + Docker/Podman smoke | T14b (last) | Gemini | yes (NixOS, secrets, CI) | SPEC 6, 9 (deploy for the 2-week daily-use exit) | - |
+| T17 | Subtask + checklist editing UI in the detail panel (add/edit/toggle/delete, checklist reorder drag + keyboard) | T16 | GPT | no | SPEC 5.2 | #41 |
+| T18 | Task reorder (drag + Alt+arrows), drag tasks onto sidebar lists with Undo, N/Q shortcuts | T17 | GPT | no | SPEC 5.1, 5.2, 5.7 | #41 |
+| T19a | Reopen + duplicate task endpoints | - | Gemini | yes (reminders) | SPEC 5.2, 5.5 | - |
+| T19b | Task context menu (right click, ..., Shift+F10), list/folder right click, multi-select + bulk actions | T18, T19a | GPT | no | prototype gemini-a-v2 items 4-6 | - |
 
 Also: the very first small PR (#22, test env VAPID keys + smoke assertion) is a prerequisite for manual push checks.
 
