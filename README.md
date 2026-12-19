@@ -140,4 +140,6 @@ NixOS 26.11). Minimal NixOS example:
 See [docs/deployment.md](docs/deployment.md) for Docker/Podman, all module options and the reverse proxy.
 
 ## License
-Not decided yet. Until a license is added, all rights are reserved.
+BrinkeTask is free software licensed under the [GNU Affero General Public License v3.0 or later](LICENSE)
+(`AGPL-3.0-or-later`). If you run a modified version as a network service, you must offer its source code to
+its users (AGPL section 13).
