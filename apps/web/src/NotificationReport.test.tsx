@@ -21,6 +21,7 @@ async function mount() {
       <main>
         <NotificationReport
           profile={{ timeZone: 'Europe/Paris', dateFormat: 'MM/dd/yyyy' }}
+          revision={0}
           onExpired={expired}
         />
       </main>

@@ -9,6 +9,7 @@ import * as push from './push';
 
 export function Settings({
   profile,
+  revision,
   onExpired,
   registration,
   deviceRevision,
@@ -18,6 +19,7 @@ export function Settings({
   children?: ReactNode;
   onSuccess?: () => void;
   profile: Pick<Me, 'id' | 'timeZone' | 'dateFormat'>;
+  revision: number;
   onExpired: () => void;
   deviceRevision?: number;
   registration: Promise<ServiceWorkerRegistration> | undefined;
@@ -177,18 +179,22 @@ export function Settings({
             <Button
               variant="secondary"
               aria-expanded={reportOpen}
+              aria-controls="notification-report"
               onClick={() => setReportOpen(!reportOpen)}
             >
               {t('report.title')}
             </Button>
           </h3>
-          {reportOpen && (
-            <NotificationReport
-              key={profile.id + ':' + profile.timeZone}
-              profile={profile}
-              onExpired={onExpired}
-            />
-          )}
+          <div id="notification-report" hidden={!reportOpen}>
+            {reportOpen && (
+              <NotificationReport
+                key={profile.id}
+                profile={profile}
+                revision={revision}
+                onExpired={onExpired}
+              />
+            )}
+          </div>
         </div>
       </section>
       {key && (

@@ -278,7 +278,8 @@
   "report": {
     "title": "Report",
     "range": "Report range",
-    "days": "Last {count} days",
+    "days": "Last {count, number} days",
+    "loading": "Loading report…",
     "period": "{from} – {to} ({zone})",
     "error": "Could not load the notification report.",
     "empty": "No reminders were scheduled during this period.",
