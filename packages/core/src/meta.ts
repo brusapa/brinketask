@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 
 /** Response body of `GET /api/v1/meta`. Placeholder schema until the API grows. */
 export const metaSchema = z.object({

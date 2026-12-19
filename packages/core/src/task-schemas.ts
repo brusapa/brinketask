@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { versionSchema } from './me.js';
 import { MAX_REMINDERS_PER_TASK } from './reminders.js';
 import {
