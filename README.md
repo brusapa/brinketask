@@ -3,9 +3,25 @@
 A self-hosted, TickTick-style task manager: projects/lists, reliable reminders (Web Push) and recurring tasks.
 Web first; Android later. Single-user today, multi-user ready. Authentication via OIDC only (e.g. Pocket ID).
 
-**Status:** v0.1.0 — Phase 1b web MVP complete (project lists, folders, tags, subtasks, checklists,
-recurring tasks, reminders, Web Push with Service Worker actions, smart lists, quick add, search,
-preferences, and notification delivery report). See [CHANGELOG.md](CHANGELOG.md).
+**Status:** v0.1.0, the complete web MVP (Phases 0, 1a and 1b). See [CHANGELOG.md](CHANGELOG.md).
+
+## Features
+- **Organization:** folders, color-coded lists, tags, four priorities, subtasks (one level) and checklists;
+  drag and drop, context menus and multi-select.
+- **Smart lists:** Today (with an Overdue section), Tomorrow, Next 7 Days, Inbox and Completed; sort by
+  manual order, date or priority.
+- **Recurring tasks** (TickTick model): daily, weekly, monthly ("day N" or "Nth weekday", including "last")
+  and yearly rules with intervals, end date or count; repeat from the due date or from completion; skip and
+  undo. Correct across DST changes and short months.
+- **Reliable reminders:** up to five per task, durable scheduler (no duplicates or losses across restarts),
+  Web Push with the tab closed and notification actions (Complete, Snooze +10 min / +1 h / Tomorrow).
+- **Quick add** with chips: `#tag`, `!high`, `^List` and simple English dates (`tomorrow 9am`, `fri 18:00`,
+  `24/12`).
+- **Search** over titles, descriptions and checklists (`/` shortcut) and keyboard shortcuts.
+- **Preferences:** time zone (floating or pinned per task), week start, date and time formats, light/dark
+  theme following the system; notification delivery report.
+- **Self-hosting:** one process plus PostgreSQL; OCI image for Docker/Podman and a NixOS module; OIDC-only
+  login restricted to a group.
 
 ## Documents
 - [CHANGELOG.md](CHANGELOG.md) — release notes
@@ -22,7 +38,8 @@ preferences, and notification delivery report). See [CHANGELOG.md](CHANGELOG.md)
 - [design/](design/) — UI briefs, prototypes and decisions ([design/ui-decisions.md](design/ui-decisions.md))
 
 ## Repository layout
-- `packages/core` — pure domain code shared by server and web (Zod schemas, version)
+- `packages/core` — pure domain code shared by server and web: Zod schemas, the Temporal-based date and
+  recurrence engine, reminder and snooze rules, smart-list classification, the quick-add parser and sort keys
 - `apps/server` — Node.js + Hono API server; also serves the built SPA; Drizzle migrations in `apps/server/drizzle`
 - `apps/web` — React + Vite + Tailwind v4 + shadcn/ui single-page app (i18n catalogs in `src/i18n/locales`)
 - `nix/` — Nix package, OCI image, NixOS module and checks (wired up in `flake.nix`)
@@ -114,21 +131,33 @@ stdout.
 ## Deployment
 Published OCI image (`ghcr.io/brusapa/brinketask`, Docker / Podman) with an example
 [`compose.yaml`](compose.yaml), or natively on NixOS with the flake module (tested against
-NixOS 26.11). Minimal NixOS example:
+NixOS 26.11). Minimal NixOS example (login needs the OIDC settings; reminders need the VAPID keys):
 
 ```nix
 {
-  inputs.brinketask.url = "github:brusapa/brinketask";
+  inputs.brinketask.url = "github:brusapa/brinketask/v0.1.0";
 
   outputs = { nixpkgs, brinketask, ... }: {
     nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
       modules = [
         brinketask.nixosModules.default
         {
           services.brinketask = {
             enable = true;
-            publicUrl = "https://tasks.example.com";
+            publicUrl = "https://tasks.example.com"; # behind your HTTPS reverse proxy
             database.createLocally = true;
+            settings = {
+              BRINKETASK_OIDC_ISSUER = "https://id.example.com";
+              BRINKETASK_OIDC_CLIENT_ID = "brinketask";
+              # Runtime paths outside the Nix store (sops-nix, agenix...), loaded via LoadCredential.
+              BRINKETASK_OIDC_CLIENT_SECRET_FILE = "/run/secrets/brinketask/oidc_client_secret";
+            };
+            push = {
+              vapidPublicKey = "<base64url VAPID public key>";
+              vapidSubject = "mailto:admin@example.com";
+              vapidPrivateKeyFile = "/run/secrets/brinketask/vapid_private_key";
+            };
           };
         }
       ];
@@ -137,7 +166,8 @@ NixOS 26.11). Minimal NixOS example:
 }
 ```
 
-See [docs/deployment.md](docs/deployment.md) for Docker/Podman, all module options and the reverse proxy.
+See [docs/deployment.md](docs/deployment.md) for the step-by-step guide: Pocket ID client, VAPID key generation,
+reverse proxy, Docker/Podman, all module options, upgrades and backups.
 
 ## License
 BrinkeTask is free software licensed under the [GNU Affero General Public License v3.0 or later](LICENSE)
