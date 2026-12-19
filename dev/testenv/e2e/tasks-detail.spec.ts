@@ -1,13 +1,20 @@
-// E2E tests for task detail flows against the test environment with real OIDC login and
-// a fixed Playwright clock: priorities, dates, pinned time zone, recurrence editor + skip,
-// reminders (add/remove/5-cap/date-kind change), subtasks + completion prompt, checklist, 409.
-import { expect, test } from '@playwright/test';
+// E2E tests for task detail flows:
+//   1. Live Podman pod with real OIDC login and fixed Playwright clock: priorities, dates, pinned
+//      time zone, recurrence editor (Monthly day 31 + Custom interval/weekdays/count), reminders
+//      (add/remove/5-cap/date-kind change/clear), optimistic-concurrency 409 reload, subtasks +
+//      completion prompt, and checklist display.
+//   2. Fixed server clock harness (`createApp({ nowInstant })`): Skip occurrence on a custom
+//      4-occurrence series with exact next occurrence, open status, and saved weekdays (no
+//      dependence on the real system date).
+import { expect } from '@playwright/test';
+import { ClockHarness, signInViaFakeOidc } from './clock-harness.js';
 import {
   apiGetJson,
   apiPatchJson,
   apiPostJson,
   loginAsAlice,
   newUuidV7,
+  test,
   uniqueLabel,
 } from './helpers.js';
 
@@ -24,6 +31,7 @@ interface TaskResponse {
   timeZone: string | null;
   rrule: string | null;
   repeatFrom: string | null;
+  occurrenceCount: number;
   version: number;
   reminders: { id: string; kind: string; offsetMinutes: number | null }[];
   subtasks: { id: string; title: string; status: string }[];
@@ -32,8 +40,9 @@ interface TaskResponse {
 
 test('task detail: priorities, dates, recurrence editor, reminders, subtasks, checklist and 409 conflict', async ({
   browser,
+  aliceSessionCookie,
 }) => {
-  const { context, page, cleanup } = await loginAsAlice(browser);
+  const { context, page, cleanup } = await loginAsAlice(browser, aliceSessionCookie);
   try {
     // Freeze browser clock for deterministic calendar/recurrence preview behavior.
     await page.clock.install({ time: new Date('2026-06-15T10:00:00Z') });
@@ -100,7 +109,7 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     await expect(detail.getByText(/Every month on the 31st/)).toBeVisible();
     await expect(detail.getByText(/Upcoming dates:/)).toBeVisible();
 
-    // Switch to Custom (interval 2, every 2 weeks on Mon+Wed, count 4) then Weekly.
+    // Switch to Custom (interval 2, every 2 weeks on Mon+Wed, count 4).
     await detail.getByLabel(/^Repeat(?! from)/).selectOption('custom');
     await detail.getByLabel('Frequency').selectOption('WEEKLY');
     await detail.getByLabel('Interval', { exact: true }).fill('2');
@@ -136,19 +145,11 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     expect(saved.dueDate).toBe('2027-01-31');
     expect(saved.dueTime).toBe('09:30:00');
     expect(saved.timeZone).toBe('America/New_York');
-    expect(saved.rrule).toContain('FREQ=WEEKLY');
-    expect(saved.rrule).toContain('INTERVAL=2');
-    expect(saved.rrule).toContain('COUNT=4');
+    expect(saved.rrule).toBe('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4');
     expect(saved.reminders).toHaveLength(2);
     expect(saved.reminders.map((r) => r.offsetMinutes).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual(
       [0, 15],
     );
-
-    // Skip occurrence advances the recurring task without completing it.
-    await detail.getByRole('button', { name: 'Skip occurrence', exact: true }).click();
-    await expect(page.getByText('Occurrence skipped')).toBeVisible();
-    const afterSkip = await apiGetJson<TaskResponse>(page, `/api/v1/tasks/${created.id}`);
-    expect(afterSkip.dueDate).not.toBe('2027-01-31');
 
     // Removing the due date warns and clears recurrence + reminders together.
     await detail.getByLabel('Date type').selectOption('none');
@@ -234,7 +235,112 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     const subAfterYes = await apiGetJson<TaskResponse>(page, `/api/v1/tasks/${subtask.id}`);
     expect(subAfterYes.status).toBe('completed');
   } finally {
-    await cleanup.run();
-    await context.close();
+    try {
+      await cleanup.run();
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('task detail recurrence Skip with injected server clock advances to exact next occurrence', async ({
+  browser,
+}) => {
+  const fixedNowIso = '2026-06-15T10:00:00Z';
+  const harness = await ClockHarness.start(fixedNowIso);
+  const { publicUrl } = harness.info;
+  const context = await browser.newContext({
+    baseURL: publicUrl,
+    viewport: { width: 1280, height: 840 },
+    timezoneId: 'Europe/Madrid',
+  });
+
+  try {
+    const page = await context.newPage();
+    expect(await signInViaFakeOidc(page, harness, 'alice')).toBe(302);
+    await page.waitForURL(`${publicUrl}/`);
+    await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+
+    await page.clock.install({ time: new Date(fixedNowIso) });
+    await page.goto(publicUrl);
+    await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+
+    const listsRes = await apiGetJson<{ lists: { id: string; kind: string }[] }>(
+      page,
+      '/api/v1/lists',
+    );
+    const inboxId = listsRes.lists.find((l) => l.kind === 'inbox')!.id;
+
+    const title = 'FixedClockSkipTask';
+    const created = await apiPostJson<TaskResponse>(
+      page,
+      '/api/v1/tasks',
+      { id: newUuidV7(), listId: inboxId, title },
+      201,
+      publicUrl,
+    );
+
+    await page.reload();
+    await page.getByRole('button', { name: title }).click();
+    const detail = page.getByRole('complementary', { name: 'Task details' });
+    await expect(detail).toBeVisible();
+
+    // Configure datetime task on Sunday 2027-01-31 09:30 America/New_York, repeating every 2 weeks
+    // on Mon + Wed for 4 occurrences.
+    await detail.getByLabel('Date type').selectOption('datetime');
+    await detail.getByLabel('Due date', { exact: true }).fill('31/01/2027');
+    await detail.getByLabel('Due time', { exact: true }).fill('09:30');
+    await detail.getByLabel('Time zone').selectOption('America/New_York');
+    await detail.getByLabel(/^Repeat(?! from)/).selectOption('custom');
+    await detail.getByLabel('Frequency').selectOption('WEEKLY');
+    await detail.getByLabel('Interval', { exact: true }).fill('2');
+    await detail.getByRole('button', { name: 'Mon', exact: true }).click();
+    await detail.getByRole('button', { name: 'Wed', exact: true }).click();
+    await detail.getByLabel('Ends').selectOption('count');
+    await detail.getByLabel('Number of occurrences', { exact: true }).fill('4');
+
+    const savePatch = page.waitForResponse(
+      (res) =>
+        res.url().endsWith(`/api/v1/tasks/${created.id}`) &&
+        res.request().method() === 'PATCH' &&
+        res.status() === 200,
+    );
+    await detail.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await savePatch;
+
+    const saved = await apiGetJson<TaskResponse>(page, `/api/v1/tasks/${created.id}`);
+    expect(saved.status).toBe('open');
+    expect(saved.dueDate).toBe('2027-01-31');
+    expect(saved.dueTime).toBe('09:30:00');
+    expect(saved.timeZone).toBe('America/New_York');
+    expect(saved.rrule).toBe('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4');
+    expect(saved.occurrenceCount).toBe(0);
+
+    // Skip occurrence against the injected 2026-06-15T10:00:00Z server clock: Sunday 2027-01-31
+    // (week of 2027-01-25) advances by 2 weeks to Monday 2027-02-08 while staying open.
+    const skipRes = page.waitForResponse(
+      (res) =>
+        res.url().endsWith(`/api/v1/tasks/${created.id}/skip`) &&
+        res.request().method() === 'POST' &&
+        res.status() === 200,
+    );
+    await detail.getByRole('button', { name: 'Skip occurrence', exact: true }).click();
+    await skipRes;
+    await expect(page.getByText('Occurrence skipped')).toBeVisible();
+
+    const afterSkip = await apiGetJson<TaskResponse>(page, `/api/v1/tasks/${created.id}`);
+    expect(afterSkip.status).toBe('open');
+    expect(afterSkip.dueDate).toBe('2027-02-08');
+    expect(afterSkip.dueTime).toBe('09:30:00');
+    expect(afterSkip.timeZone).toBe('America/New_York');
+    expect(afterSkip.rrule).toBe('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4');
+    expect(afterSkip.occurrenceCount).toBe(1);
+    await expect(detail.getByLabel('Due date', { exact: true })).toHaveValue('08/02/2027');
+  } finally {
+    try {
+      await context.close();
+    } finally {
+      await harness.stop();
+    }
   }
 });
