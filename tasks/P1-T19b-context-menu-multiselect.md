@@ -35,4 +35,5 @@ CalendarField,Snooze}.tsx`.
 `pnpm typecheck`, `pnpm lint`, `pnpm -r test`, `pnpm build`, `pnpm --filter @brinketask/web audit:a11y` (UI tasks) and
 `nix flake check` pass; extend the Playwright E2E specs in `dev/testenv/e2e/` for the new flows (fixed clock). i18n: every
 new string in the catalog. English only; no secrets, IPs, hostnames, usernames or absolute paths. Small Conventional
-Commits; do not push or merge. Report with light and dark screenshots for UI work.
+Commits; do not push or merge. The report ends with the spec coverage table required by `PROCESS.md`
+(one row per requirement of the referenced SPEC sections and prototype items). Report with light and dark screenshots for UI work.

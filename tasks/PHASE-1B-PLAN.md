@@ -26,6 +26,8 @@ Critical = auth, permissions, recurrence, reminders, migrations, NixOS (two revi
 | T17 | Subtask + checklist editing UI in the detail panel (add/edit/toggle/delete, checklist reorder drag + keyboard) | T16 | GPT | no | SPEC 5.2 | #41 |
 | T18 | Task reorder (drag + Alt+arrows), drag tasks onto sidebar lists with Undo, N/Q shortcuts | T17 | GPT | no | SPEC 5.1, 5.2, 5.7 | #41 |
 | T19a | Reopen + duplicate task endpoints | - | Gemini | yes (reminders) | SPEC 5.2, 5.5 | - |
+| T20 | HTTP security headers (CSP, frame-ancestors, nosniff, COOP, Permissions-Policy) | - | Gemini | yes (security) | SPEC 4, 6 | - |
+| T21 | Installable PWA (manifest, icons, theme-color) | T20 | GPT | no | SPEC 5.6, 5.8 | - |
 | T19b | Task context menu (right click, ..., Shift+F10), list/folder right click, multi-select + bulk actions | T18, T19a | GPT | no | prototype gemini-a-v2 items 4-6 | - |
 
 Also: the very first small PR (#22, test env VAPID keys + smoke assertion) is a prerequisite for manual push checks.
