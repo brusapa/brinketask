@@ -2948,6 +2948,8 @@ export async function updateChecklistItem(
 ): Promise<{ item: ChecklistItemDto; taskVersion: number }> {
   return db.transaction(async (tx) => {
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+    if (input.taskVersion !== undefined && task.version !== input.taskVersion)
+      throw conflict('version_conflict', { currentVersion: task.version });
     const [existing] = await tx
       .select()
       .from(checklistItems)
