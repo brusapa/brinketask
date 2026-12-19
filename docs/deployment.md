@@ -163,11 +163,40 @@ proxy in front of it:
   - Forward standard proxy headers (`Host`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
     `X-Forwarded-For`) and preserve the browser's `Origin` header untouched (required for CSRF
     checks).
-  - Set `BRINKETASK_TRUST_PROXY` to the proxy's IP or CIDR (e.g. `127.0.0.1` for a proxy on the
-    same host, or `192.0.2.10` / `192.0.2.0/24` for a separate proxy host). BrinkeTask walks
-    `X-Forwarded-For` right-to-left only when the direct peer matches `BRINKETASK_TRUST_PROXY`,
-    recording the client IP on each session. If `BRINKETASK_TRUST_PROXY` is empty,
-    `X-Forwarded-For` is ignored.
+  - Set `BRINKETASK_TRUST_PROXY` to the **immediate TCP peer** IP or CIDR seen by BrinkeTask:
+    - **Native deployment (proxy on the same host):** `127.0.0.1` (and `::1` if proxying over
+      IPv6 loopback).
+    - **Native deployment (proxy on another host):** the proxy's private IP or CIDR (e.g.
+      `192.0.2.10` or `192.0.2.0/24`).
+    - **Container deployment (Docker / Podman):** do **not** use `127.0.0.1` — inside a
+      container's network namespace, `127.0.0.1` is the container's own loopback. When a host
+      reverse proxy forwards to `-p 127.0.0.1:8080:8080`, BrinkeTask sees the container network's
+      bridge gateway or rootless port-forwarder peer IP instead, so `TRUST_PROXY=127.0.0.1` would
+      never match and `X-Forwarded-For` would be ignored. Identify the actual peer for your
+      network setup:
+      - *Docker Compose (proxy on host):* inspect the Compose bridge network gateway/subnet:
+        ```sh
+        docker network inspect brinketask_default \
+          --format '{{range .IPAM.Config}}{{.Gateway}} ({{.Subnet}}){{end}}'
+        ```
+        Set `TRUST_PROXY` to the reported gateway IP (or narrower bridge CIDR if needed).
+      - *Rootless Podman / Quadlet (proxy on host):* inspect the Podman network gateway
+        (`brinketask_default` for Podman Compose, or `systemd-brinketask` for the Quadlet unit
+        below):
+        ```sh
+        podman network inspect systemd-brinketask \
+          --format '{{range .Subnets}}{{.Gateway}} ({{.Subnet}}){{end}}'
+        ```
+        Depending on the rootless network backend (`pasta` / `slirp4netns` vs. bridge), the
+        published-port peer may be that network gateway or the rootless forwarder address; confirm
+        the peer address observed by the container (for example in debug logs when testing login)
+        and set `TRUST_PROXY` to that exact IP or CIDR.
+      - *Reverse proxy in a container on the same network:* attach the proxy container to the
+        Compose/Podman network and set `TRUST_PROXY` to the proxy container's static IP (or
+        dedicated proxy subnet).
+    BrinkeTask walks `X-Forwarded-For` right-to-left only when the direct TCP peer matches
+    `BRINKETASK_TRUST_PROXY`, recording the client IP on each session. If `BRINKETASK_TRUST_PROXY`
+    is empty (or does not match the peer), BrinkeTask fails safe and ignores `X-Forwarded-For`.
 - **WebSockets are NOT needed:** BrinkeTask uses standard HTTP/1.1 or HTTP/2 REST calls and
   outbound HTTPS Web Push. No WebSocket `Upgrade` proxying rules are required.
 
@@ -361,8 +390,9 @@ services.brinketask = {
      sudo nixos-rebuild switch --rollback
      ```
    - If the release **did** apply a schema migration, stop `brinketask.service`, restore the
-     pre-upgrade `pg_dump` backup into PostgreSQL, and then run
-     `sudo nixos-rebuild switch --rollback`.
+     pre-upgrade `pg_dump` backup into a **fresh** database owned by `brinketask` (with
+     `--role=brinketask`) and verify an application query as that role (see [Backups](#backups)),
+     then run `sudo nixos-rebuild switch --rollback`.
 
 ---
 
@@ -382,6 +412,23 @@ Nix runtime closure of BrinkeTask (Node.js slim + shared libraries + compiled bi
 bundled server, SPA, and SQL migrations), CA certificates, minimal `/etc/passwd`/`/etc/group`, and
 an empty `/tmp`. There is no shell, coreutils, or package manager (`docker exec ... sh` will fail).
 It includes a built-in shell-less `HEALTHCHECK`: `["CMD", "/bin/brinketask", "--healthcheck"]`.
+
+> **GHCR package visibility (first publish):** GitHub Container Registry creates newly published
+> packages as **private** by default. After the first GitHub Actions publish run, make the package
+> public so hosts can pull `ghcr.io/brusapa/brinketask` without authentication:
+>
+> 1. Open **GitHub → `brusapa` → Packages → `brinketask` → Package settings**.
+> 2. Under **Danger Zone → Change visibility**, set the package to **Public** (and confirm under
+>    **Manage Actions access / Connect repository** that it is linked to `brusapa/brinketask`).
+>
+> Until the package is public (or if you keep a fork's package private), log in with a GitHub token
+> carrying `read:packages` before pulling:
+>
+> ```sh
+> printf '%s\n' "$GHCR_READ_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+> # Or with Podman:
+> printf '%s\n' "$GHCR_READ_TOKEN" | podman login ghcr.io -u <github-user> --password-stdin
+> ```
 
 ### Verifying the image digest
 
@@ -421,6 +468,13 @@ healthchecks on both services (explicit `pg_isready` on `db`, built-in `/bin/bri
 on `app`), read-only root filesystem, dropped capabilities, and **file-based secrets only** — no
 secrets appear in `compose.yaml` or `.env`.
 
+#### Fresh install (new database volume)
+
+Use these steps only for a **new** deployment without an existing `db-data` volume. If you are
+upgrading an existing Compose installation that previously passed secrets as environment variables,
+follow [Upgrading an existing Compose deployment](#upgrading-an-existing-compose-deployment-pre-v010-to-file-secrets)
+instead so you do not regenerate the PostgreSQL password.
+
 1. **Create the secret files** inside a mode `0700` directory:
 
    ```sh
@@ -440,9 +494,8 @@ secrets appear in `compose.yaml` or `.env`.
    chmod 0444 secrets/*
    ```
 
-   > Leaving `secrets/vapid_private_key` as a 0-byte empty file (together with empty
-   > `BRINKETASK_VAPID_PUBLIC_KEY` and `BRINKETASK_VAPID_SUBJECT`) starts BrinkeTask without Web
-   > Push.
+   > Leaving `secrets/vapid_private_key` as a 0-byte empty file (together with empty or omitted
+   > `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT` in `.env`) starts BrinkeTask without Web Push.
 
 2. **Create `.env`** next to `compose.yaml` with non-secret settings only:
 
@@ -453,7 +506,9 @@ secrets appear in `compose.yaml` or `.env`.
    OIDC_CLIENT_ID=brinketask
    OIDC_ALLOWED_GROUP=brinketask
    DEFAULT_TIME_ZONE=Europe/Madrid
-   TRUST_PROXY=127.0.0.1
+   # Set to the immediate reverse-proxy peer IP/CIDR seen inside the container (NOT 127.0.0.1;
+   # see Section 3 to inspect your Compose bridge/rootless gateway). Leave empty until verified.
+   TRUST_PROXY=<proxy-gateway-ip-or-cidr>
    VAPID_PUBLIC_KEY=<your-base64url-vapid-public-key>
    VAPID_SUBJECT=mailto:admin@example.com
    ```
@@ -466,7 +521,10 @@ secrets appear in `compose.yaml` or `.env`.
    curl --fail http://127.0.0.1:8080/api/v1/meta
    ```
 
-   BrinkeTask binds only `127.0.0.1:8080` on the host; put Caddy or nginx in front of it.
+   BrinkeTask binds only `127.0.0.1:8080` on the host; put Caddy or nginx in front of it, then
+   inspect the Compose network gateway (e.g.
+   `docker network inspect brinketask_default --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}'`)
+   and set `TRUST_PROXY` in `.env` accordingly before recreating `app`.
 
 ### Podman Quadlet (rootless systemd units)
 
@@ -544,18 +602,18 @@ Environment=BRINKETASK_OIDC_CLIENT_ID=brinketask
 Environment=BRINKETASK_OIDC_CLIENT_SECRET_FILE=/run/secrets/brinketask_oidc_secret
 Environment=BRINKETASK_OIDC_ALLOWED_GROUP=brinketask
 Environment=BRINKETASK_DEFAULT_TIME_ZONE=Europe/Madrid
-Environment=BRINKETASK_TRUST_PROXY=127.0.0.1
+# Set to the immediate reverse-proxy peer IP/CIDR seen inside the container (NOT 127.0.0.1;
+# see Section 3 and `podman network inspect systemd-brinketask`). Omit until verified.
+Environment=BRINKETASK_TRUST_PROXY=<proxy-gateway-ip-or-cidr>
 Environment=BRINKETASK_VAPID_PUBLIC_KEY=<your-base64url-vapid-public-key>
 Environment=BRINKETASK_VAPID_PRIVATE_KEY_FILE=/run/secrets/brinketask_vapid_private_key
 Environment=BRINKETASK_VAPID_SUBJECT=mailto:admin@example.com
 Secret=brinketask_database_url,type=mount,uid=10001,gid=10001,mode=0400
 Secret=brinketask_oidc_secret,type=mount,uid=10001,gid=10001,mode=0400
 Secret=brinketask_vapid_private_key,type=mount,uid=10001,gid=10001,mode=0400
-HealthCmd=/bin/brinketask --healthcheck
-HealthInterval=30s
-HealthTimeout=5s
-HealthRetries=3
-HealthStartPeriod=15s
+# Do NOT set a string-form HealthCmd here: Podman turns plain HealthCmd strings into CMD-SHELL
+# (/bin/sh -c), which fails on this shell-less image. Leaving HealthCmd unset inherits the image's
+# built-in exec-form HEALTHCHECK (["CMD", "/bin/brinketask", "--healthcheck"]).
 
 [Service]
 Restart=on-failure
@@ -564,15 +622,63 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
-Enable and start (with lingering enabled so rootless user services survive logout):
+Reload Quadlet and start the stack (with lingering enabled so rootless user services survive
+logout):
 
 ```sh
 loginctl enable-linger "$USER"
 systemctl --user daemon-reload
-systemctl --user enable --now brinketask-db.service brinketask.service
+systemctl --user start brinketask.service
+systemctl --user status brinketask-db.service brinketask.service
 ```
 
+> Quadlet-generated units cannot be enabled with `systemctl --user enable`: the
+> `WantedBy=default.target` lines in `[Install]` already wire them to start at boot when
+> `daemon-reload` runs, and `Requires=brinketask-db.service` starts PostgreSQL automatically when
+> `brinketask.service` starts.
+
 ### Upgrading containers with database migrations
+
+#### Upgrading an existing Compose deployment (pre-v0.1.0 to file secrets)
+
+If you already run an earlier `compose.yaml` where secrets were supplied via environment variables
+(`POSTGRES_PASSWORD`, `OIDC_CLIENT_SECRET`, `VAPID_PRIVATE_KEY`) against an existing `db-data`
+volume, migrate to file secrets **without** regenerating credentials:
+
+1. **Back up the database first** (see [Backups](#backups)).
+2. **Preserve the existing database password and move existing secrets into `./secrets/`:**
+   PostgreSQL ignores `POSTGRES_PASSWORD_FILE` on an already-initialized `db-data` volume and keeps
+   the existing password for role `brinketask`, so generating a new password would break
+   `DATABASE_URL` authentication. Write the **existing** values into the four secret files:
+   ```sh
+   mkdir -m 0700 secrets
+   # Use your EXISTING POSTGRES_PASSWORD (do NOT run openssl rand):
+   printf '%s\n' '<existing-POSTGRES_PASSWORD>' > secrets/postgres_password
+   printf 'postgres://brinketask:%s@db:5432/brinketask\n' '<existing-POSTGRES_PASSWORD>' > secrets/database_url
+   # Move existing OIDC client secret and VAPID private key (empty file if unset; never regenerate VAPID):
+   printf '%s\n' '<existing-OIDC_CLIENT_SECRET>' > secrets/oidc_client_secret
+   printf '%s\n' '<existing-VAPID_PRIVATE_KEY>'  > secrets/vapid_private_key
+   chmod 0444 secrets/*
+   ```
+3. **Update `.env` (and any exported host variables):**
+   - Remove `POSTGRES_PASSWORD`, `OIDC_CLIENT_SECRET`, and `VAPID_PRIVATE_KEY` so secrets live only
+     in `./secrets/`.
+   - Rename the two host variables whose names changed in `compose.yaml` if you previously set them:
+     - `BRINKETASK_SCHEDULER` → `SCHEDULER`
+     - `BRINKETASK_PURGE_INTERVAL_SECONDS` → `PURGE_INTERVAL_SECONDS`
+   - Set `BRINKETASK_IMAGE` (for example `ghcr.io/brusapa/brinketask:v0.1.0` or a digest-pinned
+     reference) and verify `TRUST_PROXY` matches your container network's immediate proxy peer (see
+     [Section 3](#3-reverse-proxy)).
+4. **Pull and recreate both services** so `db` and `app` mount `./secrets/*`:
+   ```sh
+   docker compose pull app && docker compose up -d
+   # Or with Podman Compose:
+   podman compose pull app && podman compose up -d
+   ```
+5. Verify `curl --fail http://127.0.0.1:8080/healthz` and
+   `curl --fail http://127.0.0.1:8080/api/v1/meta`.
+
+#### Standard image upgrade (already using file secrets)
 
 1. **Back up the database first** (see [Backups](#backups)).
 2. Verify the digest of the new release tag and update `BRINKETASK_IMAGE` in `.env` (or `Image=` in
@@ -587,8 +693,9 @@ systemctl --user enable --now brinketask-db.service brinketask.service
    migrations automatically (`BRINKETASK_MIGRATE=true`). Set `BRINKETASK_MIGRATE=false` only if you
    manage migrations externally.
 4. Check `curl --fail http://127.0.0.1:8080/healthz` and `curl --fail http://127.0.0.1:8080/api/v1/meta`.
-   If an upgrade fails after a migration, restore the pre-upgrade `pg_dump` backup before reverting
-   `BRINKETASK_IMAGE`.
+   If an upgrade fails after applying a migration, stop `app`, restore the pre-upgrade `pg_dump`
+   backup into a **fresh** database owned by `brinketask` and verify an application query (see
+   [Backups](#backups)), then revert `BRINKETASK_IMAGE` and start `app`.
 
 ---
 
@@ -616,20 +723,44 @@ docker compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketa
   > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
 ```
 
-Restore into a clean database (stop BrinkeTask first):
+Restore into a **fresh** database owned by the application role (`brinketask`), stop BrinkeTask
+first, and verify with an application query before starting the service again. Do **not** rely on
+`pg_restore --clean`: `--clean` only drops objects present in the dump, so tables, columns, or
+indexes introduced by a later migration would remain after a rollback. Passing `--role=brinketask`
+ensures every restored schema, table, sequence, and index is owned by the application role rather
+than the database administrator (`postgres`):
 
 ```sh
-# NixOS:
+# NixOS (local PostgreSQL — role "brinketask" is a non-superuser DynamicUser role):
 sudo systemctl stop brinketask.service
-sudo -u postgres pg_restore -d brinketask --clean --if-exists --no-owner --no-acl brinketask-YYYYMMDDTHHMMSSZ.dump
+sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE IF EXISTS brinketask;" \
+  -c "CREATE DATABASE brinketask OWNER brinketask;"
+sudo -u postgres pg_restore -d brinketask --no-owner --no-acl --role=brinketask --exit-on-error \
+  brinketask-YYYYMMDDTHHMMSSZ.dump
+# Verify ownership and readability as the application role before restarting:
+sudo -u postgres psql -d brinketask -v ON_ERROR_STOP=1 \
+  -c "SET ROLE brinketask; SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
 sudo systemctl start brinketask.service
 
-# Docker Compose (or `podman compose`):
+# Docker Compose (or replace `docker` with `podman`):
 docker compose stop app
-docker compose exec -T db pg_restore -U brinketask -d brinketask --clean --if-exists --no-owner --no-acl \
+docker compose exec -T db psql -U brinketask -d postgres -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE IF EXISTS brinketask;" \
+  -c "CREATE DATABASE brinketask OWNER brinketask;"
+docker compose exec -T db pg_restore -U brinketask -d brinketask \
+  --no-owner --no-acl --role=brinketask --exit-on-error \
   < brinketask-YYYYMMDDTHHMMSSZ.dump
+# Verify with an application query before restarting (if using an external DB with a separate
+# admin role, prepend `SET ROLE <app_role>;` just like the NixOS check above):
+docker compose exec -T db psql -U brinketask -d brinketask -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
 docker compose start app
 ```
+
+> If another client session holds a connection to `brinketask`, `DROP DATABASE` refuses to drop it;
+> close that session first (or use `DROP DATABASE IF EXISTS brinketask WITH (FORCE);` on PostgreSQL
+> 13+).
 
 ### Health endpoints for monitoring
 
@@ -639,8 +770,15 @@ docker compose start app
 | `GET /healthz` | `200` healthy / `503` degraded | Readiness & monitoring probe. Checks PostgreSQL (`SELECT 1`, 2 s timeout, coalesced to one probe in flight) and the reminder scheduler. Returns `200` when DB is `ok` and scheduler is `ok`, `disabled`, or `unconfigured`. Returns `503` with stable error codes (`database_unreachable`, `timeout`, `scheduler_stalled` if no tick for > 60 s, or `overdue_jobs` if a pending reminder is unclaimed > 120 s past `fire_at`). |
 | `GET /api/v1/meta` | `200` (`{"name":"BrinkeTask","version":"0.1.0"}`) | Deployed version verification. |
 
-Inside the OCI container or on NixOS, `brinketask --healthcheck` probes local `/healthz` and exits
-`0` on HTTP 200 or `1` otherwise.
+Inside the OCI container, `HOST` (`0.0.0.0`, mapped to `127.0.0.1` by the probe) and `PORT`
+(`8080`) are already set, so `/bin/brinketask --healthcheck` probes local `/healthz` directly and
+exits `0` on HTTP 200 or `1` otherwise. When running `brinketask --healthcheck` from an admin shell
+on NixOS, the shell does **not** inherit systemd's `HOST`/`PORT` and defaults to `127.0.0.1:8080`.
+Pass the configured bind address and port explicitly for any non-default deployment:
+
+```sh
+HOST=192.0.2.10 PORT=8081 brinketask --healthcheck
+```
 
 ### Logs and graceful shutdown
 
@@ -687,9 +825,11 @@ Follow this checklist top to bottom on a new production deployment:
    `./secrets/` / Podman secrets for containers). Never place secrets in git, `compose.yaml`,
    `.env`, or Nix `settings`.
 5. **Deploy BrinkeTask:** Switch your NixOS configuration (`nixos-rebuild switch`) or start the
-   container stack (`docker compose up -d` / `podman compose up -d` / Quadlet) bound to
-   `127.0.0.1:8080`, with `BRINKETASK_PUBLIC_URL=https://tasks.example.com` and
-   `BRINKETASK_TRUST_PROXY` set to your reverse proxy IP.
+   container stack (`docker compose up -d` / `podman compose up -d` / Quadlet — after confirming
+   the GHCR package is public or logging in to `ghcr.io`) bound to `127.0.0.1:8080`, with
+   `BRINKETASK_PUBLIC_URL=https://tasks.example.com` and `BRINKETASK_TRUST_PROXY` set to
+   `127.0.0.1` (native NixOS with a local proxy) or your container network's immediate proxy peer
+   IP/CIDR (Docker/Podman; not `127.0.0.1`).
 6. **Verify health and version through the proxy:**
    - `curl --fail https://tasks.example.com/livez` → `{"status":"ok"}`
    - `curl --fail https://tasks.example.com/healthz` → `status: "ok"`, `database.status: "ok"`,
