@@ -15,7 +15,7 @@ Reviewed commit: `7fa437b`, which matches the PR head. Round-1 reviews were writ
 | Brief 7 / Claude m-3 (r1 #4) | GHCR package visibility | ✅ Resolved | `:416-431` covers making the package public after the first publish, linking it to the repository, and `login --password-stdin` while it is private. The first-run checklist (`:828-832`) refers to it. |
 | Brief 8 / Claude m-4 / GPT m-2 | VAPID `.env` names | ✅ Resolved | `:497-498` |
 | Brief 9 / Claude m-5 / GPT m-3 | Healthcheck `HOST`/`PORT` on NixOS | ✅ Resolved | `:773-781`. The text matches `apps/server/src/healthcheck.ts:14-34`, which maps wildcard addresses to loopback and defaults to `127.0.0.1:8080`. |
-| Brief 10 / GPT m-4 | File-URI prefix in the r1 Claude review | ✅ Resolved | `reviews/PR39-r1-claude.md:104` now says "file URIs". `git diff origin/main...HEAD \| grep 'file:/'` finds nothing. |
+| Brief 10 / GPT m-4 | File-URI prefix in the r1 Claude review | ✅ Resolved | `reviews/PR39-r1-claude.md:104` now says "file URIs". `git diff origin/main...HEAD \| grep for the file-URI prefix` finds nothing. |
 
 ## 2. New findings in the delta
 
