@@ -43,3 +43,32 @@ export const reportFixture = {
     };
   }),
 } satisfies NotificationReportResponse;
+
+const zeroDay = reportFixture.daily[0]!;
+export const emptyReport = {
+  ...reportFixture,
+  counts: {
+    scheduled: 0,
+    expired: 0,
+    cancelled: 0,
+    clicked: 0,
+    actioned: 0,
+    accepted: 0,
+    failed: 0,
+    gone: 0,
+    expiredDeliveries: 0,
+    actionedByAction: { complete: 0, snooze_10m: 0, snooze_1h: 0, snooze_tomorrow: 0 },
+  },
+  latency: {
+    sampleCount: 0,
+    p50Ms: null,
+    p95Ms: null,
+    maxMs: null,
+    slaThresholdMs: 60000,
+    within60sCount: 0,
+    eligibleCount: 0,
+    within60sShare: null,
+    slaMet: null,
+  },
+  daily: reportFixture.daily.map(({ date }) => ({ ...zeroDay, date })),
+} satisfies NotificationReportResponse;

@@ -283,7 +283,7 @@
     "error": "Could not load the notification report.",
     "empty": "No reminders were scheduled during this period.",
     "target": "Accepted in under 60 seconds · 100% target",
-    "fail": "Fail · {within} of {total} eligible ({share, number, percent})",
+    "fail": "Fail · {within, number} of {total, number} eligible",
     "noEligible": "No eligible reminders or deliveries to assess.",
     "jobs": "Reminder jobs",
     "deliveries": "Provider deliveries",
@@ -311,6 +311,6 @@
     "maxMs": "Maximum",
     "ms": "{value, number} ms",
     "noSample": "No samples",
-    "pass": "Pass · {within} of {total} eligible ({share, number, percent})"
+    "pass": "Pass · {within, number} of {total, number} eligible ({share, number, percent})"
   }
 }

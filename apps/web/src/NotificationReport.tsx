@@ -74,6 +74,7 @@ export function NotificationReport({
       <label className="flex items-center gap-2">
         {t('report.range')}
         <select
+          className="rounded-md border bg-background px-2 py-1"
           value={days}
           onChange={(event) => {
             setReport(undefined);
@@ -111,7 +112,9 @@ export function NotificationReport({
               zone: report.range.timeZone,
             })}
           </p>
-          {report.counts.scheduled === 0 ? (
+          {[...jobs, ...deliveries].every((key) => report.counts[key] === 0) &&
+          report.latency.eligibleCount === 0 &&
+          report.latency.sampleCount === 0 ? (
             <p role="status">{t('report.empty')}</p>
           ) : (
             <>
@@ -158,7 +161,9 @@ export function NotificationReport({
                   <caption className="mb-2 text-left font-semibold">{t('report.daily')}</caption>
                   <thead>
                     <tr>
-                      <th scope="col">{t('report.date')}</th>
+                      <th className="text-left" scope="col">
+                        {t('report.date')}
+                      </th>
                       {dailyColumns.map((key) => (
                         <th className="px-2" key={key} scope="col">
                           {t(`report.${key}`)}

@@ -4,7 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NotificationReport } from './NotificationReport';
 import { initI18n } from './i18n';
-import { reportFixture } from './notification-report.test-data';
+import { emptyReport, reportFixture } from './notification-report.test-data';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -33,7 +33,7 @@ it('renders report units, actions, latency and the daily series accessibly', asy
   vi.stubGlobal('fetch', () => Promise.resolve(Response.json(reportFixture)));
   await mount();
   const table = await screen.findByRole('table', { name: 'Daily notification activity' });
-  expect(screen.getByText('Fail · 14 of 16 eligible (88%)')).toBeVisible();
+  expect(screen.getByText('Fail · 14 of 16 eligible')).toBeVisible();
   expect(within(table).getAllByRole('row')).toHaveLength(15);
   const lastDay = within(table).getByRole('row', { name: /03\/29\/2026/ });
   expect(
@@ -92,9 +92,7 @@ it('recovers from an error and shows the empty state for zero-filled days', asyn
     vi
       .fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(
-        Response.json({ ...reportFixture, counts: { ...reportFixture.counts, scheduled: 0 } }),
-      ),
+      .mockResolvedValueOnce(Response.json(emptyReport)),
   );
   await mount();
   expect(await screen.findByRole('alert')).toHaveTextContent(
@@ -103,4 +101,19 @@ it('recovers from an error and shows the empty state for zero-filled days', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   expect(await screen.findByText('No reminders were scheduled during this period.')).toBeVisible();
   expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('distinguishes scheduled reminders without eligible outcomes from a passing target', async () => {
+  vi.stubGlobal('fetch', () =>
+    Promise.resolve(
+      Response.json({
+        ...emptyReport,
+        counts: { ...emptyReport.counts, scheduled: 1 },
+        daily: emptyReport.daily.map((day, index) => ({ ...day, scheduled: index === 0 ? 1 : 0 })),
+      }),
+    ),
+  );
+  await mount();
+  expect(await screen.findByText('No eligible reminders or deliveries to assess.')).toBeVisible();
+  expect(screen.getAllByText('No samples')).toHaveLength(3);
 });

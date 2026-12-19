@@ -1,11 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MAX_DEVICE_LABEL_LENGTH, type PushSubscriptionDto } from '@brinketask/core';
+import { MAX_DEVICE_LABEL_LENGTH, type Me, type PushSubscriptionDto } from '@brinketask/core';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { ApiError } from './api/tasks';
 import { NotificationReport } from './NotificationReport';
-import type { Me } from '@brinketask/core';
 import * as push from './push';
 
 export function Settings({
@@ -185,7 +184,7 @@ export function Settings({
           </h3>
           {reportOpen && (
             <NotificationReport
-              key={profile.id + profile.timeZone}
+              key={profile.id + ':' + profile.timeZone}
               profile={profile}
               onExpired={onExpired}
             />
