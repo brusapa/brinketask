@@ -1465,7 +1465,7 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
       `,
       sql<Record<string, unknown>[]>`
         SELECT nd.id, nd.job_id, nd.subscription_id, nd.status, nd.attempts,
-               nd.first_attempt_at, nd.sent_at, nd.status_code, nd.error, nd.clicked_at, nd.action
+               nd.first_attempt_at, nd.sent_at, nd.status_code, nd.error, nd.clicked_at, nd.actioned_at, nd.action
         FROM notification_deliveries nd
         JOIN reminder_jobs rj ON rj.id = nd.job_id
         JOIN tasks t ON t.id = rj.task_id

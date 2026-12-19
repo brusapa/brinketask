@@ -507,6 +507,7 @@ export const notificationDeliveries = pgTable(
     error: text('error'),
     tag: text('tag').notNull(),
     clickedAt: timestamptz('clicked_at'),
+    actionedAt: timestamptz('actioned_at'),
     action: text('action'),
   },
   (t) => [
@@ -548,9 +549,6 @@ export const notificationActionTokens = pgTable(
   (t) => [
     index('notification_action_tokens_job_id_idx').on(t.jobId),
     index('notification_action_tokens_delivery_id_idx').on(t.deliveryId),
-    uniqueIndex('notification_action_tokens_active_delivery_id_key')
-      .on(t.deliveryId)
-      .where(sql`${t.usedAt} IS NULL`),
     index('notification_action_tokens_expires_at_idx').on(t.expiresAt),
     index('notification_action_tokens_used_at_idx')
       .on(t.usedAt)

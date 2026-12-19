@@ -1,5 +1,5 @@
 {
-  "id": "590fe62b-fc62-4797-a66a-e8b87acdf00e",
+  "id": "aab9748d-65e6-4206-8cd1-bedde03ecc6c",
   "prevId": "eb1b56d5-cf72-4b9b-b596-647207a30647",
   "version": "7",
   "dialect": "postgresql",
@@ -616,22 +616,6 @@
           "method": "btree",
           "with": {}
         },
-        "notification_action_tokens_active_delivery_id_key": {
-          "name": "notification_action_tokens_active_delivery_id_key",
-          "columns": [
-            {
-              "expression": "delivery_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"notification_action_tokens\".\"used_at\" IS NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "notification_action_tokens_expires_at_idx": {
           "name": "notification_action_tokens_expires_at_idx",
           "columns": [
@@ -791,6 +775,12 @@
         },
         "clicked_at": {
           "name": "clicked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actioned_at": {
+          "name": "actioned_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

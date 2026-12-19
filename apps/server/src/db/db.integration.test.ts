@@ -188,7 +188,6 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
               'list_members_user_id_idx',
               'lists_folder_id_idx',
               'lists_owner_sort_key_idx',
-              'notification_action_tokens_active_delivery_id_key',
               'reminder_jobs_user_id_fire_at_idx',
               'tags_owner_id_idx',
               'tags_owner_lower_name_key',
@@ -205,7 +204,6 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           'list_members_user_id_idx',
           'lists_folder_id_idx',
           'lists_owner_sort_key_idx',
-          'notification_action_tokens_active_delivery_id_key',
           'reminder_jobs_user_id_fire_at_idx',
           'tags_owner_id_idx',
           'tags_owner_lower_name_key',
@@ -372,7 +370,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     }
   });
 
-  it('upgrades from 0007 to 0008, deduplicating legacy per-attempt unused action tokens and adding report indexes', async () => {
+  it('upgrades from 0007 to 0008, preserving retry tokens, backfilling actioned_at and adding report index', async () => {
     const baseUrl = databaseUrl ?? '';
     const upgradeDbName = 'brinketask_test_upgrade_0007_0008';
     const stageDir = mkdtempSync(join(tmpdir(), 'brinketask-mig-0007-'));
@@ -444,8 +442,8 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           VALUES (${subId}, ${userId}, 'https://push.example/0008', 'key', 'auth', 'UA')
         `;
         await upgradeSql`
-          INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, sent_at, status_code, tag)
-          VALUES (${delivId}, ${jobId}, ${subId}, 'accepted', 2, '2026-06-15T07:00:35Z', 201, ${`reminder:${jobId}`})
+          INSERT INTO notification_deliveries (id, job_id, subscription_id, status, attempts, sent_at, status_code, tag, clicked_at, action)
+          VALUES (${delivId}, ${jobId}, ${subId}, 'accepted', 2, '2026-06-15T07:00:35Z', 201, ${`reminder:${jobId}`}, '2026-06-15T07:01:00Z', 'complete')
         `;
         await upgradeSql`
           INSERT INTO notification_action_tokens (token_hash, user_id, job_id, delivery_id, generation, allowed_actions, expires_at, used_at)
@@ -463,14 +461,27 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           ORDER BY token_hash ASC
         `;
         expect(remainingTokens.map((r) => r.token_hash)).toEqual([
+          'legacy-attempt-1',
           'legacy-attempt-2',
           'legacy-used-row',
         ]);
 
-        const [delivAfter] = await upgradeSql<{ first_attempt_at: Date | null }[]>`
-          SELECT first_attempt_at FROM notification_deliveries WHERE id = ${delivId}
+        const [delivAfter] = await upgradeSql<
+          {
+            first_attempt_at: Date | null;
+            clicked_at: Date | null;
+            actioned_at: Date | null;
+            action: string | null;
+          }[]
+        >`
+          SELECT first_attempt_at, clicked_at, actioned_at, action FROM notification_deliveries WHERE id = ${delivId}
         `;
-        expect(delivAfter).toEqual({ first_attempt_at: null });
+        expect(delivAfter).toEqual({
+          first_attempt_at: null,
+          clicked_at: null,
+          actioned_at: new Date('2026-06-15T07:01:00.000Z'),
+          action: 'complete',
+        });
       } finally {
         await upgradeSql.end({ timeout: 5 });
       }

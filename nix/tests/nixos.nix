@@ -181,7 +181,8 @@ testers.runNixOSTest {
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
             "\"SELECT to_regclass('public.reminder_jobs_user_id_fire_at_idx') IS NOT NULL "
-            "AND to_regclass('public.notification_action_tokens_active_delivery_id_key') IS NOT NULL\" | grep -qx t"
+            "AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'notification_deliveries' AND column_name = 'first_attempt_at') "
+            "AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'notification_deliveries' AND column_name = 'actioned_at')\" | grep -qx t"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
