@@ -264,13 +264,17 @@ suite in `dev/testenv/e2e/` with headless Chromium:
 - **Artifact hygiene & session revocation verification (`check-artifact-hygiene.mjs`)**:
   - Run automatically by `e2e.sh` (and runnable standalone inside `nix develop` with
     `node dev/testenv/e2e/check-artifact-hygiene.mjs`, needing no Podman pod).
-  - Runs a negative control (confirming `trace: 'retain-on-failure'` leaks a synthetic session
-    cookie and `/lc/<code>` URL into `trace.zip` and that the ZIP scanner catches both), then
+  - Runs a negative control (passing synthetic secrets via environment variables, confirming
+    `trace: 'retain-on-failure'` leaks a synthetic session cookie and `/lc/<code>` URL into
+    `trace.zip`'s `.trace`/`.network` records, and that the ZIP scanner catches both), then
     triggers forced failures under the real `playwright.config.ts` and `helpers.ts` and asserts
     zero retained trace/screenshot/video files and zero occurrences of the synthetic cookie or
     one-time login URL in any retained file or output. Also verifies the fail-closed `--trace on`
-    and `recordVideo` guards and `revokeSessionCookie` (`POST /auth/logout` -> 204, `GET /api/v1/me`
-    -> 401, sanitized errors on failure).
+    and `recordVideo` guards, `revokeSessionCookie` (`POST /auth/logout` -> 204, `GET /api/v1/me`
+    -> 401, sanitized errors on failure), and `revokeContextSessionCookie` on a forced
+    `login.spec.ts`-style header assertion failure right after `/auth/callback` (confirming the
+    issued cookie is fetched from the context in `finally`, revoked before closing, and receives
+    `401` afterward).
 
 Afterwards `e2e.sh` checks the pod database through `podman exec`: exactly one user (alice, by
 issuer and Pocket ID user id), no user for bob, exactly one Inbox, owned by alice. The data is

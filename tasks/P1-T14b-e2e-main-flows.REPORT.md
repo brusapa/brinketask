@@ -163,6 +163,15 @@ All end-to-end checks passed.
 === E2E RUN 3 FINISHED IN 34s ===
 ```
 
+## Review fix round 3 (`reviews/PR38-r3-gpt.md`)
+
+- **Important (`dev/testenv/e2e/login.spec.ts:49` post-callback failure session cleanup):**
+  - Added `revokeContextSessionCookie(context, savedCookie, options?)` in `dev/testenv/e2e/helpers.ts` and wired it into `login.spec.ts`'s `finally` blocks (before `context.close()`). When an assertion fails immediately after `/auth/callback` before `sessionCookie` is assigned, `revokeContextSessionCookie` fetches `__Host-brinketask-session` from the browser context and revokes it via `revokeSessionCookie` (`POST /auth/logout` -> `204`, `GET /api/v1/me` -> `401`).
+  - Extended `dev/testenv/e2e/check-artifact-hygiene.mjs` with a fifth check mirroring `login.spec.ts`: the stub server's `/auth/callback` issues a valid synthetic session cookie with `SameSite=Strict`, forcing the post-callback `samesite=lax` header assertion to fail before `sessionCookie` is assigned. Verified that `finally` revokes the issued session, replaying the original cookie against `GET /api/v1/me` returns `401`, and zero artifacts or secret values are leaked.
+- **Minor (`dev/testenv/e2e/check-artifact-hygiene.mjs:389` negative-control spec literals and ZIP record scoping):**
+  - Passed `BT_SYNTHETIC_COOKIE` and `BT_SYNTHETIC_LOGIN_URL` via environment variables into the generated negative-control spec (matching the positive check) instead of embedding secret literals in the spec source.
+  - Recorded `inZip` and `entryName` in `scanArtifactsDir` hits and required the negative-control matches to appear inside ZIP `.trace` or `.network` records (`isZipTraceOrNetworkHit`), not anywhere in the output directory.
+
 ## Review fix round 2 (`reviews/PR38-r2-gpt.md`)
 
 - **Important (`dev/testenv/e2e/helpers.ts` session cookie in retained failure traces + missing worker-teardown logout):**
@@ -195,7 +204,8 @@ All commands were executed inside `nix develop` (with a throwaway private-socket
 - `pnpm --filter @brinketask/server exec drizzle-kit check`: passed (`Everything's fine`).
 - `nix fmt -- --fail-on-change`: passed (`formatted 0 files (0 changed)`).
 - `nix build --no-link .#checks.x86_64-linux.quality .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L`: passed (typecheck, lint, unit + Postgres integration tests, build, Nix formatting, shellcheck, module eval).
-- `dev/testenv/e2e.sh --skip-build` 3 consecutive runs (37 s, 35 s, 34 s; 10/10 Playwright tests passed in 25.0 s, 25.8 s, 24.3 s; `check-artifact-hygiene.mjs` passed 4/4 checks on each run; live `sessions` table count stayed `34` -> `34` across all runs).
+- `dev/testenv/e2e.sh --skip-build` 3 consecutive runs (37 s, 35 s, 34 s; 10/10 Playwright tests passed in 25.0 s, 25.8 s, 24.3 s; `check-artifact-hygiene.mjs` passed 4/4 checks on each run; live `sessions` table count stayed `34` -> `34` across all runs; round-2 baseline).
+- Round-3 re-verification: `pnpm typecheck`, `pnpm exec tsc -p dev/testenv/e2e`, `pnpm lint`, `node dev/testenv/e2e/check-artifact-hygiene.mjs` (5/5 checks passed, including ZIP `.trace`/`.network` negative control and post-callback forced-failure session revocation), `nix build --no-link .#checks.x86_64-linux.shellcheck -L`, and `git diff --check` all passed.
 - `git diff --check origin/main...HEAD` and hygiene scan: clean.
 
 ## Self-review against `docs/CONVENTIONS.md`
@@ -224,4 +234,8 @@ docs: add PR review round 2 reports
 test(e2e): disable live-flow artifacts and revoke session in worker teardown
 test(e2e): add forced-failure artifact hygiene and logout verification script
 docs(testenv): document E2E artifact hygiene check and update report for PR #38 r2
+docs: add PR #38 review round 3 (GPT)
+test(e2e): revoke context session cookie on post-callback failure in login spec
+test(e2e): harden negative-control trace check and verify login failure revocation
+docs(testenv): update E2E guide and report for PR #38 review round 3
 ```
