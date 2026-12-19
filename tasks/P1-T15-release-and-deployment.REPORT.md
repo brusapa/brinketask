@@ -74,9 +74,10 @@ Version: `0.1.0` (tag not created by this PR; created by Hermes after review and
    - Added `dev/compose-smoke.sh` to validate OCI labels/revision/healthcheck metadata and smoke-test
      `compose.yaml` with generated file-based secrets on an isolated loopback port.
 
-## Verification results
+## Verification results (initial implementation, historical — `a536ed1`)
 
-All checks were run against the committed tree (`a536ed1`).
+All checks below were run against the initial committed tree (`a536ed1`), prior to PR #39 round-1
+review fixes (see [PR #39 Fix Round 1](#pr-39-fix-round-1) below for updated checks).
 
 ### 1. `nix flake check --no-write-lock-file -L`
 
@@ -177,6 +178,79 @@ key pairs) against Node's `crypto.createECDH('prime256v1')` validation: 65-byte 
 public keys (`0x04` prefix), 32-byte private keys, matching public key derivation, unpadded
 base64url encoding.
 
+## PR #39 Fix Round 1
+
+Addressed all accepted items from `reviews/PR39-r1-claude.md` and `reviews/PR39-r1-gpt.md`:
+
+1. **Fresh-database restore & role ownership (`docs/deployment.md`):** Replaced `pg_restore --clean`
+   with restoring into a freshly dropped/recreated database owned by `brinketask`, passing
+   `--no-owner --no-acl --role=brinketask --exit-on-error` so all restored schemas, tables, and
+   sequences belong to the application role (not `postgres`) and objects from later migrations
+   cannot survive rollback. Added a mandatory pre-restart application verification query
+   (`SET ROLE brinketask; SELECT count(*) ...`) for both NixOS and Compose rollbacks.
+2. **Quadlet healthcheck (`docs/deployment.md`):** Removed the plain-string `HealthCmd=` (and
+   `Health*` overrides) from `brinketask.container` so Podman inherits the OCI image's built-in
+   shell-less exec-form `HEALTHCHECK` (`["CMD", "/bin/brinketask", "--healthcheck"]`).
+3. **Quadlet first-start commands (`docs/deployment.md`):** Replaced
+   `systemctl --user enable --now` (which fails on Quadlet-generated units) with
+   `systemctl --user daemon-reload`, `systemctl --user start brinketask.service`, and
+   `systemctl --user status brinketask-db.service brinketask.service` (`WantedBy=default.target`
+   in `[Install]` handles boot enablement during `daemon-reload`).
+4. **Compose upgrade path (`docs/deployment.md`):** Separated fresh install (new `db-data` volume)
+   from upgrading an existing pre-v0.1.0 Compose installation: preserve the existing
+   `POSTGRES_PASSWORD` (never regenerate against an initialized volume), move existing OIDC and
+   VAPID secrets into `./secrets/*`, and rename `BRINKETASK_SCHEDULER` → `SCHEDULER` and
+   `BRINKETASK_PURGE_INTERVAL_SECONDS` → `PURGE_INTERVAL_SECONDS` before recreating the stack.
+5. **Release publish gating (`.github/workflows/image.yml`, `.github/workflows/ci.yml`):** Added
+   an in-workflow `flake-check` job on pushes to `main` and `v*` tags, gated `publish` on
+   `needs: [build-and-verify, flake-check]` for the exact same `github.sha`, verified tagged
+   commits are reachable from `origin/main` (`git merge-base --is-ancestor` after unshallowing and
+   fetching `origin/main`), kept `packages: write` restricted solely to `publish`, and removed the
+   redundant `tags: ['v*']` trigger from `ci.yml`.
+6. **Container `TRUST_PROXY` guidance (`docs/deployment.md`):** Replaced `127.0.0.1` in container
+   recipes with instructions to identify and trust the real immediate proxy peer (Docker Compose
+   `brinketask_default` gateway, Podman/Quadlet `systemd-brinketask` gateway or rootless forwarder
+   peer, or shared-network proxy container IP/subnet).
+7. **GHCR package visibility (`docs/deployment.md`):** Documented that GHCR creates new packages
+   as private by default, how to set `ghcr.io/brusapa/brinketask` to public after the first publish
+   and link it to the repository, and how to authenticate via `--password-stdin` while private.
+8. **Compose no-Web-Push variable names (`docs/deployment.md`):** Updated the Compose note to name
+   the `.env` inputs `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT`.
+9. **NixOS healthcheck `HOST`/`PORT` note (`docs/deployment.md`):** Documented that
+   `brinketask --healthcheck` does not inherit systemd's environment in an admin shell and showed
+   `HOST=192.0.2.10 PORT=8081 brinketask --healthcheck` for non-default binds.
+10. **Review file hygiene (`reviews/PR39-r1-claude.md`):** Replaced the literal file-URI prefix
+    with "file URI" and confirmed zero hits across `git diff origin/main...HEAD`.
+
+### Round-1 verification results
+
+1. **Nix CI-parity checks (`nix build --no-link .#checks.x86_64-linux.{quality,actionlint,format,shellcheck,module-eval} -L`):**
+   - `checks.quality`: passed (`packages/core`: 15 files / 596 tests; `apps/web`: 14 files / 269
+     tests; `apps/server`: 28 files / 417 tests incl. PostgreSQL integration tests; `typecheck`,
+     `lint`, `build`).
+   - `checks.actionlint`: passed (0 findings with embedded `shellcheck`).
+   - `checks.format`, `checks.shellcheck`, `checks.module-eval`: passed.
+2. **Local `pnpm` & Drizzle checks:** `pnpm typecheck`, `pnpm lint`, and
+   `pnpm --filter @brinketask/server exec drizzle-kit check` passed.
+3. **Quadlet dry-run (`quadlet -user -dryrun`):** Extracted all 4 unit files from
+   `docs/deployment.md` into a temp `QUADLET_UNIT_DIRS` directory; generated
+   `brinketask-db-volume.service`, `brinketask-network.service` (`systemd-brinketask`),
+   `brinketask-db.service`, and `brinketask.service` with exit `0`, confirmed zero `--health-cmd`
+   flags on `brinketask.service`, and confirmed `WantedBy=default.target` and
+   `Requires=brinketask-db.service`.
+4. **PostgreSQL 18 restore test:** Ran real Drizzle migrations as non-superuser role `brinketask`,
+   dumped with `pg_dump -U postgres -Fc --no-owner --no-acl`, created a simulated later-migration
+   table, dropped and recreated `brinketask` owned by `brinketask`, restored with
+   `pg_restore --no-owner --no-acl --role=brinketask --exit-on-error`, and verified:
+   - `SET ROLE brinketask; SELECT count(*) ...` succeeded on `users`, `tasks`, and
+     `drizzle.__drizzle_migrations` (`9` migrations);
+   - `non_app_tables=0`, `non_app_seqs=0` across `public` and `drizzle`;
+   - simulated later-migration table was absent;
+   - re-running `runMigrations` as `brinketask` succeeded.
+5. **Added-line hygiene scan:** the added-line file-URI scan across `git diff origin/main...HEAD`
+   returned zero hits; `git diff --check origin/main...HEAD` clean; no home paths, private IPs, or
+   frozen-tree changes in diff.
+
 ## Commits
 
 - `chore: bump version to 0.1.0 and add version sync test`
@@ -185,3 +259,9 @@ base64url encoding.
 - `ci: publish OCI image to GHCR and add actionlint flake check`
 - `docs: add CHANGELOG and complete v0.1.0 deployment guide`
 - `docs: add P1-T15 release and deployment report`
+- `docs: add PR39 r1 Claude review`
+- `docs: add PR39 r1 GPT review`
+- `ci: gate OCI image publish on full flake check and main ancestry`
+- `docs: fix restore ownership, Quadlet, Compose upgrade, and proxy docs`
+- `docs: replace literal file-URI prefix in PR39 Claude review`
+- `docs: update P1-T15 report with PR39 round-1 fixes`
