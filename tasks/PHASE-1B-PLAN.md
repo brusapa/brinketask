@@ -22,6 +22,7 @@ Critical = auth, permissions, recurrence, reminders, migrations, NixOS (two revi
 | T12 | Theme selector (System/Light/Dark), axe-core check on the main views, 24 px targets, i18n catalog completeness | T6, T8 | GPT | no | SPEC 5.8, section 8 | #17 |
 | T13 | Notification report (scheduled / accepted / discarded / actioned) + delivery latency metric (< 60 s), Settings view | T9a | Gemini + GPT | yes (reminders) | SPEC 5.6, 9 (Phase 1b exit) | #14 |
 | T14 | Trash purge at 30 days, retention tests; section 8 gap audit: two-user isolation test on every endpoint, Playwright E2E of the main flows with a fixed clock | all | Gemini | yes (data) | SPEC 8 | #8, #12 |
+| T15 | First release: OCI image published to ghcr.io from CI, CHANGELOG + v0.1.0, complete deployment guide (NixOS module, Docker/Podman compose, reverse proxy, Pocket ID, VAPID, backups) verified by nixosTest + Docker/Podman smoke | T14b (last) | Gemini | yes (NixOS, secrets, CI) | SPEC 6, 9 (deploy for the 2-week daily-use exit) | - |
 
 Also: the very first small PR (#22, test env VAPID keys + smoke assertion) is a prerequisite for manual push checks.
 
