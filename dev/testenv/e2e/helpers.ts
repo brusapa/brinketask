@@ -278,6 +278,26 @@ export async function revokeSessionCookie(
 }
 
 /**
+ * Revokes a saved BrinkeTask session cookie, or falls back to reading `__Host-brinketask-session`
+ * from `context` before it is closed so assertion failures immediately after `/auth/callback`
+ * never leave a valid server session behind.
+ */
+export async function revokeContextSessionCookie(
+  context: BrowserContext,
+  savedCookie?: Cookie,
+  options: { apiUrl?: string; origin?: string } = {},
+): Promise<void> {
+  const origin = new URL(options.origin ?? APP_URL).origin;
+  const cookie =
+    savedCookie ??
+    (await context.cookies(origin)).find((c) => c.name === SESSION_COOKIE) ??
+    (await context.cookies()).find((c) => c.name === SESSION_COOKIE);
+  if (cookie) {
+    await revokeSessionCookie(cookie, options);
+  }
+}
+
+/**
  * Playwright test fixture extending `@playwright/test` with a worker-scoped `aliceSessionCookie`.
  *
  * Performing Alice's real OIDC login in an isolated child process (`alice-login-helper.mjs`)

@@ -6,7 +6,7 @@ import {
   SESSION_COOKIE,
   loginToApp,
   newAppContext,
-  revokeSessionCookie,
+  revokeContextSessionCookie,
   signInToPocketId,
 } from './helpers.js';
 
@@ -71,9 +71,7 @@ test('alice (in group brinketask) signs in, sees her name and signs out', async 
     expect((await page.request.get('/api/v1/me')).status()).toBe(401);
   } finally {
     try {
-      if (sessionCookie) {
-        await revokeSessionCookie(sessionCookie);
-      }
+      await revokeContextSessionCookie(context, sessionCookie);
     } finally {
       await context.close();
     }
@@ -92,6 +90,10 @@ test('bob (in no group) gets 403 and no session', async ({ browser }) => {
     expect((await context.cookies(APP_URL)).some((c) => c.name === SESSION_COOKIE)).toBe(false);
     expect((await page.request.get('/api/v1/me')).status()).toBe(401);
   } finally {
-    await context.close();
+    try {
+      await revokeContextSessionCookie(context);
+    } finally {
+      await context.close();
+    }
   }
 });
