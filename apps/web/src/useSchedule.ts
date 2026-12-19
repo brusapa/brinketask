@@ -9,6 +9,7 @@ import {
   parseRRule,
   formatRRule,
   validateRepeatFromRule,
+  isValidIsoPlainDateString,
   DEFAULT_ALLDAY_REMINDER_TIME_STR,
   ISO_TO_WEEKDAY,
   type IsoWeekday,
@@ -227,7 +228,7 @@ export function useSchedule(task: TaskDto, dateFormat: string) {
     update: (value: Partial<Draft>) => {
       setDraft((prev) => {
         const next = { ...prev, ...value };
-        if (value.preset && next.date) {
+        if (value.preset && isValidIsoPlainDateString(next.date)) {
           const due = Temporal.PlainDate.from(next.date);
           const weekday = ISO_TO_WEEKDAY[due.dayOfWeek as IsoWeekday];
           if (value.preset === 'weekly') next.days = [weekday];

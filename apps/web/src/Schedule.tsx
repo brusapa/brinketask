@@ -136,12 +136,18 @@ export function Schedule({
       return (
         <label>
           {t('schedule.time')}
-          <TimeField profile={profile} value={d.time} change={(time) => update({ time })} />
+          <TimeField
+            name={key}
+            profile={profile}
+            value={d.time}
+            change={(time) => update({ time })}
+          />
         </label>
       );
     if (key === 'date' || key === 'until')
       return (
         <CalendarField
+          name={key}
           label={t(`schedule.${key}`)}
           value={d[key]}
           profile={profile}
@@ -329,6 +335,7 @@ export function Schedule({
                     <label>
                       {t('schedule.atTime')}
                       <TimeField
+                        name={'reminder-time-' + r.id}
                         profile={profile}
                         value={r.time}
                         change={(time) => change({ time })}

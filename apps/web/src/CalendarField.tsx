@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isValidIsoPlainDateString, type Me } from '@brinketask/core';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
@@ -7,11 +7,13 @@ import { Input } from './components/ui/input';
 import { dateLabel } from './view-format';
 
 export function CalendarField({
+  name,
   label,
   value,
   profile,
   change,
 }: {
+  name?: string;
   label: string;
   value: string;
   profile: Me;
@@ -19,34 +21,64 @@ export function CalendarField({
 }) {
   const { t } = useTranslation();
   const [month, setMonth] = useState<Temporal.PlainDate>();
+  const [editing, setEditing] = useState<{ text: string; iso: string }>();
+  const toggle = useRef<HTMLButtonElement>(null);
   const selected = isValidIsoPlainDateString(value) ? Temporal.PlainDate.from(value) : undefined;
   const format = profile.dateFormat;
-  const firstWeekday = Number(profile.weekStart) || 1;
+  const weekStart = Number(profile.weekStart);
+  const firstWeekday =
+    Number.isInteger(weekStart) && weekStart >= 1 && weekStart <= 7 ? weekStart : 1;
   const start = month?.subtract({ days: (month.dayOfWeek - firstWeekday + 7) % 7 });
   function edit(text: string) {
-    const parts = text.split('/');
-    if (parts.length === 3 && parts[2]?.length === 4) {
-      const [a, b, y] = parts;
-      change(format === 'MM/dd/yyyy' ? [y, a, b].join('-') : [y, b, a].join('-'));
-    } else change(text);
+    const parts = format !== 'yyyy-MM-dd' && /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+    let iso = text;
+    if (parts) {
+      const first = parts[1]!.padStart(2, '0');
+      const second = parts[2]!.padStart(2, '0');
+      const [month, day] = format === 'MM/dd/yyyy' ? [first, second] : [second, first];
+      iso = [parts[3], month, day].join('-');
+    }
+    if (!isValidIsoPlainDateString(iso)) iso = '';
+    setEditing({ text, iso });
+    change(iso);
+  }
+  function close() {
+    setMonth(undefined);
+    toggle.current?.focus();
   }
   return (
-    <div>
+    <div
+      data-calendar-open={month ? true : undefined}
+      onKeyDown={(e) => {
+        if (month && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+      }}
+    >
       <div className="flex items-end gap-1">
-        <label className="flex-1">
+        <label className="min-w-0 flex-1">
           {label}
           <Input
+            name={name}
             ref={(node) => {
-              node?.setCustomValidity(value && !selected ? t('errors.invalid_date') : '');
+              node?.setCustomValidity(node.value && !selected ? t('errors.invalid_date') : '');
             }}
             required
-            value={selected ? dateLabel(selected, format) : value}
+            value={
+              editing?.iso === value ? editing.text : selected ? dateLabel(selected, format) : value
+            }
+            onBlur={() => {
+              if (selected) setEditing(undefined);
+            }}
             placeholder={format}
             onChange={(e) => edit(e.target.value)}
           />
         </label>
         <Button
           type="button"
+          ref={toggle}
           variant="outline"
           aria-label={t('prefs.calendar', { label })}
           aria-expanded={!!month}
@@ -84,7 +116,7 @@ export function CalendarField({
               <ChevronRight />
             </Button>
           </div>
-          <div className="grid grid-cols-7 text-center">
+          <div className="grid grid-cols-7 text-center text-xs">
             {Array.from({ length: 7 }, (_, i) => (
               <span key={i}>
                 {start.add({ days: i }).toLocaleString(profile.locale, { weekday: 'short' })}
@@ -96,6 +128,8 @@ export function CalendarField({
                 <Button
                   type="button"
                   key={i}
+                  className="h-8 min-w-6 px-0"
+                  autoFocus={day.day === (selected?.day ?? 1)}
                   style={
                     i === 0
                       ? { gridColumnStart: ((month.dayOfWeek - firstWeekday + 7) % 7) + 1 }
@@ -104,8 +138,9 @@ export function CalendarField({
                   variant={selected?.equals(day) ? 'default' : 'ghost'}
                   aria-label={dateLabel(day, format)}
                   onClick={() => {
+                    setEditing(undefined);
                     change(day.toString());
-                    setMonth(undefined);
+                    close();
                   }}
                 >
                   {day.day}

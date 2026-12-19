@@ -1,10 +1,19 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
 import * as push from './push';
+import { useSchedule } from './useSchedule';
 import { type Me, type TaskDto } from '@brinketask/core';
 
 const listId = '0193b5a0-0000-7000-8000-000000000001';
@@ -2207,4 +2216,20 @@ it('shows the zone notice in Settings even when browser storage is unavailable',
   fireEvent.click(main.getByRole('button', { name: 'Keep ' + zone }));
   expect(main.getByRole('heading', { name: 'Settings' })).toHaveFocus();
   expect(main.queryByRole('button', { name: 'Switch' })).toBeNull();
+});
+
+it('keeps a partial due date editable when selecting a repeat preset', async () => {
+  await openEditor();
+  changeField('Due date', '15/01/202');
+  changeField('Repeat', 'monthly_on_day');
+  expect(screen.getByLabelText('Due date')).toHaveValue('15/01/202');
+  expect(screen.getByLabelText('Due date')).toBeInvalid();
+  expect(screen.getByLabelText('Repeat')).toHaveValue('monthly_on_day');
+});
+
+it('guards recurrence preset defaults when a draft contains a partial date', () => {
+  const { result } = renderHook(() => useSchedule(dated, profile.dateFormat));
+  act(() => result.current.update({ date: '15/01/202', preset: 'monthly_on_day' }));
+  expect(result.current.draft.date).toBe('15/01/202');
+  expect(result.current.result.error).toBe('invalid_rrule');
 });

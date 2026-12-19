@@ -115,7 +115,51 @@ try {
       }
       await row.click();
       await button('Add reminder').click();
-      await audit('Task details');
+      // The recurrence fieldset leaves the least width for the seven day columns.
+      await page.setViewportSize({ width: width === 390 ? 320 : 761, height: 900 });
+      await page.getByRole('combobox', { name: /^Repeat\b/ }).selectOption('daily');
+      await page.getByRole('combobox', { name: /^Ends\b/ }).selectOption('until');
+      const calendar = button('Choose End date');
+      await calendar.click();
+      const grid = page.locator('[data-calendar-open] .grid-cols-7');
+      assert.ok(
+        await grid.evaluate((el) => {
+          const bounds = el.getBoundingClientRect();
+          const panel = el.closest('.detail').getBoundingClientRect();
+          return (
+            bounds.left >= panel.left &&
+            bounds.right <= panel.right &&
+            el.contains(document.activeElement) &&
+            [...el.querySelectorAll('button')].every((day) => {
+              const rect = day.getBoundingClientRect();
+              return (
+                rect.width >= 24 &&
+                rect.height >= 24 &&
+                rect.left >= bounds.left - 1 &&
+                rect.right <= bounds.right + 1 &&
+                rect.width <= bounds.width / 7 + 1
+              );
+            })
+          );
+        }),
+      );
+      await audit('Task details with calendar open');
+      await page.keyboard.press('Escape');
+      await expect(calendar).toBeFocused();
+      if (width === 1280) {
+        const input = page.getByLabel('End date', { exact: true });
+        await input.focus();
+        await page.setViewportSize({ width: 390, height: 900 });
+        await expect(
+          page.getByRole('dialog').getByLabel('End date', { exact: true }),
+        ).toBeFocused();
+        await page.setViewportSize({ width, height: 900 });
+        await expect(
+          page.locator('aside.detail').getByLabel('End date', { exact: true }),
+        ).toBeFocused();
+      } else {
+        await page.setViewportSize({ width, height: 900 });
+      }
       await page.keyboard.press('Escape');
       await expect(row).toBeFocused();
       await page.keyboard.press('/');

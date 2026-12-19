@@ -9,7 +9,8 @@ import { initI18n } from './i18n';
 import { auditResponse } from './audit-fixture.test-data';
 import * as push from './push';
 import { ApiError } from './api/tasks';
-import type { ReactNode } from 'react';
+import { TimeField } from './TimeField';
+import { useState, type ReactNode } from 'react';
 async function mount(child: ReactNode) {
   return render(<I18nextProvider i18n={await initI18n()}>{child}</I18nextProvider>);
 }
@@ -53,9 +54,17 @@ it('starts the calendar on the preferred weekday and emits ISO dates', async () 
     />,
   );
   fireEvent.click(screen.getByRole('button', { name: 'Choose Due date' }));
+  const selected = screen.getByRole('button', { name: '15/01/2026' });
+  expect(selected).toHaveFocus();
+  fireEvent.keyDown(selected, { key: 'Escape' });
+  const toggle = screen.getByRole('button', { name: 'Choose Due date' });
+  expect(toggle).toHaveFocus();
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(toggle);
   expect(screen.getByText('Sun').nextElementSibling).toHaveTextContent('Mon');
   fireEvent.click(screen.getByRole('button', { name: '16/01/2026' }));
   expect(change).toHaveBeenCalledWith('2026-01-16');
+  expect(toggle).toHaveFocus();
 });
 it.each(['default', 'granted', 'denied'])(
   'shows inline notification controls for %s permission',
@@ -79,6 +88,105 @@ it.each(['default', 'granted', 'denied'])(
     }
   },
 );
+
+it.each([
+  ['dd/MM/yyyy', '1/2/2026', '2026-02-01', '01/02/2026'],
+  ['MM/dd/yyyy', '1/2/2026', '2026-01-02', '01/02/2026'],
+  ['yyyy-MM-dd', '1/2/2026', '', '1/2/2026'],
+  ['dd/MM/yyyy', '32/01/2026', '', '32/01/2026'],
+])(
+  'edits %s as typed and validates %s before publishing a date',
+  async (dateFormat, raw, iso, blurred) => {
+    const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
+    const changed = vi.fn();
+    function Editor() {
+      const [value, setValue] = useState('2026-01-15');
+      return (
+        <CalendarField
+          name="date"
+          profile={{ ...profile, dateFormat }}
+          label="Due date"
+          value={value}
+          change={(date) => {
+            changed(date);
+            setValue(date);
+          }}
+        />
+      );
+    }
+    await mount(<Editor />);
+    const input = screen.getByLabelText('Due date');
+    fireEvent.change(input, { target: { value: raw } });
+    expect(changed.mock.calls).toEqual([[iso]]);
+    expect(input).toHaveValue(raw);
+    fireEvent.blur(input);
+    expect(input).toHaveValue(blurred);
+    expect(input).toHaveAttribute('name', 'date');
+    if (iso) expect(input).toBeValid();
+    else expect(input).toBeInvalid();
+  },
+);
+
+it('falls back to Monday for an unknown first weekday', async () => {
+  const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
+  await mount(
+    <CalendarField
+      profile={{ ...profile, weekStart: -1 }}
+      label="Due date"
+      value="2026-01-15"
+      change={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Choose Due date' }));
+  expect(screen.getByText('Mon').nextElementSibling).toHaveTextContent('Tue');
+  expect(screen.getByRole('button', { name: '01/01/2026' })).toHaveStyle({ gridColumnStart: '4' });
+});
+
+it('trims clock input and preserves its form name', async () => {
+  const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
+  const change = vi.fn();
+  await mount(
+    <TimeField
+      name="time"
+      profile={{ ...profile, timeFormat24h: false }}
+      value="07:15"
+      change={change}
+    />,
+  );
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: ' 12:30 am ' } });
+  expect(change.mock.calls).toEqual([['00:30']]);
+  expect(input).toHaveAttribute('name', 'time');
+});
+
+it('keeps canonical zone dismissals and restores focus even with storage blocked', async () => {
+  const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
+  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [alias, primary] =
+    browser === 'America/New_York' ? ['Japan', 'Asia/Tokyo'] : ['US/Eastern', 'America/New_York'];
+  const notice = (timeZone: string) => (
+    <main>
+      <h1 tabIndex={-1}>Inbox</h1>
+      <ZoneNotice profile={{ ...profile, timeZone }} busy={false} save={vi.fn()} />
+    </main>
+  );
+  await mount(notice(alias));
+  fireEvent.click(screen.getByText('Keep ' + alias));
+  expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
+  cleanup();
+  await mount(notice(primary));
+  expect(screen.queryByText('Switch')).toBeNull();
+  cleanup();
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new Error('Storage unavailable');
+  });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('Storage unavailable');
+  });
+  await mount(notice(primary));
+  fireEvent.click(screen.getByText('Keep ' + primary));
+  expect(screen.queryByText('Switch')).toBeNull();
+});
 
 it.each(['missing key', 'push_not_configured', 'expired'])(
   'handles %s before requesting permission',
@@ -117,33 +225,4 @@ it('refreshes inline permission when the window regains focus', async () => {
   expect(config).toHaveBeenCalledTimes(2);
   await waitFor(() => expect(screen.getByText('Enable notifications')).toBeEnabled());
   expect(screen.queryByText(/Allow notifications in your browser/)).toBeNull();
-});
-
-it('keeps canonical zone dismissals and restores focus even with storage blocked', async () => {
-  const profile = meResponseSchema.parse(await auditResponse('/api/v1/me').json());
-  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const [alias, primary] =
-    browser === 'America/New_York' ? ['Japan', 'Asia/Tokyo'] : ['US/Eastern', 'America/New_York'];
-  const notice = (timeZone: string) => (
-    <main>
-      <h1 tabIndex={-1}>Inbox</h1>
-      <ZoneNotice profile={{ ...profile, timeZone }} busy={false} save={vi.fn()} />
-    </main>
-  );
-  await mount(notice(alias));
-  fireEvent.click(screen.getByText('Keep ' + alias));
-  expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
-  cleanup();
-  await mount(notice(primary));
-  expect(screen.queryByText('Switch')).toBeNull();
-  cleanup();
-  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
-    throw new Error('Storage unavailable');
-  });
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-    throw new Error('Storage unavailable');
-  });
-  await mount(notice(primary));
-  fireEvent.click(screen.getByText('Keep ' + primary));
-  expect(screen.queryByText('Switch')).toBeNull();
 });

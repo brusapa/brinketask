@@ -306,6 +306,10 @@ export function Detail({
         <SheetContent
           className="detail"
           aria-describedby={undefined}
+          onEscapeKeyDown={(event) => {
+            if (event.target instanceof Element && event.target.closest('[data-calendar-open]'))
+              event.preventDefault();
+          }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             heading.current?.focus();
@@ -318,7 +322,7 @@ export function Detail({
     );
   return (
     <aside
-      className="detail w-[min(31vw,23rem)] border-l bg-card p-6"
+      className="detail min-w-72 w-[min(31vw,23rem)] border-l bg-card p-6"
       aria-label={t('detail.heading')}
       onKeyDown={(event) => {
         if (event.key === 'Escape') close();
