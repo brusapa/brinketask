@@ -316,6 +316,45 @@ Addressed all items from `reviews/PR39-r2-gpt.md` and `reviews/PR39-r2-claude.md
    confirmed zero literal file-URI prefixes, zero home paths, zero private IPs, and untouched
    `research/` / `spikes/`.
 
+## PR #39 Fix Round 3
+
+Addressed both findings from `reviews/PR39-r3-gpt.md` (docs-only):
+
+1. **Stop application at the start of each fail-fast restore block (`docs/deployment.md`):** Moved
+   `sudo systemctl stop brinketask.service` (NixOS) and `docker compose stop app` (Compose, plus
+   matching `systemctl --user stop brinketask.service` guidance for Podman Quadlet) to the top of
+   each `set -euo pipefail` restore block, before archive preflight checks and `DROP DATABASE`. Any
+   missing, unreadable, or corrupt dump now leaves the release being rolled back stopped instead of
+   continuing to accept writes. Updated the NixOS and Compose/Quadlet rollback cross-references to
+   match.
+2. **Full archive read before `DROP DATABASE` (`docs/deployment.md`):** Replaced
+   `pg_restore --list < "$DUMP" > /dev/null` (which only reads the TOC) with
+   `pg_restore --file=- < "$DUMP" > /dev/null` in both the NixOS and Compose/Quadlet restore blocks
+   so truncated or corrupt table-data blocks abort before `DROP DATABASE`.
+
+### Round-3 verification results
+
+1. **PostgreSQL 18 truncated-dump negative control & restore test** (throwaway local PostgreSQL 18
+   instance, `valid.dump` = 21,094 bytes, `truncated-data.dump` = 14,765 bytes cut inside the
+   table-data section, with a live `simulated_later_migration` table):
+   - **Baseline proof:** `pg_restore --list < truncated-data.dump > /dev/null` exited `0`,
+     confirming `--list` misses data-block truncation.
+   - **Negative control 1 (missing dump):** stopped service first (`stopped_first=yes`), exited `1`
+     on `test -r` before `DROP DATABASE`; `simulated_later_migration` remained intact.
+   - **Negative control 2 (truncated inside data block):** stopped service first
+     (`stopped_first=yes`), exited `1` on `pg_restore --file=-`
+     (`pg_restore: error: could not read from input file: end of file`) before `DROP DATABASE`;
+     `simulated_later_migration` remained intact.
+   - **Happy path (valid dump):** stopped service first (`stopped_first=yes`), full archive read
+     passed, recreated `brinketask` owned by `brinketask`, restored with
+     `--no-owner --no-acl --role=brinketask --exit-on-error`, removed `simulated_later_migration`
+     (`has_later=f`), verified `non_app_owners=0`, and verified counts as `brinketask`
+     (`users=50`, `tasks=200`, `migrations=1`).
+2. **Formatting, lint, and diff hygiene:** `pnpm lint` (Prettier + ESLint) and `git diff --check`
+   passed; added-line scan across `git diff origin/main` confirmed zero literal file-URI prefixes,
+   zero home paths, zero private IPs, and untouched `research/` / `spikes/` (no workflow files were
+   touched).
+
 ## Commits
 
 - `chore: bump version to 0.1.0 and add version sync test`
@@ -335,3 +374,6 @@ Addressed all items from `reviews/PR39-r2-gpt.md` and `reviews/PR39-r2-claude.md
 - `docs: make restore fail-fast, end stopped, and fix container TRUST_PROXY docs`
 - `ci: consolidate OCI image verification and publish into ci.yml`
 - `docs: update P1-T15 report with PR39 round-2 fixes`
+- `docs: add PR #39 review round 3 (GPT)`
+- `docs: stop app before archive check and read full dump in restore`
+- `docs: update P1-T15 report with PR39 round-3 fixes`
