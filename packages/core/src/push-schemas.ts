@@ -249,16 +249,41 @@ export const notificationActionCountsSchema = z.strictObject(
 );
 export type NotificationActionCountsDto = z.infer<typeof notificationActionCountsSchema>;
 
+/**
+ * Aggregated notification report counts across the requested civil-day window.
+ *
+ * Units:
+ * - **Job-level** (`reminder_jobs` rows): `scheduled`, `expired` (jobs discarded > 1 h late with
+ *   zero accepted deliveries), `cancelled`, `clicked`, `actioned`, and `actionedByAction`.
+ *   `clicked` and `actioned` are recorded independently, so a single job can be counted in both
+ *   `clicked` and `actioned` (whether on the same device in either order or across two devices).
+ * - **Delivery-level** (`notification_deliveries` rows): `accepted`, `failed` (provider/transport
+ *   failures after retries, excluding internal lifecycle closures), `gone` (OS/browser 404/410 or
+ *   revoked subscriptions), and `expiredDeliveries` (deliveries discarded > 1 h late, including
+ *   inside mixed-set `done` jobs where another device was accepted). On multi-device setups,
+ *   delivery counts can exceed `scheduled`.
+ */
 export const notificationReportCountsSchema = z.strictObject(
   {
+    /** Job-level: total `reminder_jobs` with `fire_at` in the window. */
     scheduled: z.number().int().min(0),
+    /** Delivery-level: deliveries accepted by the push provider (2xx). */
     accepted: z.number().int().min(0),
+    /** Delivery-level: provider/transport failures after retries (excludes `gone` and lifecycle closures). */
     failed: z.number().int().min(0),
+    /** Delivery-level: OS/browser-side failures (404/410 or revoked subscription). */
     gone: z.number().int().min(0),
+    /** Job-level: jobs finalized as `expired` (> 1 h late with zero accepted deliveries). */
     expired: z.number().int().min(0),
+    /** Delivery-level: per-device deliveries discarded > 1 h late (`status = 'failed'`, `error = 'expired'`). */
+    expiredDeliveries: z.number().int().min(0),
+    /** Job-level: jobs finalized as `cancelled`. */
     cancelled: z.number().int().min(0),
+    /** Job-level: jobs with at least one recorded notification body click (independent of `actioned`). */
     clicked: z.number().int().min(0),
+    /** Job-level: jobs with at least one applied notification button action (independent of `clicked`). */
     actioned: z.number().int().min(0),
+    /** Job-level breakdown of applied notification button actions. */
     actionedByAction: notificationActionCountsSchema,
   },
   { error: strictObjectError('invalid_report_counts') },
@@ -281,18 +306,39 @@ export const notificationReportLatencySchema = z.strictObject(
 );
 export type NotificationReportLatencyDto = z.infer<typeof notificationReportLatencySchema>;
 
+/**
+ * Per-civil-day entry in the notification report series.
+ *
+ * Units match `notificationReportCountsSchema`:
+ * - **Job-level**: `scheduled`, `expired`, `cancelled`, `clicked`, `actioned`.
+ * - **Delivery-level**: `accepted`, `failed`, `gone`, `expiredDeliveries`.
+ * - **SLA units** (non-cancelled eligible deliveries + zero-delivery expired/overdue jobs):
+ *   `within60sCount`, `eligibleCount`.
+ */
 export const notificationReportDailyEntrySchema = z.strictObject(
   {
     date: isoPlainDateSchema,
+    /** Job-level: total jobs due on this civil day. */
     scheduled: z.number().int().min(0),
+    /** Delivery-level: deliveries accepted by the provider. */
     accepted: z.number().int().min(0),
+    /** Delivery-level: provider/transport failures after retries. */
     failed: z.number().int().min(0),
+    /** Delivery-level: OS/browser-side `gone` failures. */
     gone: z.number().int().min(0),
+    /** Job-level: jobs finalized as `expired` (> 1 h late with zero accepted deliveries). */
     expired: z.number().int().min(0),
+    /** Delivery-level: deliveries discarded > 1 h late (`status = 'failed'`, `error = 'expired'`). */
+    expiredDeliveries: z.number().int().min(0),
+    /** Job-level: jobs finalized as `cancelled`. */
     cancelled: z.number().int().min(0),
+    /** Job-level: jobs with at least one body click (independent of `actioned`). */
     clicked: z.number().int().min(0),
+    /** Job-level: jobs with at least one applied button action (independent of `clicked`). */
     actioned: z.number().int().min(0),
+    /** SLA numerator: non-cancelled deliveries accepted strictly `< 60,000 ms` after `fire_at`. */
     within60sCount: z.number().int().min(0),
+    /** SLA denominator: non-cancelled eligible deliveries + zero-delivery expired/overdue jobs. */
     eligibleCount: z.number().int().min(0),
   },
   { error: strictObjectError('invalid_report_daily_entry') },

@@ -193,19 +193,21 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
     statusCode?: number | null;
     error?: string | null;
     clickedAt?: string | null;
+    actionedAt?: string | null;
     action?: string | null;
   }): Promise<string> {
     const id = uuidv7();
     await sql`
       INSERT INTO notification_deliveries (
         id, job_id, subscription_id, status, attempts, first_attempt_at, sent_at,
-        status_code, error, tag, clicked_at, action
+        status_code, error, tag, clicked_at, actioned_at, action
       )
       VALUES (
         ${id}, ${params.jobId}, ${params.subscriptionId}, ${params.status}, ${params.attempts ?? 1},
         ${params.firstAttemptAt ?? null}::timestamptz, ${params.sentAt ?? null}::timestamptz,
         ${params.statusCode ?? null}, ${params.error ?? null}, ${`reminder:${params.jobId}`},
-        ${params.clickedAt ?? null}::timestamptz, ${params.action ?? null}
+        ${params.clickedAt ?? null}::timestamptz, ${params.actionedAt ?? null}::timestamptz,
+        ${params.action ?? null}
       )
     `;
     return id;
@@ -301,7 +303,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       firstAttemptAt: '2026-06-10T08:00:04Z',
       sentAt: '2026-06-10T08:00:05Z', // 5000 ms
       statusCode: 201,
-      clickedAt: '2026-06-10T08:00:20Z',
+      actionedAt: '2026-06-10T08:00:20Z',
       action: 'complete',
     });
     await insertDelivery({
@@ -326,7 +328,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       status: 'accepted',
       sentAt: '2026-06-10T09:00:10Z', // 10000 ms
       statusCode: 201,
-      clickedAt: '2026-06-10T09:00:15Z',
+      actionedAt: '2026-06-10T09:00:15Z',
       action: 'snooze_10m',
     });
     await insertDelivery({
@@ -351,7 +353,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       status: 'accepted',
       sentAt: '2026-06-11T07:01:30Z', // 90000 ms
       statusCode: 201,
-      clickedAt: '2026-06-11T07:02:00Z',
+      actionedAt: '2026-06-11T07:02:00Z',
       action: 'snooze_1h',
     });
 
@@ -412,7 +414,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       status: 'accepted',
       sentAt: '2026-06-11T22:30:01Z', // 1000 ms
       statusCode: 201,
-      clickedAt: '2026-06-11T22:31:00Z',
+      actionedAt: '2026-06-11T22:31:00Z',
       action: 'snooze_tomorrow',
     });
 
@@ -423,6 +425,28 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       reminderId: seed.reminderId,
       fireAt: '2026-06-12T08:00:00Z',
       status: 'done',
+    });
+
+    // J11: mixed-set done job (sub1 accepted in 3,000 ms, sub2 failed/expired -> counts in expiredDeliveries, NOT job-level expired or failed!)
+    const j11 = await insertJob({
+      userId: alice.id,
+      taskId: seed.taskId,
+      reminderId: seed.reminderId,
+      fireAt: '2026-06-12T09:00:00Z',
+      status: 'done',
+    });
+    await insertDelivery({
+      jobId: j11,
+      subscriptionId: seed.subId1,
+      status: 'accepted',
+      sentAt: '2026-06-12T09:00:03Z', // 3000 ms
+      statusCode: 201,
+    });
+    await insertDelivery({
+      jobId: j11,
+      subscriptionId: seed.subId2,
+      status: 'failed',
+      error: 'expired',
     });
 
     // Day 2026-06-14:
@@ -461,9 +485,11 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
     const body = (await res.json()) as NotificationReportResponse;
     expect(notificationReportResponseSchema.safeParse(body).success).toBe(true);
 
-    // Accepted latencies (ms): [1000, 2000, 5000, 10000, 90000]
-    // percentile_cont(0.5) = 5000; percentile_cont(0.95) = 10000 + 0.8 * 80000 = 74000; max = 90000
-    // Eligible SLA items: 5 accepted + 1 failed (J5) + 1 expired (J6) = 7; within 60s = 4 (J1, J2, J3, J8)
+    // Accepted latencies (ms): [1000, 2000, 3000, 5000, 10000, 90000] (n = 6)
+    // percentile_cont(0.5): index 2.5 -> (3000 + 5000) / 2 = 4000
+    // percentile_cont(0.95): index 4.75 -> 10000 + 0.75 * 80000 = 70000; max = 90000
+    // Eligible SLA items: 6 accepted + 1 failed (J5) + 1 expired job (J6) + 1 expired delivery (J11) = 9
+    // Within 60s = 5 (J1, J2, J3, J8, J11.sub1)
     expect(body.range).toEqual({
       from: '2026-06-10',
       to: '2026-06-14',
@@ -471,11 +497,12 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       days: 5,
     });
     expect(body.counts).toEqual({
-      scheduled: 10,
-      accepted: 5,
+      scheduled: 11,
+      accepted: 6,
       failed: 1,
       gone: 1,
       expired: 1,
+      expiredDeliveries: 1,
       cancelled: 1,
       clicked: 1,
       actioned: 4,
@@ -487,14 +514,14 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       },
     });
     expect(body.latency).toEqual({
-      sampleCount: 5,
-      p50Ms: 5000,
-      p95Ms: 74000,
+      sampleCount: 6,
+      p50Ms: 4000,
+      p95Ms: 70000,
       maxMs: 90000,
       slaThresholdMs: 60_000,
-      within60sCount: 4,
-      eligibleCount: 7,
-      within60sShare: 4 / 7,
+      within60sCount: 5,
+      eligibleCount: 9,
+      within60sShare: 5 / 9,
       slaMet: false,
     });
     expect(body.daily).toEqual([
@@ -505,6 +532,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
         failed: 0,
         gone: 1,
         expired: 0,
+        expiredDeliveries: 0,
         cancelled: 0,
         clicked: 1,
         actioned: 2,
@@ -518,6 +546,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
         failed: 1,
         gone: 0,
         expired: 1,
+        expiredDeliveries: 0,
         cancelled: 1,
         clicked: 0,
         actioned: 1,
@@ -526,16 +555,17 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       },
       {
         date: '2026-06-12',
-        scheduled: 2,
-        accepted: 1,
+        scheduled: 3,
+        accepted: 2,
         failed: 0,
         gone: 0,
         expired: 0,
+        expiredDeliveries: 1,
         cancelled: 0,
         clicked: 0,
         actioned: 1,
-        within60sCount: 1,
-        eligibleCount: 1,
+        within60sCount: 2,
+        eligibleCount: 3,
       },
       {
         date: '2026-06-13',
@@ -544,6 +574,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
         failed: 0,
         gone: 0,
         expired: 0,
+        expiredDeliveries: 0,
         cancelled: 0,
         clicked: 0,
         actioned: 0,
@@ -557,6 +588,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
         failed: 0,
         gone: 0,
         expired: 0,
+        expiredDeliveries: 0,
         cancelled: 0,
         clicked: 0,
         actioned: 0,
@@ -671,6 +703,383 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
     expect(overduePendingBody.latency.within60sCount).toBe(1);
     expect(overduePendingBody.latency.eligibleCount).toBe(3);
     expect(overduePendingBody.latency.slaMet).toBe(false);
+  });
+
+  it('excludes cancelled jobs from SLA sums even when they have a terminal delivery + cancelled sibling, while preserving historical delivery counts', async () => {
+    const seed = await seedBaseReminder(alice);
+
+    // 1 non-cancelled fast accepted delivery -> SLA starts at 1/1 (100%, slaMet = true)
+    const jOk = await insertJob({
+      userId: alice.id,
+      taskId: seed.taskId,
+      reminderId: seed.reminderId,
+      fireAt: '2026-06-14T08:00:00.000Z',
+      status: 'done',
+    });
+    await insertDelivery({
+      jobId: jOk,
+      subscriptionId: seed.subId1,
+      status: 'accepted',
+      sentAt: '2026-06-14T08:00:05.000Z', // 5 s
+      statusCode: 201,
+    });
+
+    // Cancelled two-device job: sub1 had a slow terminal acceptance (90 s), sub2 was cancelled before retry.
+    const jCancelledSlow = await insertJob({
+      userId: alice.id,
+      taskId: seed.taskId,
+      reminderId: seed.reminderId,
+      fireAt: '2026-06-14T09:00:00.000Z',
+      status: 'cancelled',
+    });
+    await insertDelivery({
+      jobId: jCancelledSlow,
+      subscriptionId: seed.subId1,
+      status: 'accepted',
+      sentAt: '2026-06-14T09:01:30.000Z', // 90 s (would break SLA if not filtered!)
+      statusCode: 201,
+    });
+    await insertDelivery({
+      jobId: jCancelledSlow,
+      subscriptionId: seed.subId2,
+      status: 'failed',
+      error: 'job_cancelled',
+    });
+
+    // Cancelled two-device job: sub1 had a fast terminal acceptance (2 s), sub2 was cancelled before retry.
+    const jCancelledFast = await insertJob({
+      userId: alice.id,
+      taskId: seed.taskId,
+      reminderId: seed.reminderId,
+      fireAt: '2026-06-14T10:00:00.000Z',
+      status: 'cancelled',
+    });
+    await insertDelivery({
+      jobId: jCancelledFast,
+      subscriptionId: seed.subId1,
+      status: 'accepted',
+      sentAt: '2026-06-14T10:00:02.000Z', // 2 s (must NOT inflate within60sCount or eligibleCount!)
+      statusCode: 201,
+    });
+    await insertDelivery({
+      jobId: jCancelledFast,
+      subscriptionId: seed.subId2,
+      status: 'failed',
+      error: 'job_cancelled',
+    });
+
+    // Cancelled two-device job: sub1 had a terminal provider 503 failure, sub2 was cancelled.
+    const jCancelledFailed = await insertJob({
+      userId: alice.id,
+      taskId: seed.taskId,
+      reminderId: seed.reminderId,
+      fireAt: '2026-06-14T10:30:00.000Z',
+      status: 'cancelled',
+    });
+    await insertDelivery({
+      jobId: jCancelledFailed,
+      subscriptionId: seed.subId1,
+      status: 'failed',
+      statusCode: 503,
+      error: 'provider_503',
+    });
+    await insertDelivery({
+      jobId: jCancelledFailed,
+      subscriptionId: seed.subId2,
+      status: 'failed',
+      error: 'job_cancelled',
+    });
+
+    const res = await apiRequest(
+      alice,
+      'GET',
+      '/notifications/report?from=2026-06-14&to=2026-06-14',
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as NotificationReportResponse;
+
+    // Historical delivery counts are preserved (3 accepted, 1 failed, 3 cancelled jobs),
+    // while both SLA sums strictly exclude cancelled jobs (1/1 -> slaMet: true).
+    expect(body.counts).toEqual({
+      scheduled: 4,
+      accepted: 3,
+      failed: 1,
+      gone: 0,
+      expired: 0,
+      expiredDeliveries: 0,
+      cancelled: 3,
+      clicked: 0,
+      actioned: 0,
+      actionedByAction: {
+        complete: 0,
+        snooze_10m: 0,
+        snooze_1h: 0,
+        snooze_tomorrow: 0,
+      },
+    });
+    expect(body.latency.within60sCount).toBe(1);
+    expect(body.latency.eligibleCount).toBe(1);
+    expect(body.latency.within60sShare).toBe(1);
+    expect(body.latency.slaMet).toBe(true);
+    expect(body.daily[0]?.within60sCount).toBe(1);
+    expect(body.daily[0]?.eligibleCount).toBe(1);
+  });
+
+  it('reports expiredDeliveries on a mixed-set done job so SLA misses are visible in counts and daily', async () => {
+    const seed = await seedBaseReminder(alice);
+    const mixedJob = await insertJob({
+      userId: alice.id,
+      taskId: seed.taskId,
+      reminderId: seed.reminderId,
+      fireAt: '2026-06-14T08:00:00.000Z',
+      status: 'done',
+    });
+    await insertDelivery({
+      jobId: mixedJob,
+      subscriptionId: seed.subId1,
+      status: 'accepted',
+      sentAt: '2026-06-14T08:00:05.000Z',
+      statusCode: 201,
+    });
+    await insertDelivery({
+      jobId: mixedJob,
+      subscriptionId: seed.subId2,
+      status: 'failed',
+      error: 'expired',
+    });
+
+    const res = await apiRequest(
+      alice,
+      'GET',
+      '/notifications/report?from=2026-06-14&to=2026-06-14',
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as NotificationReportResponse;
+    expect(body.counts).toEqual({
+      scheduled: 1,
+      accepted: 1,
+      failed: 0,
+      gone: 0,
+      expired: 0,
+      expiredDeliveries: 1,
+      cancelled: 0,
+      clicked: 0,
+      actioned: 0,
+      actionedByAction: {
+        complete: 0,
+        snooze_10m: 0,
+        snooze_1h: 0,
+        snooze_tomorrow: 0,
+      },
+    });
+    expect(body.daily[0]?.expired).toBe(0);
+    expect(body.daily[0]?.expiredDeliveries).toBe(1);
+    expect(body.latency.within60sCount).toBe(1);
+    expect(body.latency.eligibleCount).toBe(2);
+    expect(body.latency.within60sShare).toBe(0.5);
+    expect(body.latency.slaMet).toBe(false);
+  });
+
+  it('records body clicks and actions independently on the same delivery in both orders, and excludes stale actions from actioned counts', async () => {
+    const devA = await subscribeDevice(alice, 'both-orders-dev-a');
+    const devB = await subscribeDevice(alice, 'both-orders-dev-b');
+
+    // Task 1: click -> action on the SAME delivery (devA)
+    currentInstant = Temporal.Instant.from('2026-06-14T06:30:00Z');
+    const task1Res = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Click then action task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-14',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    expect(task1Res.status).toBe(201);
+    const task1 = (await task1Res.json()) as TaskDto;
+
+    // Task 2: action -> click on the SAME delivery (devA)
+    const task2Res = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Action then click task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-14',
+      dueTime: '10:00', // 08:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    expect(task2Res.status).toBe(201);
+    const task2 = (await task2Res.json()) as TaskDto;
+
+    // Task 3: stale action (edited before action button pressed) -> must NOT count as actioned!
+    const task3Res = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Stale action task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-14',
+      dueTime: '11:00', // 09:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    expect(task3Res.status).toBe(201);
+    const task3 = (await task3Res.json()) as TaskDto;
+
+    currentInstant = Temporal.Instant.from('2026-06-14T07:00:05Z');
+    await scheduler.tick();
+    const token1A = decryptPayloads(devA)[0]!.token!;
+
+    // Order 1: body click first, then action 'complete' on the SAME delivery (devA).
+    currentInstant = Temporal.Instant.from('2026-06-14T07:01:00Z');
+    const order1Click = await apiRequest(
+      null,
+      'POST',
+      '/notification-clicks',
+      { token: token1A },
+      { origin: null },
+    );
+    expect(order1Click.status).toBe(200);
+    expect(await order1Click.json()).toEqual({ status: 'recorded' });
+
+    currentInstant = Temporal.Instant.from('2026-06-14T07:02:00Z');
+    const order1Action = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: token1A, action: 'complete' },
+      { origin: null },
+    );
+    expect(order1Action.status).toBe(200);
+    expect(await order1Action.json()).toEqual({
+      status: 'handled',
+      action: 'complete',
+      taskId: task1.id,
+    });
+
+    const [del1A] = await sql<
+      { clicked_at: Date | null; actioned_at: Date | null; action: string | null }[]
+    >`
+      SELECT d.clicked_at, d.actioned_at, d.action
+      FROM notification_deliveries d
+      JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE j.task_id = ${task1.id} AND d.subscription_id = ${devA.id}
+    `;
+    expect(del1A?.clicked_at?.toISOString()).toBe('2026-06-14T07:01:00.000Z');
+    expect(del1A?.actioned_at?.toISOString()).toBe('2026-06-14T07:02:00.000Z');
+    expect(del1A?.action).toBe('complete');
+
+    // Order 2: action 'snooze_10m' first, then body click on the SAME delivery (devA).
+    currentInstant = Temporal.Instant.from('2026-06-14T08:00:05Z');
+    await scheduler.tick();
+    const token2A = decryptPayloads(devA)[1]!.token!;
+
+    currentInstant = Temporal.Instant.from('2026-06-14T08:01:00Z');
+    const order2Action = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: token2A, action: 'snooze_10m' },
+      { origin: null },
+    );
+    expect(order2Action.status).toBe(200);
+    expect((await order2Action.json()) as { status: string; action: string }).toMatchObject({
+      status: 'handled',
+      action: 'snooze_10m',
+      taskId: task2.id,
+    });
+
+    currentInstant = Temporal.Instant.from('2026-06-14T08:02:00Z');
+    const order2Click = await apiRequest(
+      null,
+      'POST',
+      '/notification-clicks',
+      { token: token2A },
+      { origin: null },
+    );
+    expect(order2Click.status).toBe(200);
+    expect(await order2Click.json()).toEqual({ status: 'recorded' });
+
+    const order2ClickReplay = await apiRequest(
+      null,
+      'POST',
+      '/notification-clicks',
+      { token: token2A },
+      { origin: null },
+    );
+    expect(order2ClickReplay.status).toBe(200);
+    expect(await order2ClickReplay.json()).toEqual({ status: 'already_recorded' });
+
+    const [del2A] = await sql<
+      { clicked_at: Date | null; actioned_at: Date | null; action: string | null }[]
+    >`
+      SELECT d.clicked_at, d.actioned_at, d.action
+      FROM notification_deliveries d
+      JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE j.task_id = ${task2.id} AND d.subscription_id = ${devA.id}
+        AND j.snoozed_from_job_id IS NULL
+    `;
+    expect(del2A?.actioned_at?.toISOString()).toBe('2026-06-14T08:01:00.000Z');
+    expect(del2A?.clicked_at?.toISOString()).toBe('2026-06-14T08:02:00.000Z');
+    expect(del2A?.action).toBe('snooze_10m');
+
+    // Task 3: fire reminder, edit task (bumping version), then press action -> stale (no action written, sibling invalidated).
+    currentInstant = Temporal.Instant.from('2026-06-14T09:00:05Z');
+    await scheduler.tick();
+    const token3A = decryptPayloads(devA)[2]!.token!;
+    const token3B = decryptPayloads(devB)[2]!.token!;
+
+    const patchRes = await apiRequest(alice, 'PATCH', `/tasks/${task3.id}`, {
+      version: task3.version,
+      title: 'Edited before notification action',
+    });
+    expect(patchRes.status).toBe(200);
+
+    const staleActionRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: token3A, action: 'complete' },
+      { origin: null },
+    );
+    expect(staleActionRes.status).toBe(200);
+    expect(await staleActionRes.json()).toEqual({ status: 'stale' });
+
+    const staleSiblingRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: token3B, action: 'complete' },
+      { origin: null },
+    );
+    expect(staleSiblingRes.status).toBe(200);
+    expect(await staleSiblingRes.json()).toEqual({ status: 'already_handled' });
+
+    const [del3A] = await sql<
+      { clicked_at: Date | null; actioned_at: Date | null; action: string | null }[]
+    >`
+      SELECT d.clicked_at, d.actioned_at, d.action
+      FROM notification_deliveries d
+      JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE j.task_id = ${task3.id} AND d.subscription_id = ${devA.id}
+    `;
+    expect(del3A).toEqual({ clicked_at: null, actioned_at: null, action: null });
+
+    // Report counts: both task1 (click->action) and task2 (action->click) are counted in BOTH clicked AND actioned,
+    // while task3's stale action is NOT counted in actioned!
+    currentInstant = Temporal.Instant.from('2026-06-14T12:00:00Z');
+    const reportRes = await apiRequest(
+      alice,
+      'GET',
+      '/notifications/report?from=2026-06-14&to=2026-06-14',
+    );
+    expect(reportRes.status).toBe(200);
+    const report = (await reportRes.json()) as NotificationReportResponse;
+    expect(report.counts.clicked).toBe(2);
+    expect(report.counts.actioned).toBe(2);
+    expect(report.counts.actionedByAction).toEqual({
+      complete: 1,
+      snooze_10m: 1,
+      snooze_1h: 0,
+      snooze_tomorrow: 0,
+    });
+    expect(report.daily[0]?.clicked).toBe(2);
+    expect(report.daily[0]?.actioned).toBe(2);
   });
 
   it('handles profile-zone civil days across a DST spring-forward boundary', async () => {
@@ -835,6 +1244,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       failed: 0,
       gone: 0,
       expired: 0,
+      expiredDeliveries: 0,
       cancelled: 0,
       clicked: 1,
       actioned: 1,
@@ -875,7 +1285,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       status: 'accepted',
       sentAt: '2026-06-14T09:00:03Z',
       statusCode: 201,
-      clickedAt: '2026-06-14T09:00:10Z',
+      actionedAt: '2026-06-14T09:00:10Z',
       action: 'complete',
     });
 
@@ -902,6 +1312,7 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
       failed: 0,
       gone: 0,
       expired: 1,
+      expiredDeliveries: 0,
       cancelled: 0,
       clicked: 0,
       actioned: 0,
@@ -1000,6 +1411,56 @@ describe.skipIf(!databaseUrl)('notification report and click tracking (integrati
     );
     expect(badDateRes.status).toBe(400);
     expect(await badDateRes.json()).toEqual({ error: 'invalid_date' });
+
+    // Bounds outside PostgreSQL timestamptz range (year 0000 / exclusive upper bound in year 10000) -> 400 invalid_date_range
+    const yearZeroRes = await apiRequest(
+      alice,
+      'GET',
+      '/notifications/report?from=0000-01-01&to=0000-01-01',
+    );
+    expect(yearZeroRes.status).toBe(400);
+    expect(await yearZeroRes.json()).toEqual({ error: 'invalid_date_range' });
+
+    // to-only near 0001-01-01 derives `from` in year 0000 -> 400 invalid_date_range
+    const toOnlyLowerBoundRes = await apiRequest(
+      alice,
+      'GET',
+      '/notifications/report?to=0001-01-05',
+    );
+    expect(toOnlyLowerBoundRes.status).toBe(400);
+    expect(await toOnlyLowerBoundRes.json()).toEqual({ error: 'invalid_date_range' });
+
+    // 9999-12-31 in America/New_York (UTC-5) has exclusive upper bound 10000-01-01T05:00:00Z -> 400 invalid_date_range
+    const upperBoundRes = await apiRequest(
+      bob,
+      'GET',
+      '/notifications/report?from=9999-12-31&to=9999-12-31',
+    );
+    expect(upperBoundRes.status).toBe(400);
+    expect(await upperBoundRes.json()).toEqual({ error: 'invalid_date_range' });
+
+    // to-only at 9999-12-31 in America/New_York -> 400 invalid_date_range
+    const toOnlyUpperBoundRes = await apiRequest(
+      bob,
+      'GET',
+      '/notifications/report?to=9999-12-31',
+    );
+    expect(toOnlyUpperBoundRes.status).toBe(400);
+    expect(await toOnlyUpperBoundRes.json()).toEqual({ error: 'invalid_date_range' });
+
+    // Valid dates inside PostgreSQL timestamptz bounds near both extremes -> 200
+    const minValidRes = await apiRequest(
+      alice,
+      'GET',
+      '/notifications/report?from=0001-01-02&to=0001-01-02',
+    );
+    expect(minValidRes.status).toBe(200);
+    const maxValidRes = await apiRequest(
+      bob,
+      'GET',
+      '/notifications/report?from=9999-12-30&to=9999-12-30',
+    );
+    expect(maxValidRes.status).toBe(200);
 
     // Unknown query parameter -> 400 unknown_field
     const extraParamRes = await apiRequest(

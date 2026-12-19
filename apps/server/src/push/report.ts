@@ -16,6 +16,8 @@ import { ApiError, badRequest } from '../tasks/errors.js';
 import { resolveStoredProfileTimeZone } from '../tasks/service.js';
 
 const MIDNIGHT = new Temporal.PlainTime(0, 0, 0);
+const MIN_REPORT_INSTANT = Temporal.Instant.from('0001-01-01T00:00:00Z');
+const MAX_REPORT_INSTANT = Temporal.Instant.from('9999-12-31T23:59:59.999999Z');
 
 interface DailyReportSqlRow {
   readonly civil_day: string;
@@ -24,6 +26,7 @@ interface DailyReportSqlRow {
   readonly failed: number;
   readonly gone: number;
   readonly expired: number;
+  readonly expired_deliveries: number;
   readonly cancelled: number;
   readonly clicked: number;
   readonly actioned: number;
@@ -95,15 +98,17 @@ function toNullableNonNegativeInt(value: string | number | null | undefined): nu
  * - Strictly scoped to `reminder_jobs.user_id = userId`.
  * - Civil days are interpreted in the caller's profile time zone (`users.time_zone`).
  * - Default window: last 14 civil days inclusive ending today; maximum: 90 civil days inclusive.
- * - Counts separate `accepted`, provider/transport `failed` (excluding lifecycle closures
- *   `expired`/`job_cancelled`/`job_handled`/`task_unavailable`), OS/browser-side `gone` (404/410
- *   or revoked subscription), `expired` jobs (> 1 h late with 0 accepted deliveries), `cancelled`
- *   jobs, `clicked` jobs (notification body opened the app), and `actioned` jobs (total + per
- *   action).
- * - SPEC §9 60 s SLA excludes OS/browser-side `gone` failures, cancelled jobs, zero-subscription
- *   `done` jobs, future pending jobs, and still-in-flight jobs < 60 s past `fire_at`, while
- *   counting slow accepted deliveries (>= 60 s), provider `failed` deliveries, `expired`
- *   deliveries/jobs, and overdue (> 60 s) unclaimed/in-flight jobs against the target.
+ * - Counts separate job-level fields (`scheduled`, `expired`, `cancelled`, `clicked`, `actioned`,
+ *   `actionedByAction`) from delivery-level fields (`accepted`, provider/transport `failed`
+ *   excluding lifecycle closures `expired`/`job_cancelled`/`job_handled`/`task_unavailable`,
+ *   OS/browser-side `gone`, and `expiredDeliveries` for per-device deliveries discarded > 1 h
+ *   late, including inside mixed-set `done` jobs). `clicked` and `actioned` are tracked
+ *   independently, so a single job can count in both.
+ * - SPEC §9 60 s SLA excludes OS/browser-side `gone` failures, cancelled jobs (both numerator and
+ *   denominator, while preserving their historical delivery counts), zero-subscription `done` jobs,
+ *   future pending jobs, and still-in-flight jobs < 60 s past `fire_at`, while counting slow
+ *   accepted deliveries (>= 60 s), provider `failed` deliveries, `expired` deliveries/jobs, and
+ *   overdue (> 60 s) unclaimed/in-flight jobs against the target.
  */
 export async function getNotificationReport(
   db: Db,
@@ -133,10 +138,22 @@ export async function getNotificationReport(
         .toZonedDateTime({ timeZone, plainTime: MIDNIGHT })
         .toInstant();
 
+      if (
+        from.year < 1 ||
+        to.year > 9999 ||
+        Temporal.Instant.compare(rangeStartUtc, MIN_REPORT_INSTANT) < 0 ||
+        Temporal.Instant.compare(rangeEndExclusiveUtc, MAX_REPORT_INSTANT) > 0
+      ) {
+        throw badRequest('invalid_date_range');
+      }
+
       const rangeStartIso = rangeStartUtc.toString();
       const rangeEndIso = rangeEndExclusiveUtc.toString();
       const nowIso = now.toString();
 
+      // Note (deferred to issue #14): window bounds are resolved via Temporal (ICU tzdata) while
+      // SQL civil-day grouping uses PostgreSQL `AT TIME ZONE` (PG tzdata); tzdata-version skew
+      // and unknown-zone handling between ICU and PostgreSQL stay tracked in issue #14.
       const dailyRows = await tx.execute<DailyReportSqlRow>(sql`
         WITH window_jobs AS (
           SELECT
@@ -173,7 +190,7 @@ export async function getNotificationReport(
                 AND wj.status IN ('pending', 'dispatching')
                 AND wj.fire_at <= (${nowIso}::timestamptz - interval '60 seconds')
             )::int AS overdue_inflight_deliveries,
-            BOOL_OR(d.clicked_at IS NOT NULL AND d.action IS NULL) AS any_clicked,
+            BOOL_OR(d.clicked_at IS NOT NULL) AS any_clicked,
             BOOL_OR(d.action IS NOT NULL) AS any_actioned,
             BOOL_OR(d.action = 'complete') AS action_complete,
             BOOL_OR(d.action = 'snooze_10m') AS action_snooze_10m,
@@ -190,6 +207,7 @@ export async function getNotificationReport(
           COALESCE(SUM(COALESCE(jd.failed_deliveries, 0)), 0)::int AS failed,
           COALESCE(SUM(COALESCE(jd.gone_deliveries, 0)), 0)::int AS gone,
           COUNT(*) FILTER (WHERE wj.status = 'expired')::int AS expired,
+          COALESCE(SUM(COALESCE(jd.expired_deliveries, 0)), 0)::int AS expired_deliveries,
           COUNT(*) FILTER (WHERE wj.status = 'cancelled')::int AS cancelled,
           COUNT(*) FILTER (WHERE COALESCE(jd.any_clicked, false))::int AS clicked,
           COUNT(*) FILTER (WHERE COALESCE(jd.any_actioned, false))::int AS actioned,
@@ -197,25 +215,31 @@ export async function getNotificationReport(
           COUNT(*) FILTER (WHERE COALESCE(jd.action_snooze_10m, false))::int AS action_snooze_10m,
           COUNT(*) FILTER (WHERE COALESCE(jd.action_snooze_1h, false))::int AS action_snooze_1h,
           COUNT(*) FILTER (WHERE COALESCE(jd.action_snooze_tomorrow, false))::int AS action_snooze_tomorrow,
-          COALESCE(SUM(COALESCE(jd.within_60s_deliveries, 0)), 0)::int AS within_60s_count,
-          COALESCE(SUM(
-            COALESCE(jd.accepted_deliveries, 0)
-            + COALESCE(jd.failed_deliveries, 0)
-            + COALESCE(jd.expired_deliveries, 0)
-            + COALESCE(jd.overdue_inflight_deliveries, 0)
-            + CASE
-                WHEN COALESCE(jd.total_deliveries, 0) = 0
-                  AND (
-                    wj.status = 'expired'
-                    OR (
-                      wj.status IN ('pending', 'dispatching')
-                      AND wj.fire_at <= (${nowIso}::timestamptz - interval '60 seconds')
+          COALESCE(
+            SUM(COALESCE(jd.within_60s_deliveries, 0)) FILTER (WHERE wj.status <> 'cancelled'),
+            0
+          )::int AS within_60s_count,
+          COALESCE(
+            SUM(
+              COALESCE(jd.accepted_deliveries, 0)
+              + COALESCE(jd.failed_deliveries, 0)
+              + COALESCE(jd.expired_deliveries, 0)
+              + COALESCE(jd.overdue_inflight_deliveries, 0)
+              + CASE
+                  WHEN COALESCE(jd.total_deliveries, 0) = 0
+                    AND (
+                      wj.status = 'expired'
+                      OR (
+                        wj.status IN ('pending', 'dispatching')
+                        AND wj.fire_at <= (${nowIso}::timestamptz - interval '60 seconds')
+                      )
                     )
-                  )
-                THEN 1
-                ELSE 0
-              END
-          ), 0)::int AS eligible_count
+                  THEN 1
+                  ELSE 0
+                END
+            ) FILTER (WHERE wj.status <> 'cancelled'),
+            0
+          )::int AS eligible_count
         FROM window_jobs wj
         LEFT JOIN job_deliveries jd ON jd.job_id = wj.id
         GROUP BY wj.civil_day
@@ -253,6 +277,7 @@ export async function getNotificationReport(
       let failed = 0;
       let gone = 0;
       let expired = 0;
+      let expiredDeliveries = 0;
       let cancelled = 0;
       let clicked = 0;
       let actioned = 0;
@@ -272,6 +297,7 @@ export async function getNotificationReport(
         const dayFailed = Number(row?.failed ?? 0);
         const dayGone = Number(row?.gone ?? 0);
         const dayExpired = Number(row?.expired ?? 0);
+        const dayExpiredDeliveries = Number(row?.expired_deliveries ?? 0);
         const dayCancelled = Number(row?.cancelled ?? 0);
         const dayClicked = Number(row?.clicked ?? 0);
         const dayActioned = Number(row?.actioned ?? 0);
@@ -283,6 +309,7 @@ export async function getNotificationReport(
         failed += dayFailed;
         gone += dayGone;
         expired += dayExpired;
+        expiredDeliveries += dayExpiredDeliveries;
         cancelled += dayCancelled;
         clicked += dayClicked;
         actioned += dayActioned;
@@ -300,6 +327,7 @@ export async function getNotificationReport(
           failed: dayFailed,
           gone: dayGone,
           expired: dayExpired,
+          expiredDeliveries: dayExpiredDeliveries,
           cancelled: dayCancelled,
           clicked: dayClicked,
           actioned: dayActioned,
@@ -322,6 +350,7 @@ export async function getNotificationReport(
           failed,
           gone,
           expired,
+          expiredDeliveries,
           cancelled,
           clicked,
           actioned,
