@@ -184,7 +184,11 @@ export function Settings({
             </Button>
           </h3>
           {reportOpen && (
-            <NotificationReport key={profile.id} profile={profile} onExpired={onExpired} />
+            <NotificationReport
+              key={profile.id + profile.timeZone}
+              profile={profile}
+              onExpired={onExpired}
+            />
           )}
         </div>
       </section>

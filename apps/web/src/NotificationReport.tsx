@@ -9,9 +9,14 @@ import { ApiError, request } from './api/tasks';
 import { Button } from './components/ui/button';
 import { dateLabel } from './view-format';
 
-const jobs = ['scheduled', 'expired', 'cancelled', 'clicked', 'actioned'] as const;
-const deliveries = ['accepted', 'failed', 'gone', 'expiredDeliveries'] as const;
-const dailyColumns = [...jobs, ...deliveries, 'within60sCount', 'eligibleCount'] as const;
+import {
+  jobs,
+  deliveries,
+  actions,
+  percentiles,
+  dailyColumns,
+  type reportMetrics,
+} from './report-metrics';
 
 export function NotificationReport({
   profile,
@@ -28,9 +33,8 @@ export function NotificationReport({
     const controller = new AbortController();
     const to = Temporal.Now.plainDateISO(profile.timeZone);
     const from = to.subtract({ days: days - 1 });
-    setReport(undefined);
     void request(
-      `/notifications/report?from=${from}&to=${to}`,
+      `/notifications/report?from=${from.toString()}&to=${to.toString()}`,
       notificationReportResponseSchema,
       'GET',
       undefined,
@@ -49,10 +53,7 @@ export function NotificationReport({
   const date = (value: string) => dateLabel(Temporal.PlainDate.from(value), profile.dateFormat);
   function metrics(
     title: string,
-    values: readonly (readonly [
-      keyof typeof import('./i18n/locales/en.json').report,
-      string | number,
-    ])[],
+    values: readonly (readonly [(typeof reportMetrics)[number], string | number])[],
   ) {
     return (
       <div>
@@ -72,7 +73,13 @@ export function NotificationReport({
     <div className="mt-3 grid min-w-0 grid-cols-1 gap-4">
       <label className="flex items-center gap-2">
         {t('report.range')}
-        <select value={days} onChange={(event) => setDays(Number(event.target.value))}>
+        <select
+          value={days}
+          onChange={(event) => {
+            setReport(undefined);
+            setDays(Number(event.target.value));
+          }}
+        >
           {[7, 14, 30].map((count) => (
             <option key={count} value={count}>
               {t('report.days', { count })}
@@ -85,7 +92,13 @@ export function NotificationReport({
       ) : report === 'error' ? (
         <div role="alert">
           {t('report.error')}{' '}
-          <Button variant="secondary" onClick={() => retry(attempt + 1)}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setReport(undefined);
+              retry(attempt + 1);
+            }}
+          >
             {t('shell.retry')}
           </Button>
         </div>
@@ -124,14 +137,11 @@ export function NotificationReport({
               )}
               {metrics(
                 t('report.actions'),
-                (['complete', 'snooze_10m', 'snooze_1h', 'snooze_tomorrow'] as const).map((key) => [
-                  key,
-                  report.counts.actionedByAction[key],
-                ]),
+                actions.map((key) => [key, report.counts.actionedByAction[key]]),
               )}
               {metrics(
                 t('report.latency'),
-                (['p50Ms', 'p95Ms', 'maxMs'] as const).map((key) => [
+                percentiles.map((key) => [
                   key,
                   report.latency[key] === null
                     ? t('report.noSample')

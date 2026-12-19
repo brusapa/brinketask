@@ -3,6 +3,7 @@ import { IntlMessageFormat } from 'intl-messageformat';
 import { expect, it } from 'vitest';
 import { SNOOZE_PRESETS } from '@brinketask/core';
 import { presets, units } from '../useSchedule';
+import { reportMetrics } from '../report-metrics';
 import en from './locales/en.json';
 
 const sources = import.meta.glob<string>(
@@ -37,6 +38,7 @@ const errors = [
 // The production call sites below narrow runtime strings before formatting.
 // Each pattern contributes keys only while the corresponding call site exists.
 const domains: Record<string, readonly string[]> = {
+  'report.${key}': reportMetrics,
   'errors.${kind}': errors,
   'errors.${e.kind}': errors,
   'summary.${rule.freq}': frequencies,

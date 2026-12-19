@@ -71,7 +71,8 @@ it('requests inclusive civil days in the profile zone for each range', async () 
   );
   vi.stubGlobal('fetch', fetcher);
   const { today } = await mount();
-  for (const days of [14, 7, 30]) {
+  await screen.findByText('Pass · 14 of 14 eligible (100%)');
+  for (const days of [7, 30]) {
     fireEvent.change(screen.getByRole('combobox', { name: 'Report range' }), {
       target: { value: String(days) },
     });
