@@ -35,11 +35,13 @@ const SNOOZE_ACTION_TO_PRESET: Record<Exclude<NotificationAction, 'complete'>, S
 };
 
 /**
- * Issues a single-use action token for one `(job, delivery)` inside an existing transaction.
- * Replaces any prior unused token for the same `(job, subscription)` delivery so retries keep at
- * most one active token per `(job, subscription)` rather than accumulating one per attempt.
- * Stores only its SHA-256 hash; returns the raw 256-bit base64url token for inclusion in the
- * encrypted push payload (never stored, never logged).
+ * Issues a single-use action token for one `(job, delivery)` send attempt inside an existing
+ * transaction. Earlier-attempt tokens for the same delivery remain valid until any token of the
+ * job is used (actioned or snoozed) or expires, so a notification already delivered on an
+ * ambiguous earlier attempt stays usable even if a later retry fails. Using any token invalidates
+ * all unused sibling tokens of the same job (both other attempts of the same delivery and other
+ * devices). Stores only its SHA-256 hash; returns the raw 256-bit base64url token for inclusion
+ * in the encrypted push payload (never stored, never logged).
  */
 export async function issueActionTokenInTx(
   tx: Tx,
@@ -55,15 +57,6 @@ export async function issueActionTokenInTx(
   const rawToken = randomToken();
   const tokenHash = hashToken(rawToken);
   const expiresAt = params.now.add({ seconds: ACTION_TOKEN_TTL_SECONDS });
-
-  await tx
-    .delete(notificationActionTokens)
-    .where(
-      and(
-        eq(notificationActionTokens.deliveryId, params.deliveryId),
-        isNull(notificationActionTokens.usedAt),
-      ),
-    );
 
   await tx.insert(notificationActionTokens).values({
     tokenHash,
@@ -227,13 +220,12 @@ export async function executeNotificationAction(
           );
       };
 
-      const nowIso = now.toString();
       const markSiblingsAndDelivery = async () => {
         await invalidateSiblings();
         await tx
           .update(notificationDeliveries)
           .set({
-            clickedAt: sql`COALESCE(${notificationDeliveries.clickedAt}, ${nowIso}::timestamptz)`,
+            actionedAt: nowTs,
             action: params.action,
           })
           .where(eq(notificationDeliveries.id, consumed.deliveryId));
@@ -254,7 +246,7 @@ export async function executeNotificationAction(
         lockedTask.status !== 'open' ||
         consumed.generation !== lockedTask.version
       ) {
-        await markSiblingsAndDelivery();
+        await invalidateSiblings();
         return { status: 'stale' };
       }
 

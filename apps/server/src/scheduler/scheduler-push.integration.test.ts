@@ -600,13 +600,16 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     `;
     expect(nextPending).toHaveLength(2);
 
-    // Delivery click telemetry recorded on Device A's delivery.
-    const [clickedDelivery] = await sql<{ action: string | null; clicked_at: Date | null }[]>`
-      SELECT action, clicked_at FROM notification_deliveries
+    // Delivery action telemetry recorded independently on Device A's delivery (clicked_at stays null).
+    const [actionedDelivery] = await sql<
+      { action: string | null; actioned_at: Date | null; clicked_at: Date | null }[]
+    >`
+      SELECT action, actioned_at, clicked_at FROM notification_deliveries
       WHERE subscription_id = ${devA.id}
     `;
-    expect(clickedDelivery?.action).toBe('complete');
-    expect(clickedDelivery?.clicked_at).not.toBeNull();
+    expect(actionedDelivery?.action).toBe('complete');
+    expect(actionedDelivery?.actioned_at).not.toBeNull();
+    expect(actionedDelivery?.clicked_at).toBeNull();
 
     // Sibling token of Device B -> 200 already_handled with no effects.
     const siblingRes = await apiRequest(
@@ -636,6 +639,7 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     currentInstant = Temporal.Instant.from('2026-06-08T07:00:00Z');
     await scheduler.tick();
     const staleToken = decryptCapturedPayloads(devA)[1]!.token!;
+    const staleSiblingToken = decryptCapturedPayloads(devB)[1]!.token!;
 
     // Edit task title (bumps tasks.version).
     const currentTaskRes = await apiRequest(alice, 'GET', `/tasks/${task.id}`);
@@ -660,6 +664,30 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
       SELECT due_date::text AS due_date FROM tasks WHERE id = ${task.id}
     `;
     expect(afterStale?.due_date).toBe('2026-06-08');
+
+    // Stale action invalidates sibling tokens and leaves delivery.action / actioned_at NULL.
+    const [staleDelivery] = await sql<
+      { action: string | null; actioned_at: Date | null; clicked_at: Date | null }[]
+    >`
+      SELECT d.action, d.actioned_at, d.clicked_at
+      FROM notification_deliveries d
+      JOIN reminder_jobs j ON j.id = d.job_id
+      WHERE d.subscription_id = ${devA.id}
+        AND j.occurrence_date = '2026-06-08'
+      ORDER BY j.fire_at ASC
+      LIMIT 1
+    `;
+    expect(staleDelivery).toEqual({ action: null, actioned_at: null, clicked_at: null });
+
+    const staleSiblingRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: staleSiblingToken, action: 'complete' },
+      { origin: null },
+    );
+    expect(staleSiblingRes.status).toBe(200);
+    expect(await staleSiblingRes.json()).toEqual({ status: 'already_handled' });
 
     // Non-schedule edit does NOT prevent reminder 2 (08:00Z) from firing (liveness by status, not generation!).
     currentInstant = Temporal.Instant.from('2026-06-08T08:00:00Z');
@@ -2725,27 +2753,30 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     ]);
   });
 
-  it('issues strictly one action token per (job, subscription) across retries while preserving sibling invalidation and first_attempt_at', async () => {
+  it('keeps earlier-attempt tokens valid after an ambiguous send + failed retry and invalidates all siblings on use while tracking first_attempt_at', async () => {
     const devA = await subscribeDevice(alice, 'retry-tok-a');
     const devB = await subscribeDevice(alice, 'retry-tok-b');
 
-    const taskRes = await apiRequest(alice, 'POST', '/tasks', {
+    // Case 1: Ambiguous attempt 1 (provider received payload 1 but returned 503) followed by
+    // permanent failure on retry attempt 2 (400). Attempt 1's payload token must still work for
+    // both click and action, and using it invalidates attempt 2's token and devB's sibling token.
+    const taskRes1 = await apiRequest(alice, 'POST', '/tasks', {
       listId: alice.inboxId,
-      title: 'One token per delivery task',
+      title: 'Ambiguous send then failed retry task',
       dateKind: 'datetime',
       dueDate: '2026-06-01',
       dueTime: '09:00', // 07:00Z
       reminders: [{ kind: 'offset', offsetMinutes: 0 }],
     });
-    const task = (await taskRes.json()) as TaskDto;
+    const task1 = (await taskRes1.json()) as TaskDto;
 
-    // devA fails twice with 503 then succeeds on attempt 3; devB succeeds on attempt 1.
     const devAPath = new URL(devA.endpoint).pathname;
     let devAAttempts = 0;
     pushServer.setHandler((req, res) => {
       if (req.path === devAPath) {
         devAAttempts += 1;
-        res.writeHead(devAAttempts < 3 ? 503 : 201);
+        // Attempt 1: ambiguous retryable 503; Attempt 2: permanent 400 failure.
+        res.writeHead(devAAttempts === 1 ? 503 : 400);
         res.end();
         return;
       }
@@ -2757,29 +2788,136 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     await scheduler.tick();
     currentInstant = Temporal.Instant.from('2026-06-01T07:00:40Z'); // after 30s backoff
     await scheduler.tick();
-    currentInstant = Temporal.Instant.from('2026-06-01T07:03:00Z'); // after 120s backoff
-    await scheduler.tick();
 
     const devAPayloads = decryptCapturedPayloads(devA);
     const devBPayloads = decryptCapturedPayloads(devB);
-    expect(devAPayloads).toHaveLength(3);
+    expect(devAPayloads).toHaveLength(2);
     expect(devBPayloads).toHaveLength(1);
+    const attempt1Token = devAPayloads[0]!.token!;
+    const attempt2Token = devAPayloads[1]!.token!;
+    const devBToken = devBPayloads[0]!.token!;
+    expect(attempt1Token).not.toBe(attempt2Token);
 
-    const [job] = await sql<{ id: string }[]>`
-      SELECT id FROM reminder_jobs WHERE task_id = ${task.id}
+    const [job1] = await sql<{ id: string; status: string }[]>`
+      SELECT id, status FROM reminder_jobs WHERE task_id = ${task1.id}
     `;
-    const tokensByDelivery = await sql<{ delivery_id: string; count: number }[]>`
-      SELECT delivery_id, count(*)::int AS count
+    expect(job1?.status).toBe('done');
+
+    const [delA1] = await sql<
+      {
+        status: string;
+        attempts: number;
+        first_attempt_at: Date | null;
+        sent_at: Date | null;
+      }[]
+    >`
+      SELECT status, attempts, first_attempt_at, sent_at
+      FROM notification_deliveries
+      WHERE job_id = ${job1!.id} AND subscription_id = ${devA.id}
+    `;
+    expect(delA1?.status).toBe('failed');
+    expect(delA1?.attempts).toBe(2);
+    expect(delA1?.first_attempt_at?.toISOString()).toBe('2026-06-01T07:00:05.000Z');
+    expect(delA1?.sent_at).toBeNull();
+
+    // Tokens are stored hash-only (raw bearer tokens never stored in DB) and both attempt tokens remain unused.
+    const storedTokens = await sql<{ token_hash: string; used_at: Date | null }[]>`
+      SELECT token_hash, used_at
       FROM notification_action_tokens
-      WHERE job_id = ${job!.id}
-      GROUP BY delivery_id
-      ORDER BY delivery_id ASC
+      WHERE job_id = ${job1!.id}
     `;
-    expect(tokensByDelivery).toHaveLength(2);
-    expect(tokensByDelivery.every((row) => row.count === 1)).toBe(true);
+    expect(storedTokens).toHaveLength(3);
+    expect(storedTokens.every((t) => t.used_at === null)).toBe(true);
+    expect(
+      storedTokens.every(
+        (t) =>
+          t.token_hash !== attempt1Token &&
+          t.token_hash !== attempt2Token &&
+          t.token_hash !== devBToken,
+      ),
+    ).toBe(true);
 
-    // first_attempt_at stays stamped at attempt 1 while sent_at records attempt 3 acceptance.
-    const [delA] = await sql<
+    // Attempt 1's payload token still records a body click even after the failed retry.
+    const click1Res = await apiRequest(
+      null,
+      'POST',
+      '/notification-clicks',
+      { token: attempt1Token },
+      { origin: null },
+    );
+    expect(click1Res.status).toBe(200);
+    expect(await click1Res.json()).toEqual({ status: 'recorded' });
+
+    // Attempt 1's payload token also completes the task and invalidates attempt 2's token + devB's sibling token.
+    const action1Res = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: attempt1Token, action: 'complete' },
+      { origin: null },
+    );
+    expect(action1Res.status).toBe(200);
+    expect(await action1Res.json()).toEqual({
+      status: 'handled',
+      action: 'complete',
+      taskId: task1.id,
+    });
+
+    const retrySiblingRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: attempt2Token, action: 'snooze_10m' },
+      { origin: null },
+    );
+    expect(retrySiblingRes.status).toBe(200);
+    expect(await retrySiblingRes.json()).toEqual({ status: 'already_handled' });
+
+    const devBSiblingRes = await apiRequest(
+      null,
+      'POST',
+      '/notification-actions',
+      { token: devBToken, action: 'snooze_10m' },
+      { origin: null },
+    );
+    expect(devBSiblingRes.status).toBe(200);
+    expect(await devBSiblingRes.json()).toEqual({ status: 'already_handled' });
+
+    // Case 2: Retry that eventually succeeds on attempt 3 preserves first_attempt_at at attempt 1
+    // while sent_at records attempt 3 acceptance.
+    const taskRes2 = await apiRequest(alice, 'POST', '/tasks', {
+      listId: alice.inboxId,
+      title: 'Retry then accept task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-02',
+      dueTime: '09:00', // 07:00Z
+      reminders: [{ kind: 'offset', offsetMinutes: 0 }],
+    });
+    const task2 = (await taskRes2.json()) as TaskDto;
+
+    let devAAttempts2 = 0;
+    pushServer.setHandler((req, res) => {
+      if (req.path === devAPath) {
+        devAAttempts2 += 1;
+        res.writeHead(devAAttempts2 < 3 ? 503 : 201);
+        res.end();
+        return;
+      }
+      res.writeHead(201);
+      res.end();
+    });
+
+    currentInstant = Temporal.Instant.from('2026-06-02T07:00:05Z');
+    await scheduler.tick();
+    currentInstant = Temporal.Instant.from('2026-06-02T07:00:40Z'); // after 30s backoff
+    await scheduler.tick();
+    currentInstant = Temporal.Instant.from('2026-06-02T07:03:00Z'); // after 120s backoff
+    await scheduler.tick();
+
+    const [job2] = await sql<{ id: string }[]>`
+      SELECT id FROM reminder_jobs WHERE task_id = ${task2.id}
+    `;
+    const [delA2] = await sql<
       {
         attempts: number;
         first_attempt_at: Date | null;
@@ -2788,46 +2926,11 @@ describe.skipIf(!databaseUrl)('scheduler, Web Push, action tokens & snooze (inte
     >`
       SELECT attempts, first_attempt_at, sent_at
       FROM notification_deliveries
-      WHERE job_id = ${job!.id} AND subscription_id = ${devA.id}
+      WHERE job_id = ${job2!.id} AND subscription_id = ${devA.id}
     `;
-    expect(delA?.attempts).toBe(3);
-    expect(delA?.first_attempt_at?.toISOString()).toBe('2026-06-01T07:00:05.000Z');
-    expect(delA?.sent_at?.toISOString()).toBe('2026-06-01T07:03:00.000Z');
-
-    // Attempt 1's replaced token is rejected; attempt 3's token succeeds and invalidates devB's sibling token.
-    const oldTokenRes = await apiRequest(
-      null,
-      'POST',
-      '/notification-actions',
-      { token: devAPayloads[0]!.token!, action: 'complete' },
-      { origin: null },
-    );
-    expect(oldTokenRes.status).toBe(401);
-    expect(await oldTokenRes.json()).toEqual({ error: 'invalid_token' });
-
-    const latestTokenRes = await apiRequest(
-      null,
-      'POST',
-      '/notification-actions',
-      { token: devAPayloads[2]!.token!, action: 'complete' },
-      { origin: null },
-    );
-    expect(latestTokenRes.status).toBe(200);
-    expect(await latestTokenRes.json()).toEqual({
-      status: 'handled',
-      action: 'complete',
-      taskId: task.id,
-    });
-
-    const siblingRes = await apiRequest(
-      null,
-      'POST',
-      '/notification-actions',
-      { token: devBPayloads[0]!.token!, action: 'snooze_10m' },
-      { origin: null },
-    );
-    expect(siblingRes.status).toBe(200);
-    expect(await siblingRes.json()).toEqual({ status: 'already_handled' });
+    expect(delA2?.attempts).toBe(3);
+    expect(delA2?.first_attempt_at?.toISOString()).toBe('2026-06-02T07:00:05.000Z');
+    expect(delA2?.sent_at?.toISOString()).toBe('2026-06-02T07:03:00.000Z');
   });
 
   it('aborts send with zero provider calls when job is cancelled between candidate selection and processOneDelivery', async () => {
