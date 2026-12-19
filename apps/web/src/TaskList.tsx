@@ -291,7 +291,13 @@ export function TaskList({
       }
       if (error instanceof api.ApiError && error.kind === 'not_found' && id) {
         if (search || view) invalidate();
-        setRows((prev) => prev.filter((r) => r.id !== id));
+        const pruneChild = (row: TaskDto) =>
+          row.subtasks.some((child) => child.id === id)
+            ? { ...row, subtasks: row.subtasks.filter((child) => child.id !== id) }
+            : row;
+        setRows((prev) => prev.filter((row) => row.id !== id).map(pruneChild));
+        setLinkedTask((prev) => (prev && prev.id !== id ? pruneChild(prev) : undefined));
+        if (linkedId.current === id) linkedId.current = undefined;
         select((current) => (current === id ? undefined : current));
       }
       report(error);
@@ -719,35 +725,43 @@ export function TaskList({
               });
           }}
           changeParts={(preview, write, message, undo) => {
-            void run(async () => {
-              replace(preview);
-              try {
-                await write();
-              } catch (error) {
-                replace(active);
-                throw error;
-              }
-              let fresh: TaskDto;
-              try {
-                fresh = await api.get(active.id);
-              } catch (error) {
-                invalidate();
-                throw error;
-              }
-              replace(fresh);
-              notify({
-                text: message,
-                duration: undo ? 10000 : 3000,
-                ...(undo && {
-                  undo: () =>
-                    void run(async () => {
-                      await undo(fresh);
-                      replace(await api.get(fresh.id));
-                      notify(undefined);
-                    }, fresh.id),
-                }),
-              });
-            }, active.id);
+            void run(
+              async () => {
+                replace(preview);
+                try {
+                  await write();
+                } catch (error) {
+                  replace(active);
+                  throw error;
+                }
+                let fresh: TaskDto;
+                try {
+                  fresh = await api.get(active.id);
+                } catch (error) {
+                  invalidate();
+                  throw error;
+                }
+                replace(fresh);
+                notify({
+                  text: message,
+                  duration: undo ? 10000 : 3000,
+                  ...(undo && {
+                    undo: () =>
+                      void run(
+                        async () => {
+                          await undo(fresh);
+                          replace(await api.get(fresh.id));
+                          notify(undefined);
+                        },
+                        fresh.id,
+                        'task',
+                      ),
+                  }),
+                });
+              },
+              active.id,
+              'task',
+            );
           }}
           task={active}
           busy={busy}

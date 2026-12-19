@@ -2632,3 +2632,59 @@ it('refreshes Today after deleting and restoring its dated child from the parent
   await screen.findByLabelText('Complete ' + child.title);
   expect(screen.getByLabelText('Title')).toHaveValue(task.title);
 });
+
+it('refreshes the live parent when a subtask mutation reports a missing child', async () => {
+  const child = { ...other, parentId: task.id };
+  const reads = await workspace([{ ...task, subtasks: [child] }], () => Response.json(task));
+  clickButton(task.title);
+  mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+  fireEvent.click(screen.getByRole('checkbox', { name: child.title }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('no longer available');
+  expect(screen.getByRole('button', { name: task.title })).toHaveAttribute('aria-current', 'true');
+  expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+  expect(screen.queryByLabelText('Open ' + child.title)).toBeNull();
+  expect(reads.slice(5)).toEqual([taskPath]);
+});
+
+it('prunes a missing selected subtask from the cached list parent', async () => {
+  const child = { ...other, parentId: task.id };
+  const missing = () => Response.json({ error: 'not_found' }, { status: 404 });
+  await workspace([{ ...task, subtasks: [child] }], undefined, false, (path) =>
+    path === '/api/v1/tasks/' + child.id ? missing() : undefined,
+  );
+  clickButton(task.title);
+  clickButton('Open ' + child.title);
+  mutations.mockReturnValueOnce(missing());
+  clickButton('Save changes');
+  expect(await screen.findByRole('alert')).toHaveTextContent('no longer available');
+  expect(screen.queryByLabelText('Title')).toBeNull();
+  clickButton(task.title);
+  expect(screen.queryByLabelText('Open ' + child.title)).toBeNull();
+});
+
+it('keeps the breadcrumb parent open in Today when Undo reports a deleted child', async () => {
+  const child = { ...other, parentId: task.id, parent: { id: task.id, title: task.title } };
+  let children = [child];
+  await workspace([], undefined, false, (path) => {
+    if (path === todayPath) return Response.json({ overdue: [], today: children });
+    if (path === taskPath) return Response.json({ ...task, subtasks: children });
+  });
+  clickButton('Today');
+  fireEvent.click(await screen.findByText(child.title));
+  clickButton('Back to ' + task.title);
+  const remove = await screen.findByRole('button', { name: 'Delete ' + child.title });
+  await waitFor(() => expect(remove).toBeEnabled());
+  mutations.mockImplementationOnce(() => {
+    children = [];
+    return Response.json({ id: child.id, version: 2, deletedAt: stamp });
+  });
+  fireEvent.click(remove);
+  const undo = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  mutations.mockReturnValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+  fireEvent.click(undo);
+  expect(await screen.findByRole('alert')).toHaveTextContent('no longer available');
+  expect(screen.getByLabelText('Title')).toHaveValue(task.title);
+  expect(screen.queryByLabelText('Complete ' + child.title)).toBeNull();
+  expect(screen.queryByLabelText('Open ' + child.title)).toBeNull();
+});
