@@ -3058,10 +3058,10 @@ it('keeps drop feedback when crossing children or leaving a previous target', as
     );
   drag(rows[0]!, 'dragover');
   expect(rows[0]!.style.boxShadow).toContain('var(--primary)');
-  drag(rows[0]!, 'dragleave', rows[0]!.querySelector('button')!);
+  drag(rows[0]!, 'dragleave', within(rows[0]!).getByRole('button', { name: task.title }));
   expect(rows[0]!.style.boxShadow).toContain('var(--primary)');
   drag(rows[1]!, 'dragover');
-  drag(rows[0]!, 'dragleave', rows[1]!);
+  drag(rows[0]!, 'dragleave', rows[1]);
   expect(rows[1]!.style.boxShadow).toContain('var(--primary)');
   drag(rows[1]!, 'dragleave', document.body);
   expect(rows[1]!.style.boxShadow).toBe('');
@@ -3128,7 +3128,7 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
     const updated = {
       ...row,
       listId: String(body.listId),
-      sortKey: String(body.sortKey ?? 'a9'),
+      sortKey: typeof body.sortKey === 'string' ? body.sortKey : 'a9',
       version: row.version + 1,
     };
     stored = stored.map((r) => (r.id === row.id ? updated : r));
