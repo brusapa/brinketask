@@ -92,6 +92,17 @@ try {
       const row = page.getByRole('button', { name: /Review draft/ });
       await expect(row).toBeVisible();
       await audit('Inbox');
+      await row.click({ button: 'right' });
+      await expect(page.getByRole('menu')).toBeVisible();
+      await audit('Task context menu');
+      if (process.env.MENU_SCREENSHOTS && width === 1280)
+        await page.screenshot({
+          path: join(
+            import.meta.dirname,
+            '../../../design/shots/impl/context-menu-' + theme + '.png',
+          ),
+        });
+      await page.keyboard.press('Escape');
       const orderOptions = page.getByLabel('Options for Review draft', { exact: true });
       await orderOptions.click();
       await expect(button('Move down')).toBeVisible();
