@@ -27,6 +27,7 @@ import type { Db } from '../db/client.js';
 import { listMembers, lists, tags, tasks, taskTags, users } from '../db/schema.js';
 import type { Logger } from '../logger.js';
 import { dbTimestampToInstant } from './clock.js';
+import { isCurrentCompletionSql } from './completions.js';
 import { badRequest, notFound } from './errors.js';
 import type { Tx } from './reminder-jobs.js';
 import {
@@ -522,82 +523,6 @@ export async function listCompletedView(
             ? sql`AND t.completed_at <= ${decodedCursor.completedAtIso}::timestamptz`
             : sql`AND (t.completed_at, t.id) < (${decodedCursor.completedAtIso}::timestamptz, ${decodedCursor.id}::uuid)`;
 
-      const isNewerThanTc = (alias: string) => sql`
-        ${sql.raw(alias)}.completed_at > tc.completed_at
-        OR (
-          ${sql.raw(alias)}.completed_at = tc.completed_at
-          AND (
-            COALESCE((${sql.raw(alias)}.snapshot->>'taskVersion')::int, -1)
-              > COALESCE((tc.snapshot->>'taskVersion')::int, -1)
-            OR (
-              COALESCE((${sql.raw(alias)}.snapshot->>'taskVersion')::int, -1)
-                = COALESCE((tc.snapshot->>'taskVersion')::int, -1)
-              AND ${sql.raw(alias)}.id > tc.id
-            )
-          )
-        )
-      `;
-
-      const isCurrentTaskCompletion = sql`
-        t.status = 'completed'
-        AND t.completed_at = tc.completed_at
-        AND NOT EXISTS (
-          SELECT 1
-          FROM task_completions newer
-          WHERE newer.task_id = tc.task_id
-            AND newer.kind = 'completed'
-            AND NOT EXISTS (
-              SELECT 1
-              FROM task_completions nrev
-              WHERE nrev.kind = 'reverted'
-                AND nrev.reverts_id = newer.id
-            )
-            AND (${isNewerThanTc('newer')})
-        )
-      `;
-
-      const hasNewerSameOccurrenceCompletionOrSkip = sql`
-        EXISTS (
-          SELECT 1
-          FROM task_completions newer
-          WHERE newer.task_id = tc.task_id
-            AND newer.kind IN ('completed', 'skipped')
-            AND newer.occurrence_date IS NOT DISTINCT FROM tc.occurrence_date
-            AND newer.occurrence_time IS NOT DISTINCT FROM tc.occurrence_time
-            AND NOT EXISTS (
-              SELECT 1
-              FROM task_completions nrev
-              WHERE nrev.kind = 'reverted'
-                AND nrev.reverts_id = newer.id
-            )
-            AND (${isNewerThanTc('newer')})
-        )
-      `;
-
-      const isReopenedSeriesEndingCompletion = sql`
-        t.status = 'open'
-        AND t.rrule IS NOT NULL
-        AND t.rrule = tc.snapshot->'task'->>'rrule'
-        AND to_char(t.series_start, 'YYYY-MM-DD') IS NOT DISTINCT FROM tc.snapshot->'task'->>'seriesStart'
-        AND tc.occurrence_date IS NOT DISTINCT FROM t.due_date
-        AND tc.occurrence_time IS NOT DISTINCT FROM t.due_time
-        AND jsonb_typeof(tc.snapshot->'task'->'occurrenceCount') = 'number'
-        AND t.occurrence_count = (tc.snapshot->'task'->>'occurrenceCount')::int
-        AND NOT EXISTS (
-          SELECT 1
-          FROM task_completions newer
-          WHERE newer.task_id = tc.task_id
-            AND newer.kind IN ('completed', 'skipped')
-            AND NOT EXISTS (
-              SELECT 1
-              FROM task_completions nrev
-              WHERE nrev.kind = 'reverted'
-                AND nrev.reverts_id = newer.id
-            )
-            AND (${isNewerThanTc('newer')})
-        )
-      `;
-
       const rawRows = await tx.execute<CompletedQueryRow>(sql`
         WITH completed_entries AS (
           (
@@ -628,39 +553,14 @@ export async function listCompletedView(
             INNER JOIN lists l ON l.id = t.list_id
             INNER JOIN list_members lm ON lm.list_id = l.id
             LEFT JOIN tasks p ON p.id = t.parent_id AND p.deleted_at IS NULL
-            WHERE tc.kind = 'completed'
+            WHERE ${isCurrentCompletionSql(
+              { id: sql`tc.id`, kind: sql`tc.kind` },
+              { kinds: ['completed'] },
+            )}
               AND lm.user_id = ${userId}::uuid
               AND l.deleted_at IS NULL
               AND t.deleted_at IS NULL
               AND (t.parent_id IS NULL OR p.id IS NOT NULL)
-              AND NOT EXISTS (
-                SELECT 1
-                FROM task_completions rev
-                WHERE rev.kind = 'reverted'
-                  AND rev.reverts_id = tc.id
-              )
-              AND (
-                jsonb_typeof(tc.snapshot->'task') IS DISTINCT FROM 'object'
-                OR CASE
-                  WHEN tc.snapshot->'task'->>'rrule' IS NOT NULL THEN (
-                    NOT (${isReopenedSeriesEndingCompletion})
-                    AND NOT (${hasNewerSameOccurrenceCompletionOrSkip})
-                  )
-                  ELSE (
-                    (
-                      t.parent_id IS NOT NULL
-                      AND p.rrule IS NOT NULL
-                      AND tc.snapshot->'task'->>'dateKind' = 'none'
-                      AND (
-                        tc.occurrence_date IS DISTINCT FROM p.due_date
-                        OR tc.occurrence_time IS DISTINCT FROM p.due_time
-                      )
-                      AND NOT (${hasNewerSameOccurrenceCompletionOrSkip})
-                    )
-                    OR (${isCurrentTaskCompletion})
-                  )
-                END
-              )
               ${completionCursorFilter}
             ORDER BY tc.completed_at DESC, tc.id DESC
             LIMIT ${fetchLimit}
@@ -700,14 +600,8 @@ export async function listCompletedView(
                 SELECT 1
                 FROM task_completions tc
                 WHERE tc.task_id = t.id
-                  AND tc.kind IN ('completed', 'skipped')
                   AND tc.completed_at = t.completed_at
-                  AND NOT EXISTS (
-                    SELECT 1
-                    FROM task_completions rev
-                    WHERE rev.kind = 'reverted'
-                      AND rev.reverts_id = tc.id
-                  )
+                  AND ${isCurrentCompletionSql({ id: sql`tc.id`, kind: sql`tc.kind` })}
               )
               ${taskCursorFilter}
             ORDER BY t.completed_at DESC, t.id DESC

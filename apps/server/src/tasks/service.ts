@@ -83,6 +83,7 @@ import {
   isWithinUndoWindow,
   normalizeWallClockTime,
 } from './clock.js';
+import { isCurrentCompletionSql } from './completions.js';
 import { ApiError, badRequest, conflict, mapDomainError, notFound } from './errors.js';
 import {
   cancelPendingReminderJobs,
@@ -1703,11 +1704,13 @@ function computeDuplicateTaskFingerprint(sourceTaskId: string, input: DuplicateT
 /**
  * Reopens a completed non-recurring task, subtask, or series-ended recurring task.
  *
+ * - Appends a durable `kind = 'reopened'` reversal row to `task_completions` referencing the
+ *   current completion it supersedes (when a completion row exists — cascade-completed subtasks
+ *   have no row of their own), preserving strictly append-only history.
  * - Clears `completed_at`/`completed_by`, sets `status = 'open'`, bumps `version`.
  * - For series-ended recurring tasks, restores `status = 'open'` on the last occurrence without
- *   advancing and restores `occurrence_count` from the ending completion's snapshot (or `count - 1`).
- * - Appends nothing to `task_completions` (append-only history stays intact; `GET /views/completed`
- *   drops reopened entries).
+ *   advancing, restoring `occurrence_count` from the ending completion's snapshot ONLY if the
+ *   task still belongs to the series that ended (rule unchanged since that completion).
  * - Reopening a subtask whose parent is completed reopens the subtask alone.
  * - Regenerates pending `reminder_jobs` ONLY for strictly future fire times (`fire_at > now`).
  */
@@ -1745,39 +1748,66 @@ export async function reopenTask(
       throw conflict('not_completed');
     }
 
-    let nextOccurrenceCount = task.occurrenceCount;
-    if (task.rrule !== null) {
-      const [endingCompletion] = await tx
-        .select({ snapshot: taskCompletions.snapshot })
-        .from(taskCompletions)
-        .where(
-          and(
-            eq(taskCompletions.taskId, task.id),
-            inArray(taskCompletions.kind, ['completed', 'skipped']),
-            ...(task.completedAt !== null
-              ? [eq(taskCompletions.completedAt, task.completedAt)]
-              : []),
-            sql`NOT EXISTS (
-              SELECT 1 FROM task_completions rev
-              WHERE rev.kind = 'reverted' AND rev.reverts_id = ${taskCompletions.id}
-            )`,
-          ),
-        )
-        .orderBy(
-          sql`${taskCompletions.completedAt} DESC`,
-          sql`COALESCE((${taskCompletions.snapshot}->>'taskVersion')::int, -1) DESC`,
-          sql`${taskCompletions.id} DESC`,
-        )
-        .limit(1);
-      const snap = endingCompletion?.snapshot as Partial<TaskCompletionSnapshot> | undefined;
-      const snapCount = snap?.task?.occurrenceCount;
-      nextOccurrenceCount =
-        typeof snapCount === 'number' && Number.isSafeInteger(snapCount) && snapCount >= 0
-          ? snapCount
-          : Math.max(0, task.occurrenceCount - 1);
-    }
+    const [currentCompletion] =
+      task.completedAt !== null
+        ? await tx
+            .select({
+              id: taskCompletions.id,
+              occurrenceDate: taskCompletions.occurrenceDate,
+              occurrenceTime: taskCompletions.occurrenceTime,
+              snapshot: taskCompletions.snapshot,
+            })
+            .from(taskCompletions)
+            .where(
+              and(
+                eq(taskCompletions.taskId, task.id),
+                eq(taskCompletions.completedAt, task.completedAt),
+                isCurrentCompletionSql({ id: taskCompletions.id, kind: taskCompletions.kind }),
+              ),
+            )
+            .orderBy(
+              sql`${taskCompletions.completedAt} DESC`,
+              sql`COALESCE((${taskCompletions.snapshot}->>'taskVersion')::int, -1) DESC`,
+              sql`${taskCompletions.id} DESC`,
+            )
+            .limit(1)
+        : [];
+
+    // Restore occurrence_count ONLY if the task still belongs to the recurring series that ended
+    // (same canonical rrule and repeatFrom, and occurrence_count was not reset by a rule edit
+    // while completed).
+    const snapTask = (currentCompletion?.snapshot as Partial<TaskCompletionSnapshot> | undefined)
+      ?.task;
+    const stillInEndedSeries =
+      task.rrule !== null &&
+      snapTask !== undefined &&
+      snapTask.rrule !== null &&
+      snapTask.rrule === task.rrule &&
+      snapTask.repeatFrom === task.repeatFrom &&
+      typeof snapTask.occurrenceCount === 'number' &&
+      Number.isSafeInteger(snapTask.occurrenceCount) &&
+      snapTask.occurrenceCount >= 0 &&
+      task.occurrenceCount > snapTask.occurrenceCount;
+
+    const nextOccurrenceCount = stillInEndedSeries
+      ? snapTask.occurrenceCount
+      : task.occurrenceCount;
 
     const nowTs = instantToDbTimestamp(now);
+
+    if (currentCompletion !== undefined) {
+      await tx.insert(taskCompletions).values({
+        taskId: task.id,
+        occurrenceDate: currentCompletion.occurrenceDate,
+        occurrenceTime: currentCompletion.occurrenceTime,
+        completedAt: nowTs,
+        completedBy: userId,
+        kind: 'reopened',
+        revertsId: currentCompletion.id,
+        snapshot: { taskVersion: task.version },
+      });
+    }
+
     const [reopened] = await tx
       .update(tasks)
       .set({
@@ -2122,101 +2152,32 @@ export async function duplicateTask(
 // --- Complete / Skip / Undo ---------------------------------------------------------------------
 
 /**
- * Enforces the `DATA-MODEL.md` invariant: at most one current (non-reverted, non-superseded)
- * completion or skip per `(task_id, occurrence_date, occurrence_time)` with `NULLS NOT DISTINCT`
- * semantics.
- *
- * Because `POST /tasks/:id/reopen` leaves `task_completions` untouched (append-only, no new row),
- * this check ignores completions superseded by a reopen:
- * - For a currently open non-recurring task/subtask (`task.rrule === null`), any prior
- *   non-recurring completion (`snapshot.task.rrule === null`) was necessarily superseded by a
- *   reopen (or parent advance for subtasks).
- * - For a currently open recurring task (`task.rrule !== null`), only the reopened series-ending
- *   completion is ignored: it is the task's latest non-reverted completion/skip AND matches the
- *   restored `occurrence_count`, `rrule`, and `series_start` (a normal advance increments
- *   `occurrence_count` above `snapshot.task.occurrenceCount`, so repeated same-date completions
- *   without a reopen still fail with `409 already_completed`).
+ * Enforces the `DATA-MODEL.md` invariant: at most one current (`kind IN ('completed', 'skipped')`
+ * with no `reverted` or `reopened` row referencing it) completion or skip per
+ * `(task_id, occurrence_date, occurrence_time)` with `NULLS NOT DISTINCT` semantics.
  */
 async function hasCurrentOccurrenceCompletion(
   tx: Tx,
-  task: TaskRow,
+  taskId: string,
   occurrenceDate: string | null,
   occurrenceTime: string | null,
 ): Promise<boolean> {
   const normalizedTime = occurrenceTime !== null ? normalizeWallClockTime(occurrenceTime) : null;
 
-  const [latestForOccurrence] = await tx
-    .select({
-      id: taskCompletions.id,
-      snapshot: taskCompletions.snapshot,
-    })
+  const [current] = await tx
+    .select({ id: taskCompletions.id })
     .from(taskCompletions)
     .where(
       and(
-        eq(taskCompletions.taskId, task.id),
-        inArray(taskCompletions.kind, ['completed', 'skipped']),
+        eq(taskCompletions.taskId, taskId),
+        isCurrentCompletionSql({ id: taskCompletions.id, kind: taskCompletions.kind }),
         sql`${taskCompletions.occurrenceDate} IS NOT DISTINCT FROM ${occurrenceDate}::date`,
         sql`${taskCompletions.occurrenceTime} IS NOT DISTINCT FROM ${normalizedTime}::time`,
-        sql`NOT EXISTS (
-          SELECT 1 FROM task_completions rev
-          WHERE rev.kind = 'reverted' AND rev.reverts_id = ${taskCompletions.id}
-        )`,
       ),
-    )
-    .orderBy(
-      sql`${taskCompletions.completedAt} DESC`,
-      sql`COALESCE((${taskCompletions.snapshot}->>'taskVersion')::int, -1) DESC`,
-      sql`${taskCompletions.id} DESC`,
     )
     .limit(1);
 
-  if (!latestForOccurrence) {
-    return false;
-  }
-
-  const snap = latestForOccurrence.snapshot as Partial<TaskCompletionSnapshot> | null;
-  const snapTask = snap?.task;
-  if (!snapTask || typeof snapTask !== 'object') {
-    return true;
-  }
-
-  if (task.rrule === null && snapTask.rrule === null) {
-    return false;
-  }
-
-  if (
-    task.rrule !== null &&
-    snapTask.rrule === task.rrule &&
-    snapTask.seriesStart === task.seriesStart &&
-    typeof snapTask.occurrenceCount === 'number' &&
-    task.occurrenceCount === snapTask.occurrenceCount
-  ) {
-    const [latestForTask] = await tx
-      .select({ id: taskCompletions.id })
-      .from(taskCompletions)
-      .where(
-        and(
-          eq(taskCompletions.taskId, task.id),
-          inArray(taskCompletions.kind, ['completed', 'skipped']),
-          sql`NOT EXISTS (
-            SELECT 1 FROM task_completions rev
-            WHERE rev.kind = 'reverted' AND rev.reverts_id = ${taskCompletions.id}
-          )`,
-        ),
-      )
-      .orderBy(
-        sql`${taskCompletions.completedAt} DESC`,
-        sql`COALESCE((${taskCompletions.snapshot}->>'taskVersion')::int, -1) DESC`,
-        sql`${taskCompletions.id} DESC`,
-      )
-      .limit(1);
-
-    if (latestForTask?.id === latestForOccurrence.id) {
-      return false;
-    }
-  }
-
-  return true;
+  return current !== undefined;
 }
 
 /**
@@ -2285,7 +2246,7 @@ export async function advanceOrCompleteTaskInTx(
       ? parentTask.dueTime
       : task.dueTime;
 
-  if (await hasCurrentOccurrenceCompletion(tx, task, occurrenceDate, occurrenceTime)) {
+  if (await hasCurrentOccurrenceCompletion(tx, task.id, occurrenceDate, occurrenceTime)) {
     throw conflict('already_completed');
   }
 
@@ -3095,23 +3056,21 @@ export async function undoTaskCompletion(
     const userSettings = await readUserSettingsForShare(tx, userId);
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
-    const [completion] = await tx
-      .select()
+    const [completionRow] = await tx
+      .select({
+        completion: taskCompletions,
+        isCurrent: sql<boolean>`(${isCurrentCompletionSql({
+          id: taskCompletions.id,
+          kind: taskCompletions.kind,
+        })})`,
+      })
       .from(taskCompletions)
       .where(and(eq(taskCompletions.id, input.completionId), eq(taskCompletions.taskId, task.id)))
       .limit(1);
-    if (!completion) throw notFound();
+    if (!completionRow) throw notFound();
+    const { completion, isCurrent } = completionRow;
 
-    if (completion.kind === 'reverted') {
-      throw conflict('cannot_undo');
-    }
-
-    const [existingReversion] = await tx
-      .select({ id: taskCompletions.id })
-      .from(taskCompletions)
-      .where(eq(taskCompletions.revertsId, completion.id))
-      .limit(1);
-    if (existingReversion) {
+    if (!isCurrent) {
       throw conflict('cannot_undo');
     }
 
