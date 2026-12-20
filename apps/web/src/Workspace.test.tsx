@@ -3102,3 +3102,107 @@ it('drags the task in the second Today section and omits unavailable subtask opt
   expect(screen.getByLabelText('Complete Child')).toBeVisible();
   expect(screen.queryByLabelText('Options for Child')).toBeNull();
 });
+
+it.each([1, 2])('undoes only the %i successful writes in a partial batch move', async (count) => {
+  const rows = [
+    task,
+    { ...other, sortKey: 'a1' },
+    { ...task, id: profileId, title: 'Last', sortKey: 'a2' },
+  ].slice(0, count + 1);
+  let stored = rows;
+  await workspace(rows, undefined, true, (path) =>
+    path === '/api/v1/lists/' + listId + '/tasks'
+      ? Response.json({ tasks: stored.filter((r) => r.listId === listId) })
+      : undefined,
+  );
+  for (const row of rows) {
+    const title = screen.getByRole('button', { name: row.title });
+    expect(title).not.toHaveAttribute('aria-pressed');
+    fireEvent.click(title, { ctrlKey: true });
+    expect(title).toHaveAccessibleDescription('Selected for move');
+  }
+  mutations.mockImplementation((path, _method, body) => {
+    const row = stored.find((row) => path.endsWith(row.id))!;
+    if (row.id === rows[count]!.id)
+      return Response.json({ error: 'version_conflict' }, { status: 409 });
+    const updated = {
+      ...row,
+      listId: String(body.listId),
+      sortKey: String(body.sortKey ?? 'a9'),
+      version: row.version + 1,
+    };
+    stored = stored.map((r) => (r.id === row.id ? updated : r));
+    return Response.json(updated);
+  });
+  const { menu } = await openRowOptions(task.title);
+  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  await screen.findByText(
+    'Moved ' +
+      count +
+      (count === 1 ? ' task' : ' tasks') +
+      ' to Roadmap. The remaining tasks could not be moved.',
+  );
+  const undo = screen.getByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  expect(screen.getByRole('button', { name: rows[count]!.title })).toHaveFocus();
+  fireEvent.click(undo);
+  await screen.findByText(rows.length + ' open tasks');
+  expect(mutations.mock.calls).toEqual([
+    ...rows.map((row) => ['/api/v1/tasks/' + row.id, 'PATCH', { version: 1, listId: eventId }]),
+    ...rows
+      .slice(0, count)
+      .map((row) => [
+        '/api/v1/tasks/' + row.id,
+        'PATCH',
+        { version: 2, listId, sortKey: row.sortKey },
+      ]),
+  ]);
+  expect(
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+  ).toEqual(rows.map((row) => row.title));
+});
+
+it('reloads after an Undo conflict and still restores the other moved task', async () => {
+  const second = { ...other, sortKey: 'a1' };
+  const path = '/api/v1/lists/' + listId + '/tasks';
+  const restored = { ...second, version: 3 };
+  const reads = await workspace([task, second], undefined, true, (url) =>
+    url === path && mutations.mock.calls.length ? Response.json({ tasks: [restored] }) : undefined,
+  );
+  for (const row of [task, second])
+    fireEvent.click(screen.getByRole('button', { name: row.title }), { ctrlKey: true });
+  mutations
+    .mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }))
+    .mockReturnValueOnce(Response.json({ ...second, listId: eventId, version: 2 }))
+    .mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }))
+    .mockReturnValueOnce(Response.json(restored));
+  const { menu } = await openRowOptions(task.title);
+  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
+  expect(reads.slice(5)).toEqual([path]);
+  expect(await screen.findByRole('button', { name: second.title })).toBeVisible();
+  expect(screen.queryByRole('button', { name: task.title })).toBeNull();
+  expect(mutations.mock.calls.slice(2)).toEqual([
+    [taskPath, 'PATCH', { version: 2, listId, sortKey: task.sortKey }],
+    ['/api/v1/tasks/' + second.id, 'PATCH', { version: 2, listId, sortKey: second.sortKey }],
+  ]);
+});
+
+it('stops a batch move when the session expires', async () => {
+  const rows = [task, other, { ...task, id: profileId, title: 'Last' }];
+  const reads = await workspace(rows, undefined, true);
+  for (const row of rows)
+    fireEvent.click(screen.getByRole('button', { name: row.title }), { ctrlKey: true });
+  mutations
+    .mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }))
+    .mockReturnValueOnce(Response.json({ error: 'unauthenticated' }, { status: 401 }));
+  const { menu } = await openRowOptions(task.title);
+  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  await screen.findByRole('link', { name: 'Sign in' });
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { version: 1, listId: eventId }],
+    ['/api/v1/tasks/' + other.id, 'PATCH', { version: 1, listId: eventId }],
+  ]);
+  expect(reads.slice(5)).toEqual([]);
+});

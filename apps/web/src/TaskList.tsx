@@ -386,11 +386,11 @@ export function TaskList({
             moved.push({ before, after });
             replace(after);
           } catch (error) {
+            if (error instanceof api.ApiError && error.kind === 'unauthenticated') throw error;
             if (!moved.length) {
               invalidate();
               throw error;
             }
-            if (error instanceof api.ApiError && error.kind === 'unauthenticated') onExpired();
             failed = true;
             invalidate();
             break;
@@ -680,7 +680,9 @@ export function TaskList({
                             variant="ghost"
                             className="h-auto min-w-0 flex-1 justify-between px-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
                             id={'task-' + row.id}
-                            aria-pressed={row.parentId ? undefined : marked.includes(row.id)}
+                            aria-description={
+                              marked.includes(row.id) ? t('order.marked') : undefined
+                            }
                             aria-current={selected === row.id ? true : undefined}
                             onKeyDown={(event) => {
                               const delta =

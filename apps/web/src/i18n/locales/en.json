@@ -205,7 +205,8 @@
     "destination": "Move {name} to list",
     "manual": "To reorder tasks, open a list and choose Manual order.",
     "moved": "Moved to {name}",
-    "partial": "Moved {count} to {name}. The remaining tasks could not be moved."
+    "marked": "Selected for move",
+    "partial": "Moved {count, plural, one {# task} other {# tasks}} to {name}. The remaining tasks could not be moved."
   },
   "org": {
     "name": "Name",
