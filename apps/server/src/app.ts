@@ -174,10 +174,12 @@ export function createApp({
 
   const indexFile = join(staticDir, 'index.html');
   if (existsSync(indexFile)) {
-    app.use('/sw.js', async (c, next) => {
-      c.header('Cache-Control', 'no-cache');
-      await next();
-    });
+    for (const path of ['/sw.js', '/manifest.webmanifest', '/icons/*']) {
+      app.use(path, async (c, next) => {
+        c.header('Cache-Control', 'no-cache');
+        await next();
+      });
+    }
     app.use('*', serveStatic({ root: staticDir }));
     // SPA fallback: client-side routes are resolved by the web app.
     app.get('*', serveStatic({ root: staticDir, path: 'index.html' }));
