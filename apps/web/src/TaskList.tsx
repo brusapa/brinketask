@@ -1,5 +1,7 @@
+import { OrderMenu } from './OrderMenu';
 import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -23,7 +25,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogTitle, DialogContent } from '@/components/ui/dialog';
-import { QuickAdd } from './QuickAdd';
+import { TaskComposer } from './QuickAdd';
 import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { sections, type OpenView } from './api/views';
@@ -32,6 +34,8 @@ import type { SnoozedFirings } from './Snooze';
 import { Search } from './Search';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
+
+import { TaskDrag, useTaskOrder } from './task-order';
 
 const mobileQuery = '(max-width: 760px)';
 function subscribeToWidth(update: () => void) {
@@ -90,7 +94,6 @@ export function TaskList({
   const [selected, select] = useState<string | undefined>(linked?.id);
   const [completing, setCompleting] = useState<string>();
   const visibleRows = rows.filter((row) => row.id !== completing);
-  const pendingCreate = useRef<{ id: string; fingerprint: string } | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -114,7 +117,7 @@ export function TaskList({
   const modal = mobile && !!active;
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const main = useRef<HTMLElement>(null);
-  const moveFocus = useRef<string>(undefined);
+  const moveFocus = useRef<() => HTMLElement | null>(undefined);
   const previousTask = useRef<string>(undefined);
   useLayoutEffect(() => {
     const background = main.current?.closest<HTMLElement>('.workspace');
@@ -125,9 +128,9 @@ export function TaskList({
     };
   }, [modal]);
   useLayoutEffect(() => {
-    if (!activeId && moveFocus.current) {
-      document.getElementById(moveFocus.current)?.focus();
-      moveFocus.current = undefined;
+    if (moveFocus.current) {
+      if (document.activeElement === document.body) moveFocus.current()?.focus();
+      if (!busy) moveFocus.current = undefined;
     } else if (!activeId && previousTask.current && document.activeElement === document.body) {
       const row = document.getElementById(
         (search ? 'search-task-' : 'task-') + previousTask.current,
@@ -140,7 +143,7 @@ export function TaskList({
       )?.focus();
     }
     previousTask.current = activeId;
-  }, [activeId, search]);
+  }, [activeId, search, busy, rows]);
   function report(e: unknown) {
     const kind = e instanceof api.ApiError ? e.kind : 'failed';
     if (kind === 'unauthenticated') onExpired();
@@ -306,26 +309,107 @@ export function TaskList({
       setBusy(false);
     }
   }
-  function add(body: api.CreateDraft, clear: () => void) {
-    if (!loaded || busy) return;
-    if (!body.title) {
-      notify({ text: t('errors.invalid_title'), error: true, duration: 10000 });
-      return;
-    }
-    void run(async () => {
-      const fingerprint = JSON.stringify(body);
-      if (pendingCreate.current?.fingerprint !== fingerprint)
-        pendingCreate.current = { fingerprint, id: api.newTaskId() };
-      try {
-        replace(await api.create({ ...body, id: pendingCreate.current.id }));
-      } catch (e) {
-        if (api.isDefinitiveCreateFailure(e)) pendingCreate.current = null;
-        throw e;
+  const manual = !view && !search && sort === 'manual';
+  const order = useTaskOrder(visibleRows, manual && !busy, (changes, row, to, focus) => {
+    void run(
+      async () => {
+        if (focus) moveFocus.current = () => focus;
+        for (const { row, sortKey } of changes) replace({ ...row, sortKey });
+        try {
+          for (const { row, sortKey } of changes)
+            replace(await api.patch(row.id, { version: row.version, sortKey }));
+          notify({ text: t('parts.moved', { name: row.title, position: to + 1 }), duration: 3000 });
+        } catch (error) {
+          for (const { row } of changes) replace(row);
+          if (changes.length > 1) invalidate();
+          throw error;
+        }
+      },
+      row.id,
+      'task',
+    );
+  });
+  const drag = useContext(TaskDrag);
+  useEffect(
+    () => () => {
+      drag.current = null;
+    },
+    [drag],
+  );
+  const [marked, setMarked] = useState<string[]>([]);
+  function focusAfterRowMove(id: string) {
+    const index = visibleRows.findIndex((entry) => entry.id === id);
+    const neighbors = [...visibleRows.slice(index + 1), ...visibleRows.slice(0, index).reverse()];
+    moveFocus.current = () => {
+      const current = document.getElementById('task-' + id);
+      if (current) return current.closest('li')!.querySelector('summary') ?? current;
+      for (const neighbor of neighbors) {
+        const button = document.getElementById('task-' + neighbor.id);
+        if (button) return button;
       }
-      pendingCreate.current = null;
-      clear();
+      return document.getElementById('quick-add') ?? document.getElementById('list-heading');
+    };
+  }
+  function moveTasks(tasks: TaskDto[], destination: ListDto) {
+    const moved: { before: TaskDto; after: TaskDto }[] = [];
+    async function undo() {
+      let failure: Error | undefined;
+      for (const { before, after } of moved) {
+        try {
+          replace(
+            await api.patch(before.id, {
+              version: after.version,
+              listId: before.listId,
+              sortKey: before.sortKey,
+            }),
+          );
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error();
+          if (error instanceof api.ApiError && error.kind === 'unauthenticated') break;
+        }
+      }
+      if (failure) {
+        invalidate();
+        throw failure;
+      }
       notify(undefined);
-    });
+    }
+    void run(
+      async () => {
+        let failed = false;
+        for (const before of tasks) {
+          try {
+            const after = await api.patch(before.id, {
+              version: before.version,
+              listId: destination.id,
+            });
+            moved.push({ before, after });
+            replace(after);
+          } catch (error) {
+            if (error instanceof api.ApiError && error.kind === 'unauthenticated') throw error;
+            if (!moved.length) {
+              invalidate();
+              throw error;
+            }
+            failed = true;
+            invalidate();
+            break;
+          }
+        }
+        setMarked([]);
+        notify({
+          text: t(failed ? 'order.partial' : 'order.moved', {
+            name: destination.name,
+            count: moved.length,
+          }),
+          error: failed,
+          duration: 10000,
+          undo: () => void run(undo),
+        });
+      },
+      tasks[0]?.id,
+      'organization',
+    );
   }
   const [prompt, setPrompt] = useState<TaskDto>();
   const closeFocus = useRef<HTMLElement | null>(null);
@@ -502,17 +586,20 @@ export function TaskList({
               ))}
           </NativeSelect>
         </label>
-        {!view && (
-          <QuickAdd
-            listId={list.id}
-            lists={lists}
-            tags={tags}
-            profile={profile}
-            readOnly={!loaded || busy}
-            busy={busy}
-            submit={add}
-          />
-        )}
+        {!manual && <p className="text-sm text-muted-foreground">{t('order.manual')}</p>}
+        <TaskComposer
+          listId={(view && lists.find((l) => l.kind === 'inbox')?.id) || list.id}
+          lists={lists}
+          tags={tags}
+          profile={profile}
+          readOnly={!loaded || busy}
+          busy={busy}
+          run={run}
+          created={(task, text) => {
+            replace(task);
+            notify(view ? { text, duration: 3000 } : undefined);
+          }}
+        />
         <p role="status" className={view && loadedRevision !== undefined ? 'sr-only' : undefined}>
           {loadFailed
             ? ''
@@ -547,12 +634,36 @@ export function TaskList({
                         : t('shell.count', { count: tasks.length })}
                   </h2>
                   <ul aria-busy={refreshing}>
-                    {tasks.map((row) => {
+                    {tasks.map((row, index) => {
                       const source = lists.find((list) => list.id === row.listId);
+                      const moveGroup = marked.includes(row.id)
+                        ? visibleRows.filter((r) => marked.includes(r.id))
+                        : [row];
                       const parent = 'parent' in row ? (row as ViewTaskDto).parent : null;
                       return (
                         <li
-                          className="flex items-center gap-3 border-b px-2 has-[button[aria-current]]:bg-primary/10"
+                          {...order.props(
+                            row.id,
+                            index,
+                            busy || row.parentId
+                              ? undefined
+                              : {
+                                  start() {
+                                    const tasks = moveGroup;
+                                    drag.current = {
+                                      accepts: (dest) =>
+                                        tasks.every((r) => !r.parentId && r.listId !== dest.id),
+                                      move: (dest) => moveTasks(tasks, dest),
+                                    };
+                                    return tasks.length === 1;
+                                  },
+                                  end() {
+                                    drag.current = null;
+                                  },
+                                },
+                          )}
+                          data-marked={marked.includes(row.id) || undefined}
+                          className="data-[marked]:bg-primary/15 flex items-center gap-3 border-b px-2 has-[button[aria-current]]:bg-primary/10"
                           key={row.id}
                         >
                           <Checkbox
@@ -569,11 +680,14 @@ export function TaskList({
                             variant="ghost"
                             className="h-auto min-w-0 flex-1 justify-between px-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
                             id={'task-' + row.id}
+                            aria-description={
+                              marked.includes(row.id) ? t('order.marked') : undefined
+                            }
                             aria-current={selected === row.id ? true : undefined}
                             onKeyDown={(event) => {
                               const delta =
                                 event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
-                              if (!delta) return;
+                              if (!delta || event.altKey) return;
                               event.preventDefault();
                               const next =
                                 visibleRows[
@@ -581,7 +695,18 @@ export function TaskList({
                                 ];
                               if (next) document.getElementById('task-' + next.id)?.focus();
                             }}
-                            onClick={() => select(row.id)}
+                            onClick={(event) => {
+                              if ((event.ctrlKey || event.metaKey) && !row.parentId) {
+                                setMarked((ids) =>
+                                  ids.includes(row.id)
+                                    ? ids.filter((id) => id !== row.id)
+                                    : [...ids, row.id],
+                                );
+                              } else {
+                                setMarked([]);
+                                select(row.id);
+                              }
+                            }}
                           >
                             <span>
                               {row.title}
@@ -613,6 +738,40 @@ export function TaskList({
                               </small>
                             )}
                           </Button>
+                          {!row.parentId && (
+                            <OrderMenu
+                              name={row.title}
+                              index={index}
+                              count={tasks.length}
+                              enabled={manual && !busy}
+                              move={order.move}
+                            >
+                              <NativeSelect
+                                aria-label={t('order.destination', { name: row.title })}
+                                disabled={busy}
+                                value=""
+                                onChange={(event) => {
+                                  const dest = lists.find((l) => l.id === event.target.value);
+                                  if (dest) {
+                                    const menu = event.currentTarget.closest('details')!;
+                                    menu.open = false;
+                                    menu.querySelector('summary')?.focus();
+                                    focusAfterRowMove(row.id);
+                                    moveTasks(moveGroup, dest);
+                                  }
+                                }}
+                              >
+                                <option value="">{t('org.move')}</option>
+                                {lists
+                                  .filter((l) => moveGroup.every((task) => task.listId !== l.id))
+                                  .map((l) => (
+                                    <option key={l.id} value={l.id}>
+                                      {l.name}
+                                    </option>
+                                  ))}
+                              </NativeSelect>
+                            </OrderMenu>
+                          )}
                         </li>
                       );
                     })}
@@ -690,7 +849,8 @@ export function TaskList({
                 if (!search && !view && moved.listId !== list.id) {
                   const index = visibleRows.findIndex((row) => row.id === active.id);
                   const next = visibleRows[index + 1];
-                  moveFocus.current = next ? 'task-' + next.id : 'list-heading';
+                  moveFocus.current = () =>
+                    document.getElementById(next ? 'task-' + next.id : 'list-heading');
                 }
                 replace(moved);
                 notify({ text: t('shell.saved'), duration: 3000 });
@@ -730,6 +890,14 @@ export function TaskList({
                 try {
                   await write();
                 } catch (error) {
+                  if (
+                    preview.subtasks.filter((child) =>
+                      active.subtasks.some(
+                        (old) => old.id === child.id && old.sortKey !== child.sortKey,
+                      ),
+                    ).length > 1
+                  )
+                    invalidate();
                   replace(active);
                   throw error;
                 }

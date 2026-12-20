@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { TaskDrag } from './task-order';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDown,
@@ -80,6 +81,8 @@ export function OrganizationNav({
   const [notice, notify] = useState('');
   const [fieldError, invalid] = useState('');
   const [pending, setPending] = useState<{ fingerprint: string; id: string }>();
+  const taskDrag = useContext(TaskDrag);
+  const [target, setTarget] = useState<string>();
   const [drag, setDrag] = useState<string>();
   const nav = useRef<HTMLElement>(null);
   const requestReorderFocus = useReorderFocus(org);
@@ -251,7 +254,10 @@ export function OrganizationNav({
     return (
       <div
         key={row.id}
-        className="flex items-center"
+        className={
+          'flex items-center rounded ' +
+          (target === row.id ? 'bg-primary/20 ring-2 ring-primary' : '')
+        }
         draggable={!inbox && kind !== 'tags' && !busy}
         onDragStart={(e) => {
           setDrag(row.id);
@@ -261,9 +267,31 @@ export function OrganizationNav({
           setDrag(undefined);
         }}
         onDragOver={(e) => {
+          if (list && taskDrag.current?.accepts(list)) {
+            e.preventDefault();
+            setTarget(row.id);
+            return;
+          }
           if (index >= 0 && siblings.some((r) => r.id === drag)) e.preventDefault();
         }}
+        onDragLeave={(event) => {
+          if (
+            event.relatedTarget instanceof Node &&
+            event.currentTarget.contains(event.relatedTarget)
+          )
+            return;
+          setTarget((current) => (current === row.id ? undefined : current));
+        }}
         onDrop={(e) => {
+          setTarget(undefined);
+          if (taskDrag.current) {
+            if (list && taskDrag.current.accepts(list)) {
+              e.preventDefault();
+              taskDrag.current.move(list);
+            }
+            taskDrag.current = null;
+            return;
+          }
           e.preventDefault();
           if (kind !== 'tags')
             reorder(

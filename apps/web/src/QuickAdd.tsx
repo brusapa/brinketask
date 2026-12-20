@@ -10,7 +10,9 @@ import {
 } from '@brinketask/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import * as api from './api/tasks';
 import type { CreateDraft } from './api/tasks';
+import { Notices, type Notice } from './Notices';
 import { dueLabel } from './view-format';
 
 export function QuickAdd({
@@ -97,6 +99,7 @@ export function QuickAdd({
         ref={input}
         className="h-10 pl-10"
         id="quick-add"
+        aria-keyshortcuts="N Q"
         aria-label={t('shell.add')}
         placeholder={t('shell.add')}
         value={raw}
@@ -134,5 +137,86 @@ export function QuickAdd({
         })}
       </div>
     </form>
+  );
+}
+
+export function TaskComposer({
+  run,
+  created,
+  ...props
+}: Omit<Parameters<typeof QuickAdd>[0], 'submit'> & {
+  run: (write: () => Promise<void>) => Promise<void>;
+  created: (task: import('@brinketask/core').TaskDto, confirmation: string) => void;
+}) {
+  const { t } = useTranslation();
+  const pending = useRef<{ fingerprint: string; id: string } | null>(null);
+  return (
+    <QuickAdd
+      {...props}
+      submit={(body, clear) => {
+        if (props.readOnly) return;
+        void run(() => {
+          if (!body.title) throw new api.ApiError('invalid_title', 400);
+          return create();
+        });
+        async function create() {
+          const fingerprint = JSON.stringify(body);
+          if (pending.current?.fingerprint !== fingerprint)
+            pending.current = { fingerprint, id: api.newTaskId() };
+          try {
+            const task = await api.create({ ...body, id: pending.current.id });
+            const list = props.lists.find((entry) => entry.id === task.listId);
+            created(task, list ? t('quickAdd.addedToList', { name: list.name }) : t('shell.saved'));
+          } catch (error) {
+            if (api.isDefinitiveCreateFailure(error)) pending.current = null;
+            throw error;
+          }
+          pending.current = null;
+          clear();
+        }
+      }}
+    />
+  );
+}
+
+export function CompletedQuickAdd({
+  onExpired,
+  ...props
+}: Omit<Parameters<typeof TaskComposer>[0], 'run' | 'created' | 'busy' | 'readOnly'> & {
+  onExpired: () => void;
+}) {
+  const { t } = useTranslation();
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, notify] = useState<Notice>();
+  return (
+    <>
+      <TaskComposer
+        {...props}
+        busy={busy}
+        readOnly={busy}
+        created={(_task, text) => notify({ text, duration: 3000 })}
+        run={async (write) => {
+          if (lock.current) return;
+          lock.current = true;
+          setBusy(true);
+          try {
+            await write();
+          } catch (e) {
+            if (e instanceof api.ApiError && e.kind === 'unauthenticated') onExpired();
+            else
+              notify({
+                text: t(e instanceof api.ApiError ? `errors.${e.kind}` : 'errors.failed'),
+                error: true,
+                duration: 10000,
+              });
+          } finally {
+            lock.current = false;
+            setBusy(false);
+          }
+        }}
+      />
+      <Notices notice={notice} dismiss={notify} busy={busy} host={null} />
+    </>
   );
 }

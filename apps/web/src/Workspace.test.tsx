@@ -9,6 +9,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
+import { reorderPlan } from './task-order';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { emptyReport } from './notification-report.test-data';
@@ -2837,4 +2838,427 @@ it.each([
   const retry = mutations.mock.calls[1]![2].id;
   if (status === 409) expect(retry).not.toBe(first);
   else expect(retry).toBe(first);
+});
+
+it('reorders by keyboard at both ends and restores the previous order after a failed write', async () => {
+  const other = { ...task, id: eventId, title: 'Second', sortKey: 'a1' };
+  await workspace([task, other]);
+  mutations.mockImplementationOnce((_path, _method, body) =>
+    Response.json({ ...other, ...body, version: 2 }),
+  );
+  const row = screen.getByRole('button', { name: 'Second' });
+  fireEvent.keyDown(row, { key: 'ArrowUp', altKey: true });
+  await waitFor(() =>
+    expect(mutations).toHaveBeenCalledWith('/api/v1/tasks/' + eventId, 'PATCH', {
+      version: other.version,
+      sortKey: 'Zz',
+    }),
+  );
+  await waitFor(() => expect(document.querySelector('li button[id^="task-"]')).toBe(row));
+  await waitFor(() => expect(screen.getByLabelText('Add a task…')).not.toHaveAttribute('readonly'));
+  mutations.mockImplementationOnce(() => Response.error());
+  fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true });
+
+  await waitFor(() =>
+    expect(mutations).toHaveBeenLastCalledWith('/api/v1/tasks/' + eventId, 'PATCH', {
+      version: 2,
+      sortKey: 'a1',
+    }),
+  );
+  await waitFor(() => expect(document.querySelector('li button[id^="task-"]')).toBe(row));
+});
+
+it('moves a selection only to another list and restores both original keys with Undo', async () => {
+  const other = { ...task, id: profileId, title: 'Second', sortKey: 'a5' };
+  await workspace([task, other], undefined, true);
+  const row = screen.getByRole('button', { name: task.title });
+  fireEvent.click(row, { ctrlKey: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Second' }), { ctrlKey: true });
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(row.closest('li')!, { dataTransfer });
+  const target = screen.getByRole('button', { name: 'Roadmap' });
+  expect(fireEvent.dragOver(screen.getByRole('button', { name: 'Inbox' }), { dataTransfer })).toBe(
+    true,
+  );
+  expect(fireEvent.dragOver(target, { dataTransfer })).toBe(false);
+  mutations.mockImplementation((path, _method, body) =>
+    Response.json({
+      ...(path.endsWith(taskId) ? task : other),
+      ...body,
+      version: Number(body.version) + 1,
+    }),
+  );
+  fireEvent.drop(target, { dataTransfer });
+  await screen.findByText('Moved to Roadmap');
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+  await screen.findByRole('button', { name: 'Second' });
+  expect(mutations.mock.calls.map((call) => call[2])).toEqual([
+    { version: task.version, listId: eventId },
+    { version: other.version, listId: eventId },
+    { version: task.version + 1, listId, sortKey: task.sortKey },
+    { version: other.version + 1, listId, sortKey: other.sortKey },
+  ]);
+});
+
+it.each(['n', 'q'])('focuses Quick Add with %s and respects editors and dialogs', async (key) => {
+  await workspace();
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.keyDown(document.body, { key });
+  expect(input).toHaveFocus();
+  for (const tag of ['input', 'textarea', 'div']) {
+    const editor = document.body.appendChild(document.createElement(tag));
+    editor.tabIndex = 0;
+    if (tag === 'div') editor.setAttribute('contenteditable', 'true');
+    editor.focus();
+    fireEvent.keyDown(editor, { key });
+    expect(editor).toHaveFocus();
+    editor.remove();
+  }
+  const dialog = document.body.appendChild(document.createElement('div'));
+  dialog.setAttribute('role', 'dialog');
+  fireEvent.keyDown(document.body, { key });
+  expect(input).not.toHaveFocus();
+  dialog.remove();
+});
+
+it.each(['Inbox', 'Today'])('reorders siblings in detail opened from %s', async (view) => {
+  const first = { ...other, parentId: task.id };
+  const second = { ...first, id: eventId, title: 'Another child', sortKey: 'a1' };
+  const parent = { ...task, subtasks: [first, second] };
+  const updated = { ...second, sortKey: 'Zz', version: 2 };
+  const fresh = { ...parent, subtasks: [updated, first] };
+  await workspace(
+    [parent],
+    () => Response.json(fresh),
+    true,
+    (path) =>
+      path === todayPath ? todayRows(mutations.mock.calls.length ? fresh : parent) : undefined,
+  );
+  if (view === 'Today') clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
+  const rename = screen.getByRole('button', { name: 'Rename Another child' });
+  const dataTransfer = { setData: vi.fn() };
+  const handle = rename.parentElement!.querySelector('[draggable=true]')!;
+  expect(handle).toBeInTheDocument();
+  fireEvent.dragStart(handle, { dataTransfer });
+  expect(
+    fireEvent.dragOver(screen.getByRole('button', { name: 'Roadmap' }), { dataTransfer }),
+  ).toBe(true);
+  fireEvent.dragEnd(handle);
+  rename.focus();
+  mutations.mockReturnValueOnce(Response.json(updated));
+  fireEvent.keyDown(rename, { key: 'ArrowUp', altKey: true });
+  await screen.findByText('Moved Another child to position 1');
+  await waitFor(() => expect(rename).toHaveFocus());
+  expect(screen.getAllByRole('button', { name: /^Rename / })[0]).toBe(rename);
+  fireEvent.click(rename);
+  expect(
+    screen.getByRole('textbox', { name: 'Rename Another child' }).closest('[draggable=true]'),
+  ).toBeNull();
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/tasks/' + second.id, 'PATCH', { version: second.version, sortKey: 'Zz' }],
+  ]);
+});
+
+it('reloads a conflicted row and keeps the authoritative order', async () => {
+  const fresh = { ...task, title: 'Changed elsewhere', sortKey: 'a3', version: 2 };
+  const reads = await workspace([task, { ...other, sortKey: 'a1' }], () => Response.json(fresh));
+  mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
+  fireEvent.keyDown(screen.getByRole('button', { name: task.title }), {
+    key: 'ArrowDown',
+    altKey: true,
+  });
+  await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
+  expect(reads.at(-1)).toBe(taskPath);
+  expect(
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+  ).toEqual([other.title, fresh.title]);
+});
+
+it('makes space between tied neighbors without changing their order', () => {
+  const rows = [
+    { id: 'one', sortKey: 'a0' },
+    { id: 'two', sortKey: 'a0' },
+    { id: 'three', sortKey: 'a1' },
+  ];
+  expect(reorderPlan(rows, 2, 1)).toEqual([
+    { row: rows[0], sortKey: 'Zy' },
+    { row: rows[2], sortKey: 'Zz' },
+  ]);
+});
+
+async function openRowOptions(title: string) {
+  const summary = screen.getByLabelText('Options for ' + title);
+  fireEvent.click(summary);
+  const menu = within(summary.closest('details')!);
+  await menu.findByRole('button', { name: 'Move down' });
+  return { menu, summary };
+}
+
+it('keeps focus on row options after Move down and Move up', async () => {
+  await workspace([task, { ...other, sortKey: 'a1' }]);
+  mutations.mockImplementation((_path, _method, body) =>
+    Response.json({ ...task, ...body, version: Number(body.version) + 1 }),
+  );
+  for (const [action, position] of [
+    ['Move down', 2],
+    ['Move up', 1],
+  ] as const) {
+    const { menu, summary } = await openRowOptions(task.title);
+    fireEvent.click(menu.getByRole('button', { name: action }));
+    await screen.findByText('Moved ' + task.title + ' to position ' + position);
+    expect(document.querySelectorAll('li button[id^="task-"]')[position - 1]).toHaveTextContent(
+      task.title,
+    );
+    expect(summary).toHaveFocus();
+  }
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { version: 1, sortKey: 'a2' }],
+    [taskPath, 'PATCH', { version: 2, sortKey: 'a0' }],
+  ]);
+});
+
+it.each(['next', 'previous', 'empty', 'smart'])(
+  'restores focus after a row menu move (%s)',
+  async (mode) => {
+    const rows = mode === 'empty' ? [task] : mode === 'previous' ? [other, task] : [task, other];
+    const moved = { ...task, listId: eventId, version: 2 };
+    await workspace(rows, undefined, true, (path) =>
+      path === todayPath ? todayRows(mutations.mock.calls.length ? moved : task, other) : undefined,
+    );
+    if (mode === 'smart') {
+      clickButton('Today');
+      await screen.findByText(task.title);
+    }
+    mutations.mockReturnValueOnce(Response.json(moved));
+    const { summary, menu } = await openRowOptions(task.title);
+    fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+    await screen.findByText('Moved to Roadmap');
+    const target =
+      mode === 'smart'
+        ? summary
+        : mode === 'empty'
+          ? screen.getByLabelText('Add a task…')
+          : screen.getByRole('button', { name: other.title });
+    expect(target).toHaveFocus();
+    expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
+  },
+);
+
+it('keeps drop feedback when crossing children or leaving a previous target', async () => {
+  const third = { ...task, id: profileId, title: 'Third', sortKey: 'a2' };
+  await workspace([task, { ...other, sortKey: 'a1' }, third], undefined, true);
+  const rows = [...document.querySelectorAll<HTMLLIElement>('.task-list li')];
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(rows[2]!, { dataTransfer });
+  const drag = (target: Element, type: string, relatedTarget: Node | null = null) =>
+    fireEvent(
+      target,
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientY: -1, relatedTarget }),
+    );
+  drag(rows[0]!, 'dragover');
+  expect(rows[0]!.style.boxShadow).toContain('var(--primary)');
+  drag(rows[0]!, 'dragleave', within(rows[0]!).getByRole('button', { name: task.title }));
+  expect(rows[0]!.style.boxShadow).toContain('var(--primary)');
+  drag(rows[1]!, 'dragover');
+  drag(rows[0]!, 'dragleave', rows[1]);
+  expect(rows[1]!.style.boxShadow).toContain('var(--primary)');
+  drag(rows[1]!, 'dragleave', document.body);
+  expect(rows[1]!.style.boxShadow).toBe('');
+
+  const list = screen.getByRole('button', { name: 'Roadmap' });
+  const target = list.parentElement!;
+  drag(list, 'dragover');
+  expect(target).toHaveClass('ring-2');
+  drag(target, 'dragleave', list);
+  expect(target).toHaveClass('ring-2');
+  drag(screen.getByRole('button', { name: 'Inbox' }), 'dragleave', list);
+  expect(target).toHaveClass('ring-2');
+  drag(target, 'dragleave', document.body);
+  expect(target).not.toHaveClass('ring-2');
+});
+
+it('drags the task in the second Today section and omits unavailable subtask options', async () => {
+  const child = {
+    ...task,
+    id: profileId,
+    parentId: task.id,
+    title: 'Child',
+    parent: { id: task.id, title: task.title },
+  };
+  await workspace([], undefined, true, (path) =>
+    path === todayPath
+      ? Response.json({
+          overdue: [{ ...task, parent: null }],
+          today: [{ ...other, parent: null }, child],
+        })
+      : undefined,
+  );
+  clickButton('Today');
+  const row = (await screen.findByText(other.title)).closest('li')!;
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(row, { dataTransfer });
+  expect(dataTransfer.setData.mock.calls).toEqual([['text/plain', other.id]]);
+  expect(screen.getByLabelText('Complete Child')).toBeVisible();
+  expect(screen.queryByLabelText('Options for Child')).toBeNull();
+});
+
+it.each([1, 2])('undoes only the %i successful writes in a partial batch move', async (count) => {
+  const rows = [
+    task,
+    { ...other, sortKey: 'a1' },
+    { ...task, id: profileId, title: 'Last', sortKey: 'a2' },
+  ].slice(0, count + 1);
+  let stored = rows;
+  await workspace(rows, undefined, true, (path) =>
+    path === '/api/v1/lists/' + listId + '/tasks'
+      ? Response.json({ tasks: stored.filter((r) => r.listId === listId) })
+      : undefined,
+  );
+  for (const row of rows) {
+    const title = screen.getByRole('button', { name: row.title });
+    expect(title).not.toHaveAttribute('aria-pressed');
+    fireEvent.click(title, { ctrlKey: true });
+    expect(title).toHaveAccessibleDescription('Selected for move');
+  }
+  mutations.mockImplementation((path, _method, body) => {
+    const row = stored.find((row) => path.endsWith(row.id))!;
+    if (row.id === rows[count]!.id)
+      return Response.json({ error: 'version_conflict' }, { status: 409 });
+    const updated = {
+      ...row,
+      listId: String(body.listId),
+      sortKey: typeof body.sortKey === 'string' ? body.sortKey : 'a9',
+      version: row.version + 1,
+    };
+    stored = stored.map((r) => (r.id === row.id ? updated : r));
+    return Response.json(updated);
+  });
+  const { menu } = await openRowOptions(task.title);
+  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  await screen.findByText(
+    'Moved ' +
+      count +
+      (count === 1 ? ' task' : ' tasks') +
+      ' to Roadmap. The remaining tasks could not be moved.',
+  );
+  const undo = screen.getByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  expect(screen.getByRole('button', { name: rows[count]!.title })).toHaveFocus();
+  fireEvent.click(undo);
+  await screen.findByText(rows.length + ' open tasks');
+  expect(mutations.mock.calls).toEqual([
+    ...rows.map((row) => ['/api/v1/tasks/' + row.id, 'PATCH', { version: 1, listId: eventId }]),
+    ...rows
+      .slice(0, count)
+      .map((row) => [
+        '/api/v1/tasks/' + row.id,
+        'PATCH',
+        { version: 2, listId, sortKey: row.sortKey },
+      ]),
+  ]);
+  expect(
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+  ).toEqual(rows.map((row) => row.title));
+});
+
+it('reloads after an Undo conflict and still restores the other moved task', async () => {
+  const second = { ...other, sortKey: 'a1' };
+  const path = '/api/v1/lists/' + listId + '/tasks';
+  const restored = { ...second, version: 3 };
+  const reads = await workspace([task, second], undefined, true, (url) =>
+    url === path && mutations.mock.calls.length ? Response.json({ tasks: [restored] }) : undefined,
+  );
+  for (const row of [task, second])
+    fireEvent.click(screen.getByRole('button', { name: row.title }), { ctrlKey: true });
+  mutations
+    .mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }))
+    .mockReturnValueOnce(Response.json({ ...second, listId: eventId, version: 2 }))
+    .mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }))
+    .mockReturnValueOnce(Response.json(restored));
+  const { menu } = await openRowOptions(task.title);
+  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
+  expect(reads.slice(5)).toEqual([path]);
+  expect(await screen.findByRole('button', { name: second.title })).toBeVisible();
+  expect(screen.queryByRole('button', { name: task.title })).toBeNull();
+  expect(mutations.mock.calls.slice(2)).toEqual([
+    [taskPath, 'PATCH', { version: 2, listId, sortKey: task.sortKey }],
+    ['/api/v1/tasks/' + second.id, 'PATCH', { version: 2, listId, sortKey: second.sortKey }],
+  ]);
+});
+
+it('stops a batch move when the session expires', async () => {
+  const rows = [task, other, { ...task, id: profileId, title: 'Last' }];
+  const reads = await workspace(rows, undefined, true);
+  for (const row of rows)
+    fireEvent.click(screen.getByRole('button', { name: row.title }), { ctrlKey: true });
+  mutations
+    .mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }))
+    .mockReturnValueOnce(Response.json({ error: 'unauthenticated' }, { status: 401 }));
+  const { menu } = await openRowOptions(task.title);
+  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  await screen.findByRole('link', { name: 'Sign in' });
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { version: 1, listId: eventId }],
+    ['/api/v1/tasks/' + other.id, 'PATCH', { version: 1, listId: eventId }],
+  ]);
+  expect(reads.slice(5)).toEqual([]);
+});
+
+it('reports Completed Quick Add errors in the view and locks same-tick submissions', async () => {
+  await workspace([], undefined, false, (path) =>
+    path === '/api/v1/views/completed' ? Response.json({ items: [], nextCursor: null }) : undefined,
+  );
+  clickButton('Completed');
+  const main = within(screen.getByRole('main'));
+  const input = main.getByLabelText('Add a task…');
+  changeField('Add a task…', 'Review the outline');
+  const form = input.closest('form')!;
+  const failure = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(failure.promise);
+  act(() => {
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+  });
+  await respond(failure, Response.json({ error: 'invalid_title' }, { status: 400 }));
+  await waitFor(() => expect(main.getByRole('alert')).toHaveTextContent('Enter a task title.'));
+  expect(input).toHaveValue('Review the outline');
+  expect(mutations).toHaveBeenCalledTimes(1);
+
+  mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.submit(form);
+  const confirmation = await main.findByText('Added to Inbox');
+  expect(confirmation.closest('[role="status"]')).toBeInTheDocument();
+  expect(input).toHaveValue('');
+  expect(mutations.mock.calls[1]).toEqual([
+    '/api/v1/tasks',
+    'POST',
+    { id: expect.any(String) as unknown, listId, title: 'Review the outline' },
+  ]);
+});
+
+it.each([
+  ['Review draft', 'Inbox', listId],
+  ['Review draft ^Roadmap', 'Roadmap', eventId],
+])('confirms the destination of a Today Quick Add for %s', async (draft, list, destination) => {
+  await workspace([], undefined, true, (path) => (path === todayPath ? todayRows() : undefined));
+  clickButton('Today');
+  const input = screen.getByLabelText('Add a task…');
+  await waitFor(() => expect(input).not.toHaveAttribute('readonly'));
+  changeField('Add a task…', draft);
+  mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.submit(input.closest('form')!);
+  expect(
+    (await screen.findByText('Added to ' + list)).closest('[role="status"]'),
+  ).toBeInTheDocument();
+  expect(mutations.mock.calls).toEqual([
+    [
+      '/api/v1/tasks',
+      'POST',
+      { id: expect.any(String) as unknown, listId: destination, title: 'Review draft' },
+    ],
+  ]);
+  expect(input).toHaveValue('');
 });
