@@ -5,9 +5,11 @@ import { I18nextProvider } from 'react-i18next';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { followSystemColorScheme } from './theme';
+import { register } from './push';
 import './index.css';
 
 followSystemColorScheme();
+if ('serviceWorker' in navigator) void register().catch(() => undefined);
 
 const i18n = await initI18n();
 const container = document.getElementById('root');

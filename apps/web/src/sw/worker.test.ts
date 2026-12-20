@@ -7,7 +7,7 @@ async function installWorker() {
     url: location.origin + '/',
     postMessage: vi.fn(),
     focus,
-    navigate: vi.fn(() => Promise.resolve({ focus })),
+    navigate: vi.fn((): Promise<{ focus: typeof focus } | null> => Promise.resolve({ focus })),
   };
   const clients = {
     claim: vi.fn(() => Promise.resolve()),
@@ -65,6 +65,16 @@ it('opens one fallback window when navigation rejects', async () => {
     notification: { data: { url: '/tasks/demo' }, close: vi.fn() },
   });
   expect(client.focus).toHaveBeenCalledTimes(1);
+  expect(clients.openWindow.mock.calls).toEqual([['/tasks/demo']]);
+});
+
+it('opens the target when navigation returns no window', async () => {
+  const { client, clients, dispatch } = await installWorker();
+  client.navigate.mockResolvedValueOnce(null);
+  await dispatch('notificationclick', {
+    action: '',
+    notification: { data: { url: '/tasks/demo' }, close: vi.fn() },
+  });
   expect(clients.openWindow.mock.calls).toEqual([['/tasks/demo']]);
 });
 
