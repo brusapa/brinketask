@@ -29,7 +29,7 @@ interface WorkerCspIssue {
 }
 
 interface WorkerDiagnostics {
-  readyUrls: string[];
+  readonly readyUrls: string[];
   violations: CspViolation[];
   cspIssues: WorkerCspIssue[];
   consoleErrors: string[];
@@ -37,6 +37,7 @@ interface WorkerDiagnostics {
   exceptions: string[];
   workerErrors: string[];
   waitForPendingSetups(): Promise<void>;
+  stop(): void;
 }
 
 interface TargetAttachedEvent {
@@ -128,15 +129,17 @@ function assertSecurityHeaders(headers: Record<string, string>, label: string): 
  *
  * Correlates worker command replies per `(sessionId, commandId)` from
  * `Target.receivedMessageFromTarget`, rejecting CDP protocol errors and `Runtime.evaluate`
- * `exceptionDetails`, requiring `waitingForDebugger` on initial attachment, marking the worker
- * ready only after `Runtime.addBinding`, listener installation, and resume succeed, and always
- * sending `Runtime.runIfWaitingForDebugger` in `finally` when the target paused on start.
+ * `exceptionDetails`, requiring `waitingForDebugger` on initial attachment, tracking readiness per
+ * worker session only after `Runtime.addBinding`, listener installation, and resume succeed,
+ * invalidating readiness and recording an error on unexpected post-readiness detach (unless
+ * `stop()` was called for intentional teardown), and always sending
+ * `Runtime.runIfWaitingForDebugger` in `finally` when the target paused on start.
  */
 async function attachServiceWorkerDiagnostics(
   cdp: ServiceWorkerCdpSession,
   expectedOrigin: string,
 ): Promise<WorkerDiagnostics> {
-  const readyUrls: string[] = [];
+  const readySessions = new Map<string, string>();
   const violations: CspViolation[] = [];
   const cspIssues: WorkerCspIssue[] = [];
   const consoleErrors: string[] = [];
@@ -148,6 +151,7 @@ async function attachServiceWorkerDiagnostics(
   const detachedSessions = new Set<string>();
   const pendingCommands = new Map<string, Map<number, PendingWorkerCommand>>();
   const setupTasks = new Set<Promise<void>>();
+  let isTearingDown = false;
   let nextCmdId = 1;
 
   const sendToWorker = (
@@ -343,6 +347,15 @@ async function attachServiceWorkerDiagnostics(
   cdp.on('Target.detachedFromTarget', ({ sessionId }) => {
     detachedSessions.add(sessionId);
     trackedSessions.delete(sessionId);
+    const readyUrl = readySessions.get(sessionId);
+    if (readyUrl !== undefined) {
+      readySessions.delete(sessionId);
+      if (!isTearingDown) {
+        workerErrors.push(
+          `service worker session ${sessionId} (${readyUrl}) unexpected detach: diagnostics lost`,
+        );
+      }
+    }
     const sessionPending = pendingCommands.get(sessionId);
     if (!sessionPending) return;
     pendingCommands.delete(sessionId);
@@ -352,6 +365,20 @@ async function attachServiceWorkerDiagnostics(
   });
 
   cdp.on('Target.attachedToTarget', ({ sessionId, targetInfo, waitingForDebugger }) => {
+    detachedSessions.delete(sessionId);
+    if (isTearingDown) {
+      if (waitingForDebugger) {
+        const resumeTask = sendToWorker(sessionId, 'Runtime.runIfWaitingForDebugger')
+          .then(() => undefined)
+          .catch(() => undefined);
+        setupTasks.add(resumeTask);
+        void resumeTask.finally(() => {
+          setupTasks.delete(resumeTask);
+        });
+      }
+      return;
+    }
+
     const isMatchingWorker =
       targetInfo.type === 'service_worker' && targetInfo.url.startsWith(`${expectedOrigin}/`);
 
@@ -390,22 +417,32 @@ async function attachServiceWorkerDiagnostics(
           setupSucceeded = true;
         }
       } catch (error) {
-        workerErrors.push(
-          `failed to instrument service worker target: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        if (!isTearingDown) {
+          workerErrors.push(
+            `failed to instrument service worker target: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       } finally {
         if (waitingForDebugger && !detachedSessions.has(sessionId)) {
           try {
             await sendToWorker(sessionId, 'Runtime.runIfWaitingForDebugger');
           } catch (error) {
             setupSucceeded = false;
-            workerErrors.push(
-              `failed to resume service worker target: ${error instanceof Error ? error.message : String(error)}`,
-            );
+            if (!isTearingDown) {
+              workerErrors.push(
+                `failed to resume service worker target: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
           }
         }
-        if (isMatchingWorker && setupSucceeded) {
-          readyUrls.push(targetInfo.url);
+        if (isMatchingWorker && setupSucceeded && !isTearingDown) {
+          if (detachedSessions.has(sessionId)) {
+            workerErrors.push(
+              `service worker session ${sessionId} (${targetInfo.url}) unexpected detach: diagnostics lost`,
+            );
+          } else {
+            readySessions.set(sessionId, targetInfo.url);
+          }
         }
       }
     })();
@@ -428,7 +465,9 @@ async function attachServiceWorkerDiagnostics(
   });
 
   return {
-    readyUrls,
+    get readyUrls(): string[] {
+      return [...new Set(readySessions.values())];
+    },
     violations,
     cspIssues,
     consoleErrors,
@@ -439,6 +478,9 @@ async function attachServiceWorkerDiagnostics(
       while (setupTasks.size > 0) {
         await Promise.all([...setupTasks]);
       }
+    },
+    stop: () => {
+      isTearingDown = true;
     },
   };
 }
@@ -533,12 +575,14 @@ test('zero CSP violations and console errors across login, main views, dialogs, 
   });
   await context.grantPermissions(['notifications'], { origin });
 
+  let activeWorkerDiag: WorkerDiagnostics | undefined;
   try {
     const page = await context.newPage();
     const diag = await attachDiagnostics(page, origin);
 
     const pageCdp = await context.newCDPSession(page);
     const workerDiag = await attachServiceWorkerDiagnostics(pageCdp, origin);
+    activeWorkerDiag = workerDiag;
     let swRegistrationId: string | undefined;
     pageCdp.on('ServiceWorker.workerRegistrationUpdated', (event) => {
       const match = event.registrations.find((reg) => reg.scopeURL === `${origin}/`);
@@ -714,10 +758,12 @@ test('zero CSP violations and console errors across login, main views, dialogs, 
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
 
+    await workerDiag.waitForPendingSetups();
     expect(diag.violations, 'page CSP violations').toEqual([]);
     expect(diag.consoleErrors, 'page console errors').toEqual([]);
     expect(diag.policyWarnings, 'page policy console warnings').toEqual([]);
     expect(diag.pageErrors, 'uncaught page errors').toEqual([]);
+    expect(workerDiag.readyUrls, 'ready service worker URLs').toContain(`${publicUrl}/sw.js`);
     expect(workerDiag.violations, 'service worker CSP violations').toEqual([]);
     expect(workerDiag.cspIssues, 'service worker CDP CSP issues').toEqual([]);
     expect(workerDiag.consoleErrors, 'service worker console errors').toEqual([]);
@@ -725,6 +771,7 @@ test('zero CSP violations and console errors across login, main views, dialogs, 
     expect(workerDiag.exceptions, 'service worker uncaught exceptions').toEqual([]);
     expect(workerDiag.workerErrors, 'service worker reported errors').toEqual([]);
   } finally {
+    activeWorkerDiag?.stop();
     try {
       await context.close();
     } finally {
@@ -744,10 +791,12 @@ test('negative controls: CSP actively blocks inline scripts in pages and eval in
     viewport: { width: 1280, height: 840 },
   });
 
+  let activeWorkerDiag: WorkerDiagnostics | undefined;
   try {
     const page = await context.newPage();
     const pageCdp = await context.newCDPSession(page);
     const workerDiag = await attachServiceWorkerDiagnostics(pageCdp, origin);
+    activeWorkerDiag = workerDiag;
     await pageCdp.send('ServiceWorker.enable');
     await page.goto(publicUrl);
     await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
@@ -818,6 +867,9 @@ test('negative controls: CSP actively blocks inline scripts in pages and eval in
     await expect
       .poll(() => workerDiag.violations.length > 0 && workerDiag.cspIssues.length > 0)
       .toBe(true);
+    await workerDiag.waitForPendingSetups();
+    expect(workerDiag.readyUrls, 'ready service worker URLs').toContain(`${publicUrl}/sw.js`);
+    expect(workerDiag.workerErrors, 'service worker reported errors').toEqual([]);
     expect(
       workerDiag.violations.some((v) => v.effectiveDirective.startsWith('script-src')),
       'service worker securitypolicyviolation channel must capture script-src violation',
@@ -827,6 +879,7 @@ test('negative controls: CSP actively blocks inline scripts in pages and eval in
       'service worker Audits ContentSecurityPolicyIssue channel must capture script-src issue',
     ).toBe(true);
   } finally {
+    activeWorkerDiag?.stop();
     try {
       await context.close();
     } finally {
@@ -900,7 +953,7 @@ function createStubCdpSession(
   };
 }
 
-test('worker diagnostics setup fails loudly on protocol errors, evaluate exceptions, or missing waitingForDebugger while still resuming paused workers', async () => {
+test('worker diagnostics setup fails loudly on protocol errors, evaluate exceptions, missing waitingForDebugger, or unexpected detaches while still resuming paused workers', async () => {
   const origin = 'https://app.example';
   const swUrl = `${origin}/sw.js`;
 
@@ -1061,5 +1114,47 @@ test('worker diagnostics setup fails loudly on protocol errors, evaluate excepti
       'Runtime.evaluate',
       'Runtime.runIfWaitingForDebugger',
     ]);
+  }
+
+  // 7. Post-readiness unexpected detach invalidates readiness and records an error.
+  {
+    const stub = createStubCdpSession((_sessionId, cmd) => ({ id: cmd.id, result: {} }));
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-post-ready-detach',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: true,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.workerErrors).toEqual([]);
+    expect(diag.readyUrls).toEqual([swUrl]);
+
+    stub.emitDetached({ sessionId: 'sw-post-ready-detach' });
+
+    expect(diag.readyUrls).toEqual([]);
+    expect(diag.workerErrors).toHaveLength(1);
+    expect(diag.workerErrors[0]).toContain('unexpected detach: diagnostics lost');
+  }
+
+  // 8. Intentional teardown via stop() clears readiness on detach without recording an error.
+  {
+    const stub = createStubCdpSession((_sessionId, cmd) => ({ id: cmd.id, result: {} }));
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-teardown-detach',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: true,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.workerErrors).toEqual([]);
+    expect(diag.readyUrls).toEqual([swUrl]);
+
+    diag.stop();
+    stub.emitDetached({ sessionId: 'sw-teardown-detach' });
+
+    expect(diag.readyUrls).toEqual([]);
+    expect(diag.workerErrors).toEqual([]);
   }
 });
