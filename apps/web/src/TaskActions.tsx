@@ -40,6 +40,7 @@ function edit(make: (row: TaskDto) => [Patch, Patch]): Operation {
 export type TaskMenuState = { rows: TaskDto[]; anchor: MenuAnchor; bulk: boolean };
 export function TaskActions({
   state,
+  completedView,
   close,
   lists,
   tags,
@@ -51,6 +52,7 @@ export function TaskActions({
   complete,
 }: {
   state: TaskMenuState;
+  completedView: boolean;
   close: () => void;
   lists: ListDto[];
   tags: TagDto[];
@@ -66,10 +68,12 @@ export function TaskActions({
   const row = rows[0]!;
   const [dialog, setDialog] = useState<'date' | 'complete'>();
   const [picked, pick] = useState(row.dueDate ?? '');
-  function batch(operation: Operation) {
+  const openRows = rows.filter((task) => task.status === 'open' && !completedView);
+  const completedRows = rows.filter((task) => task.status === 'completed');
+  function batch(operation: Operation, targets = rows) {
     close();
     void run(async () => {
-      const result = await collectBatch(rows.map((task) => () => operation(task)));
+      const result = await collectBatch(targets.map((task) => () => operation(task)));
       changed();
       const summary = (success: number, failed: number, conflict: boolean) =>
         t('menu.summary', { success, failed }) +
@@ -125,12 +129,21 @@ export function TaskActions({
     );
   }
   function completeBatch(children?: boolean) {
+    const cascading = new Set(
+      openRows.filter((task) => children && !task.rrule).map((task) => task.id),
+    );
+    // Complete children first so the parent's Undo snapshot includes their final versions.
+    const targets = [
+      ...openRows.filter((task) => task.parentId && !cascading.has(task.parentId)),
+      ...openRows.filter((task) => !task.parentId),
+    ];
     batch(async (task) => {
-      const result = await api.complete(task.id, task.version, children);
+      const result = await api.complete(task.id, task.version, task.rrule ? undefined : children);
       return () => api.undo(task.id, result.completion.id);
-    });
+    }, targets);
   }
   const today = Temporal.Now.plainDateISO(profile.timeZone);
+  const selectedIds = new Set(rows.map((task) => task.id));
   const items: MenuItem[] = [
     {
       label: t('views.date'),
@@ -209,31 +222,47 @@ export function TaskActions({
           },
         ]
       : []),
-    {
-      keepOpen: bulk,
-      label: t(!bulk && row.status === 'completed' ? 'menu.reopen' : 'report.complete'),
-      action: () => {
-        if (!bulk && row.status === 'completed')
-          void run(async () => {
-            await api.reopen(row.id, row.version);
-            changed();
-          }, row.id);
-        else if (!bulk) complete(row);
-        else if (
-          rows.some((task) => !task.rrule && task.subtasks.some((child) => child.status === 'open'))
-        )
-          setDialog('complete');
-        else completeBatch();
-      },
-    },
+    ...(openRows.length
+      ? [
+          {
+            keepOpen: bulk,
+            label: t(completedRows.length ? 'menu.completeOpen' : 'report.complete'),
+            action: () => {
+              if (!bulk) complete(row);
+              else if (
+                openRows.some(
+                  (task) => !task.rrule && task.subtasks.some((child) => child.status === 'open'),
+                )
+              )
+                setDialog('complete');
+              else completeBatch();
+            },
+          },
+        ]
+      : []),
+    ...(completedRows.length
+      ? [
+          {
+            label: t(openRows.length ? 'menu.reopenCompleted' : 'menu.reopen'),
+            action: () =>
+              batch(async (task) => {
+                const reopened = await api.reopen(task.id, task.version);
+                return () => api.complete(task.id, reopened.version);
+              }, completedRows),
+          },
+        ]
+      : []),
     {
       label: t('org.delete'),
       danger: true,
       action: () =>
-        batch(async (task) => {
-          const deleted = await api.remove(task.id, task.version);
-          return () => api.restore(task.id, deleted.version);
-        }),
+        batch(
+          async (task) => {
+            const deleted = await api.remove(task.id, task.version);
+            return () => api.restore(task.id, deleted.version);
+          },
+          rows.filter((task) => !task.parentId || !selectedIds.has(task.parentId)),
+        ),
     },
   ];
   if (dialog)

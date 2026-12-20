@@ -950,6 +950,7 @@ export function TaskList({
       {menu && (
         <TaskActions
           state={menu}
+          completedView={completedView}
           close={() => setMenu(undefined)}
           lists={lists}
           tags={tags}

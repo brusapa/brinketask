@@ -3418,3 +3418,186 @@ it.each(['Delete', 'Complete', 'Reopen'])('uses the task context menu to %s', as
   if (action !== 'Reopen')
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeVisible();
 });
+
+function selectAllActions(title: HTMLElement) {
+  fireEvent.keyDown(title, { ctrlKey: true, key: 'a' });
+  clickButton('Selection actions');
+}
+
+async function undoMenuAction() {
+  const button = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
+const menuItem = (name: string) => screen.getByRole('menuitem', { name });
+
+it.each([true, false])(
+  'omits the subtask option for recurring tasks when the answer is %s',
+  async (answer) => {
+    const parent = { ...task, subtasks: [{ ...task, id: profileId, parentId: task.id }] };
+    const recurring = { ...other, rrule: 'FREQ=DAILY', repeatFrom: 'due' as const };
+    await workspace([parent, recurring]);
+    selectAllActions(screen.getByRole('button', { name: task.title }));
+    fireEvent.click(menuItem('Complete'));
+    mutations.mockImplementation(() =>
+      Response.json({ task, completion: event, seriesEnded: false }),
+    );
+    clickButton(answer ? 'Yes' : 'No');
+    await screen.findByRole('button', { name: 'Undo' });
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/complete', 'POST', { version: 1, completeSubtasks: answer }],
+      ['/api/v1/tasks/' + recurring.id + '/complete', 'POST', { version: 1 }],
+    ]);
+  },
+);
+
+it.each(['Delete', 'Yes', 'No'])(
+  'handles a selected parent and child in Today for %s and reverses the batch',
+  async (answer) => {
+    const child = { ...other, parentId: task.id };
+    const parent = { ...task, subtasks: [child] };
+    await workspace([], undefined, false, (path) =>
+      path === todayPath ? todayRows(parent, child) : undefined,
+    );
+    clickButton('Today');
+    selectAllActions(await screen.findByRole('button', { name: /Review draft/ }));
+    const childPath = '/api/v1/tasks/' + child.id;
+    mutations.mockImplementation((path, method) => {
+      const row = path.startsWith(childPath) ? child : parent;
+      if (method === 'DELETE') return Response.json({ id: row.id, version: 2, deletedAt: stamp });
+      if (path.endsWith('/restore')) return Response.json(row);
+      const completion = { ...event, id: row.id, taskId: row.id };
+      if (path.endsWith('/undo'))
+        return Response.json({ task: row, reversion: { ...completion, kind: 'reverted' } });
+      return Response.json({ task: row, completion, seriesEnded: false });
+    });
+    fireEvent.click(menuItem(answer === 'Delete' ? 'Delete' : 'Complete'));
+    if (answer !== 'Delete') clickButton(answer);
+    await undoMenuAction();
+    const expected =
+      answer === 'Delete'
+        ? [
+            [taskPath, 'DELETE', { version: 1 }],
+            [taskPath + '/restore', 'POST', { version: 2 }],
+          ]
+        : [
+            ...(answer === 'No'
+              ? [[childPath + '/complete', 'POST', { version: 1, completeSubtasks: false }]]
+              : []),
+            [taskPath + '/complete', 'POST', { version: 1, completeSubtasks: answer === 'Yes' }],
+            [taskPath + '/undo', 'POST', { completionId: parent.id }],
+            ...(answer === 'No' ? [[childPath + '/undo', 'POST', { completionId: child.id }]] : []),
+          ];
+    await waitFor(() => expect(mutations.mock.calls).toEqual(expected));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement();
+  },
+);
+
+async function searchMenuRows(results: TaskDto[], openBackgroundDetail = false) {
+  await workspace([task], undefined, false, (path) =>
+    path === '/api/v1/search?q=draft'
+      ? Response.json({
+          items: results.map((row) => ({
+            ...row,
+            list: { id: listId, name: inbox.name },
+            parent: null,
+          })),
+          nextCursor: null,
+        })
+      : undefined,
+  );
+  if (openBackgroundDetail) clickButton(task.title);
+  clickButton('Search tasks');
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
+  return screen.findByRole('button', { name: new RegExp(results[0]!.title) });
+}
+
+it.each(['Complete open tasks', 'Reopen completed tasks'])(
+  'limits %s to matching Search results and undoes it',
+  async (action) => {
+    const done = { ...other, status: 'completed' as const };
+    const title = await searchMenuRows([task, done]);
+    selectAllActions(title);
+    const reopen = action === 'Reopen completed tasks';
+    const base = reopen ? '/api/v1/tasks/' + done.id : taskPath;
+    mutations.mockImplementation((path) => {
+      if (path.endsWith('/reopen')) return Response.json({ ...done, status: 'open', version: 8 });
+      if (path.endsWith('/undo'))
+        return Response.json({ task, reversion: { ...event, kind: 'reverted' } });
+      return Response.json({ task, completion: event, seriesEnded: false });
+    });
+    fireEvent.click(menuItem(action));
+    await undoMenuAction();
+    await waitFor(() =>
+      expect(mutations.mock.calls).toEqual([
+        [base + (reopen ? '/reopen' : '/complete'), 'POST', { version: 1 }],
+        [
+          base + (reopen ? '/complete' : '/undo'),
+          'POST',
+          reopen ? { version: 8 } : { completionId: event.id },
+        ],
+      ]),
+    );
+  },
+);
+
+it('offers Reopen for completed history and never advances a live series from its history', async () => {
+  const rows = [
+    { ...task, status: 'completed' as const },
+    { ...other, status: 'completed' as const },
+    { ...task, id: profileId, title: 'Daily draft', rrule: 'FREQ=DAILY' },
+  ];
+  await workspace([], undefined, false, (path) => {
+    if (path === '/api/v1/views/completed')
+      return Response.json({
+        items: rows.map((row) => ({
+          completedAt: stamp,
+          completedBy: listId,
+          occurrenceDate: null,
+          occurrenceTime: null,
+          id: row.id,
+          completionId: row.id,
+          taskId: row.id,
+          title: row.title,
+          priority: 0,
+          listId,
+          listName: 'Inbox',
+          listColor: null,
+          parentId: null,
+          parent: null,
+          isRecurring: !!row.rrule,
+          tagIds: [],
+        })),
+        nextCursor: null,
+      });
+    const row = rows.find((row) => path === '/api/v1/tasks/' + row.id);
+    if (row) return Response.json(row);
+  });
+  clickButton('Completed');
+  const daily = await screen.findByRole('button', { name: 'Daily draft' });
+  fireEvent.contextMenu(daily);
+  await screen.findByRole('menu');
+  expect(screen.queryByRole('menuitem', { name: 'Complete' })).toBeNull();
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  for (const row of rows.slice(0, 2))
+    fireEvent.click(screen.getByRole('button', { name: row.title }), { ctrlKey: true });
+  clickButton('Selection actions');
+  const reopen = await screen.findByRole('menuitem', { name: 'Reopen' });
+  expect(screen.queryByRole('menuitem', { name: 'Complete' })).toBeNull();
+  mutations.mockImplementation((path) =>
+    path.endsWith('/reopen')
+      ? Response.json({ ...task, version: 7 })
+      : Response.json({ task, completion: event, seriesEnded: false }),
+  );
+  fireEvent.click(reopen);
+  await undoMenuAction();
+  const paths = rows.slice(0, 2).map((row) => '/api/v1/tasks/' + row.id);
+  await waitFor(() =>
+    expect(mutations.mock.calls).toEqual([
+      ...paths.map((path) => [path + '/reopen', 'POST', { version: 1 }]),
+      ...paths.reverse().map((path) => [path + '/complete', 'POST', { version: 7 }]),
+    ]),
+  );
+});

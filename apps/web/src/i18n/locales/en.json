@@ -355,6 +355,8 @@
     "duplicate": "Duplicate",
     "copy": "Copy link",
     "copied": "Task link copied",
+    "completeOpen": "Complete open tasks",
+    "reopenCompleted": "Reopen completed tasks",
     "reopen": "Reopen",
     "actions": "Task actions",
     "selected": "{count} selected",
