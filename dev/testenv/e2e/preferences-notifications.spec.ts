@@ -137,10 +137,10 @@ test('browser time zone notice (Keep and Switch), preferences, theme, and notifi
 
     // Verify formatted date/time reflects MM/dd/yyyy + 12-hour clock on the task row in Inbox.
     await page.getByRole('button', { name: 'Inbox', exact: true }).click();
-    await expect(page.getByRole('button', { name: new RegExp(sampleTitle) })).toContainText(
+    await expect(page.getByRole('button', { name: new RegExp('^' + sampleTitle) })).toContainText(
       '03/05/2027',
     );
-    await expect(page.getByRole('button', { name: new RegExp(sampleTitle) })).toContainText(
+    await expect(page.getByRole('button', { name: new RegExp('^' + sampleTitle) })).toContainText(
       /0?3:45\s*PM/i,
     );
 

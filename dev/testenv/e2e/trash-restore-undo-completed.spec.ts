@@ -75,16 +75,18 @@ test('undo complete, recurring undo, Completed view, soft-delete and restore', a
     cleanup.trackTask(trashTask.id);
 
     await page.reload();
-    await expect(page.getByRole('button', { name: oneOffTitle })).toBeVisible();
-    await expect(page.getByRole('button', { name: new RegExp(recurringTitle) })).toBeVisible();
-    await expect(page.getByRole('button', { name: trashTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + oneOffTitle) })).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: new RegExp('^' + recurringTitle) }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + trashTitle) })).toBeVisible();
 
     // --- 1. Complete non-recurring task -> Undo restores it ---
     await page.getByRole('checkbox', { name: `Complete ${oneOffTitle}` }).click();
     await expect(page.getByText('Task completed')).toBeVisible();
-    await expect(page.getByRole('button', { name: oneOffTitle })).toBeHidden();
+    await expect(page.getByRole('button', { name: new RegExp('^' + oneOffTitle) })).toBeHidden();
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
-    await expect(page.getByRole('button', { name: oneOffTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + oneOffTitle) })).toBeVisible();
 
     // Complete again for Completed view verification.
     await page.getByRole('checkbox', { name: `Complete ${oneOffTitle}` }).click();
@@ -123,21 +125,21 @@ test('undo complete, recurring undo, Completed view, soft-delete and restore', a
 
     // --- 4. Soft-delete (trash) + Restore via Undo toast ---
     await page.getByRole('button', { name: 'Inbox', exact: true }).click();
-    await page.getByRole('button', { name: trashTitle }).click();
+    await page.getByRole('button', { name: new RegExp('^' + trashTitle) }).click();
     await detail.getByRole('button', { name: 'Delete task', exact: true }).click();
     await expect(page.getByText('Task deleted')).toBeVisible();
-    await expect(page.getByRole('button', { name: trashTitle })).toBeHidden();
+    await expect(page.getByRole('button', { name: new RegExp('^' + trashTitle) })).toBeHidden();
 
     // While soft-deleted, GET returns 404.
     expect((await page.request.get(`/api/v1/tasks/${trashTask.id}`)).status()).toBe(404);
 
     // Undo restores the soft-deleted task via POST /tasks/:id/restore.
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
-    await expect(page.getByRole('button', { name: trashTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + trashTitle) })).toBeVisible();
     expect((await page.request.get(`/api/v1/tasks/${trashTask.id}`)).status()).toBe(200);
 
     // Delete again without undoing -> deep link shows "Task not found." and task stays absent.
-    await page.getByRole('button', { name: trashTitle }).click();
+    await page.getByRole('button', { name: new RegExp('^' + trashTitle) }).click();
     cleanup.allowAlreadyDeleted('task', trashTask.id);
     await detail.getByRole('button', { name: 'Delete task', exact: true }).click();
     await expect(page.getByText('Task deleted')).toBeVisible();

@@ -116,13 +116,13 @@ test('smart lists (Today, Tomorrow, Next 7 Days, sort, dated subtask) roll acros
       has: page.getByRole('heading', { name: 'Overdue', level: 2 }),
     });
     await expect(
-      todaySection.getByRole('button', { name: new RegExp(todayLowTitle) }),
+      todaySection.getByRole('button', { name: new RegExp('^' + todayLowTitle) }),
     ).toBeVisible();
     await expect(
-      todaySection.getByRole('button', { name: new RegExp(todayHighTitle) }),
+      todaySection.getByRole('button', { name: new RegExp('^' + todayHighTitle) }),
     ).toBeVisible();
     await expect(
-      overdueSection.getByRole('button', { name: new RegExp(todayLowTitle) }),
+      overdueSection.getByRole('button', { name: new RegExp('^' + todayLowTitle) }),
     ).toHaveCount(0);
 
     // Sort by Priority puts High priority before Low priority.
@@ -138,17 +138,19 @@ test('smart lists (Today, Tomorrow, Next 7 Days, sort, dated subtask) roll acros
 
     // Tomorrow shows tomorrowTitle and the dated subtask with its parent reference.
     await page.getByRole('button', { name: 'Tomorrow', exact: true }).click();
-    await expect(page.getByRole('button', { name: new RegExp(tomorrowTitle) })).toBeVisible();
-    const subtaskRow = page.getByRole('button', { name: new RegExp(subtaskTitle) });
+    await expect(page.getByRole('button', { name: new RegExp('^' + tomorrowTitle) })).toBeVisible();
+    const subtaskRow = page.getByRole('button', { name: new RegExp('^' + subtaskTitle) });
     await expect(subtaskRow).toBeVisible();
     await expect(subtaskRow).toContainText(`Subtask of ${parentTitle}`);
 
     // Next 7 Days groups into 7 daily sections including today, tomorrow and third day.
     await page.getByRole('button', { name: 'Next 7 Days', exact: true }).click();
     await expect(page.locator('main section')).toHaveCount(7);
-    await expect(page.getByRole('button', { name: new RegExp(todayHighTitle) })).toBeVisible();
-    await expect(page.getByRole('button', { name: new RegExp(tomorrowTitle) })).toBeVisible();
-    await expect(page.getByRole('button', { name: new RegExp(thirdDayTitle) })).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: new RegExp('^' + todayHighTitle) }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + tomorrowTitle) })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + thirdDayTitle) })).toBeVisible();
 
     // --- Cross midnight into afterZone (civil date = afterDate) ---
     await apiPatchJson<MeProfile>(page, '/api/v1/me', {
@@ -160,22 +162,26 @@ test('smart lists (Today, Tomorrow, Next 7 Days, sort, dated subtask) roll acros
     // Today now places beforeDate tasks in Overdue and afterDate tasks + subtask in Today.
     await page.getByRole('button', { name: 'Today', exact: true }).click();
     await expect(
-      overdueSection.getByRole('button', { name: new RegExp(todayLowTitle) }),
+      overdueSection.getByRole('button', { name: new RegExp('^' + todayLowTitle) }),
     ).toBeVisible();
     await expect(
-      overdueSection.getByRole('button', { name: new RegExp(todayHighTitle) }),
+      overdueSection.getByRole('button', { name: new RegExp('^' + todayHighTitle) }),
     ).toBeVisible();
     await expect(
-      todaySection.getByRole('button', { name: new RegExp(tomorrowTitle) }),
+      todaySection.getByRole('button', { name: new RegExp('^' + tomorrowTitle) }),
     ).toBeVisible();
-    const todaySubtaskRow = todaySection.getByRole('button', { name: new RegExp(subtaskTitle) });
+    const todaySubtaskRow = todaySection.getByRole('button', {
+      name: new RegExp('^' + subtaskTitle),
+    });
     await expect(todaySubtaskRow).toBeVisible();
     await expect(todaySubtaskRow).toContainText(`Subtask of ${parentTitle}`);
 
     // Tomorrow now shows dayAfterNext (and no longer tomorrowTitle).
     await page.getByRole('button', { name: 'Tomorrow', exact: true }).click();
-    await expect(page.getByRole('button', { name: new RegExp(thirdDayTitle) })).toBeVisible();
-    await expect(page.getByRole('button', { name: new RegExp(tomorrowTitle) })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: new RegExp('^' + thirdDayTitle) })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + tomorrowTitle) })).toHaveCount(
+      0,
+    );
   } finally {
     try {
       await cleanup.run();

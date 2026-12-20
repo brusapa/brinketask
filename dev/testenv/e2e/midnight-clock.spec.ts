@@ -149,21 +149,21 @@ test('fixed server clock hook: smart lists across midnight (23:55 -> 00:05 Europ
     // --- 1. At 23:55 Europe/Madrid (before midnight) ---
     await page.getByRole('button', { name: 'Today', exact: true }).click();
     await expect(overdueSection.locator('ul li')).toHaveCount(0);
-    await expect(todaySection.getByRole('button', { name: /Midnight AllDay 15/ })).toBeVisible();
-    await expect(todaySection.getByRole('button', { name: /Midnight Timed 2358/ })).toBeVisible();
-    await expect(todaySection.getByRole('button', { name: /Midnight AllDay 16/ })).toHaveCount(0);
+    await expect(todaySection.getByRole('button', { name: /^Midnight AllDay 15/ })).toBeVisible();
+    await expect(todaySection.getByRole('button', { name: /^Midnight Timed 2358/ })).toBeVisible();
+    await expect(todaySection.getByRole('button', { name: /^Midnight AllDay 16/ })).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Tomorrow', exact: true }).click();
-    await expect(page.getByRole('button', { name: /Midnight AllDay 16/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Midnight Subtask 16/ })).toContainText(
+    await expect(page.getByRole('button', { name: /^Midnight AllDay 16/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Midnight Subtask 16/ })).toContainText(
       'Subtask of Midnight Parent',
     );
-    await expect(page.getByRole('button', { name: /Midnight AllDay 17/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Midnight AllDay 17/ })).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Next 7 Days', exact: true }).click();
     await expect(page.getByRole('heading', { name: /15\/06\/2026/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: /21\/06\/2026/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Midnight AllDay 22/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Midnight AllDay 22/ })).toHaveCount(0);
 
     // --- 2. Advance BOTH server clock hook and browser clock by 10 minutes across midnight ---
     await harness.setNow(afterMidnightIso);
@@ -171,22 +171,24 @@ test('fixed server clock hook: smart lists across midnight (23:55 -> 00:05 Europ
     await page.reload();
 
     await page.getByRole('button', { name: 'Today', exact: true }).click();
-    await expect(overdueSection.getByRole('button', { name: /Midnight AllDay 15/ })).toBeVisible();
-    await expect(overdueSection.getByRole('button', { name: /Midnight Timed 2358/ })).toBeVisible();
-    await expect(todaySection.getByRole('button', { name: /Midnight AllDay 16/ })).toBeVisible();
-    await expect(todaySection.getByRole('button', { name: /Midnight Subtask 16/ })).toContainText(
+    await expect(overdueSection.getByRole('button', { name: /^Midnight AllDay 15/ })).toBeVisible();
+    await expect(
+      overdueSection.getByRole('button', { name: /^Midnight Timed 2358/ }),
+    ).toBeVisible();
+    await expect(todaySection.getByRole('button', { name: /^Midnight AllDay 16/ })).toBeVisible();
+    await expect(todaySection.getByRole('button', { name: /^Midnight Subtask 16/ })).toContainText(
       'Subtask of Midnight Parent',
     );
 
     await page.getByRole('button', { name: 'Tomorrow', exact: true }).click();
-    await expect(page.getByRole('button', { name: /Midnight AllDay 17/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Midnight AllDay 16/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Midnight AllDay 17/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Midnight AllDay 16/ })).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Next 7 Days', exact: true }).click();
     await expect(page.getByRole('heading', { name: /16\/06\/2026/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: /22\/06\/2026/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Midnight AllDay 22/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Midnight AllDay 15/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Midnight AllDay 22/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Midnight AllDay 15/ })).toHaveCount(0);
 
     // --- 3. Subscribed device, encrypted test notification, scheduled reminder & Report ---
     await apiPostJson(

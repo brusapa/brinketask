@@ -63,7 +63,7 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     const updatedTitle = uniqueLabel('DetailTaskUpdated');
     await page.getByLabel('Add a task…').fill(title);
     await page.getByLabel('Add a task…').press('Enter');
-    await expect(page.getByRole('button', { name: title })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + title) })).toBeVisible();
 
     const inboxTasks = await apiGetJson<{ tasks: TaskResponse[] }>(
       page,
@@ -73,7 +73,7 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     expect(created).toBeDefined();
     cleanup.trackTask(created.id);
 
-    await page.getByRole('button', { name: title }).click();
+    await page.getByRole('button', { name: new RegExp('^' + title) }).click();
     const detail = page.getByRole('complementary', { name: 'Task details' });
     await expect(detail).toBeVisible();
 
@@ -208,8 +208,8 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
     cleanup.trackTask(subtask.id);
 
     await page.reload();
-    await expect(page.getByRole('button', { name: parentTitle })).toBeVisible();
-    await page.getByRole('button', { name: parentTitle }).click();
+    await expect(page.getByRole('button', { name: new RegExp('^' + parentTitle) })).toBeVisible();
+    await page.getByRole('button', { name: new RegExp('^' + parentTitle) }).click();
     await expect(detail.getByRole('heading', { name: 'Subtasks' })).toBeVisible();
     await expect(detail.getByText(subtaskTitle)).toBeVisible();
     await expect(detail.getByRole('heading', { name: 'Checklist' })).toBeVisible();
@@ -230,7 +230,7 @@ test('task detail: priorities, dates, recurrence editor, reminders, subtasks, ch
 
     // Undo parent completion, then complete again with "Yes" -> subtask is completed too.
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
-    await expect(page.getByRole('button', { name: parentTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + parentTitle) })).toBeVisible();
     await page.getByRole('checkbox', { name: `Complete ${parentTitle}` }).click();
     await expect(promptDialog.getByText('Complete subtasks too?')).toBeVisible();
     await promptDialog.getByRole('button', { name: 'Yes', exact: true }).click();
@@ -305,7 +305,10 @@ async function exerciseTaskParts(page: Page, parentTitle: string) {
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(step).toBeEnabled();
   await page.reload();
-  await page.getByRole('button', { name: parentTitle, exact: false }).first().click();
+  await page
+    .getByRole('button', { name: new RegExp('^' + parentTitle) })
+    .first()
+    .click();
   await expect(step).toBeChecked();
   await expect(panel.getByText('High', { exact: true }).last()).toBeVisible();
   if (process.env.PARTS_SCREENSHOTS) {
@@ -355,7 +358,7 @@ test('task detail recurrence Skip with injected server clock advances to exact n
     );
 
     await page.reload();
-    await page.getByRole('button', { name: title }).click();
+    await page.getByRole('button', { name: new RegExp('^' + title) }).click();
     const detail = page.getByRole('complementary', { name: 'Task details' });
     await expect(detail).toBeVisible();
 
