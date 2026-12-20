@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { displayModeRequest } from '../standalone';
 import { handleClick, notification } from './logic';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
@@ -16,17 +17,35 @@ worker.addEventListener('push', (event) => {
   event.waitUntil(worker.registration.showNotification(title, options));
 });
 
+// A frozen or older page may never answer. Keep notification activation available for focus.
+function standaloneClient(client: WindowClient): Promise<WindowClient> {
+  const { port1, port2 } = new MessageChannel();
+  let deadline: ReturnType<typeof setTimeout>;
+  return new Promise<WindowClient>((resolve, reject) => {
+    deadline = setTimeout(() => reject(new Error('Window did not reply')), 250);
+    port1.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (data === true) resolve(client);
+      else reject(new Error('Browser tab'));
+    };
+    client.postMessage(displayModeRequest, [port2]);
+  }).finally(() => {
+    clearTimeout(deadline);
+    port1.close();
+  });
+}
+
 async function open(url: string) {
   const clients = await worker.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  for (const client of clients) {
-    if (new URL(client.url).origin !== origin) continue;
-    const focus = client.focus().catch(() => undefined);
-    try {
-      await Promise.all([focus, client.navigate(url)]);
-    } catch {
-      break;
-    }
-    return;
+  const windows = clients.filter(
+    (client) => new URL(client.url).origin === origin && client.frameType !== 'nested',
+  );
+  let target = windows[0];
+  if (windows.length > 1)
+    target = await Promise.any(windows.map(standaloneClient)).catch(() => windows[0]);
+  if (target) {
+    const focus = target.focus().catch(() => undefined);
+    const [, navigated] = await Promise.all([focus, target.navigate(url).catch(() => null)]);
+    if (navigated) return;
   }
   if (!(await worker.clients.openWindow(url))) throw new Error();
 }

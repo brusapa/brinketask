@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { viewTaskResponseSchema } from './smart-lists.js';
 
 function strictObjectError(invalidObjectCode: string) {

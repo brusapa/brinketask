@@ -2,8 +2,12 @@
   "name": "@brinketask/core",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./src/zod.ts",
+    "./dist/zod.js"
+  ],
   "exports": {
     ".": {
       "@brinketask/source": "./src/index.ts",

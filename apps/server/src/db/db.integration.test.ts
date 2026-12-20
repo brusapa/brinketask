@@ -40,7 +40,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
     const rows = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
     `;
-    expect(rows[0]?.count).toBe(9);
+    expect(rows[0]?.count).toBe(10);
   });
 
   it('applies migrations cleanly on an empty database and upgrades from 0003 with existing data', async () => {
@@ -85,7 +85,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await emptySql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(9);
+        expect(countRow?.count).toBe(10);
         const tables = await emptySql<{ table_name: string }[]>`
           SELECT table_name FROM information_schema.tables
           WHERE table_schema = 'public'
@@ -161,7 +161,7 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
         const [countRow] = await upgradeSql<{ count: number }[]>`
           SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
         `;
-        expect(countRow?.count).toBe(9);
+        expect(countRow?.count).toBe(10);
         const [existingUser] = await upgradeSql<{ version: number; updated_at: Date }[]>`
           SELECT version, updated_at FROM users WHERE id = ${userId}
         `;
@@ -482,6 +482,116 @@ describe.skipIf(!databaseUrl)('database (integration)', () => {
           actioned_at: new Date('2026-06-15T07:01:00.000Z'),
           action: 'complete',
         });
+      } finally {
+        await upgradeSql.end({ timeout: 5 });
+      }
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
+      await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
+    }
+  });
+
+  it('upgrades from 0008 to 0009, enabling kind=reopened with required reverts_id while preserving existing completions', async () => {
+    const baseUrl = databaseUrl ?? '';
+    const upgradeDbName = 'brinketask_test_upgrade_0008_0009';
+    const stageDir = mkdtempSync(join(tmpdir(), 'brinketask-mig-0008-'));
+
+    try {
+      const pre0009Files = [
+        '0000_baseline.sql',
+        '0001_identity_and_lists.sql',
+        '0002_tasks_and_reminders.sql',
+        '0003_push_and_notifications.sql',
+        '0004_organization.sql',
+        '0005_smart_lists_indexes.sql',
+        '0006_search_indexes.sql',
+        '0007_user_preferences_version.sql',
+        '0008_notification_report_and_tokens.sql',
+      ];
+      for (const file of pre0009Files) {
+        cpSync(join(migrationsFolder, file), join(stageDir, file));
+      }
+      cpSync(join(migrationsFolder, 'meta'), join(stageDir, 'meta'), { recursive: true });
+      const journalPath = join(stageDir, 'meta', '_journal.json');
+      const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
+        entries: Array<{ idx: number }>;
+      };
+      journal.entries = journal.entries.filter((entry) => entry.idx <= 8);
+      writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+
+      await sql.unsafe(`DROP DATABASE IF EXISTS "${upgradeDbName}"`);
+      await sql.unsafe(`CREATE DATABASE "${upgradeDbName}"`);
+
+      const upgradeUrl = databaseUrlFor(baseUrl, upgradeDbName);
+      await runMigrations(upgradeUrl, stageDir, logger);
+
+      const upgradeSql = createSql(upgradeUrl, { max: 2 });
+      try {
+        const userId = '01950000-0000-7000-8000-000000000301';
+        const inboxId = '01950000-0000-7000-8000-000000000302';
+        const taskId = '01950000-0000-7000-8000-000000000303';
+        const completionId = '01950000-0000-7000-8000-000000000304';
+        const reopenedId = '01950000-0000-7000-8000-000000000305';
+        const invalidReopenedId = '01950000-0000-7000-8000-000000000306';
+        const invalidCompletedId = '01950000-0000-7000-8000-000000000307';
+
+        await upgradeSql`
+          INSERT INTO users (id, oidc_issuer, oidc_subject, time_zone)
+          VALUES (${userId}, 'https://idp.example', 'upgrade-0009', 'Europe/Madrid')
+        `;
+        await upgradeSql`
+          INSERT INTO lists (id, owner_id, name, sort_key, kind)
+          VALUES (${inboxId}, ${userId}, 'Inbox', 'a0', 'inbox')
+        `;
+        await upgradeSql`
+          INSERT INTO list_members (list_id, user_id, role)
+          VALUES (${inboxId}, ${userId}, 'owner')
+        `;
+        await upgradeSql`
+          INSERT INTO tasks (id, list_id, created_by, title, sort_key, status, completed_at, completed_by)
+          VALUES (${taskId}, ${inboxId}, ${userId}, 'Completed pre-0009', 'a0', 'completed', '2026-06-15T08:00:00Z', ${userId})
+        `;
+        await upgradeSql`
+          INSERT INTO task_completions (id, task_id, completed_at, completed_by, kind, reverts_id, snapshot)
+          VALUES (${completionId}, ${taskId}, '2026-06-15T08:00:00Z', ${userId}, 'completed', NULL, '{"taskVersion":1}'::jsonb)
+        `;
+
+        await runMigrations(upgradeUrl, migrationsFolder, logger);
+
+        const [countRow] = await upgradeSql<{ count: number }[]>`
+          SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations
+        `;
+        expect(countRow?.count).toBe(10);
+
+        // `kind = 'reopened'` without `reverts_id` must be rejected by task_completions_reverts_check.
+        await expect(
+          upgradeSql`
+            INSERT INTO task_completions (id, task_id, completed_at, completed_by, kind, reverts_id, snapshot)
+            VALUES (${invalidReopenedId}, ${taskId}, '2026-06-15T09:00:00Z', ${userId}, 'reopened', NULL, '{"taskVersion":2}'::jsonb)
+          `,
+        ).rejects.toThrow();
+
+        // `kind = 'completed'` with `reverts_id` must still be rejected.
+        await expect(
+          upgradeSql`
+            INSERT INTO task_completions (id, task_id, completed_at, completed_by, kind, reverts_id, snapshot)
+            VALUES (${invalidCompletedId}, ${taskId}, '2026-06-15T09:00:00Z', ${userId}, 'completed', ${completionId}, '{"taskVersion":2}'::jsonb)
+          `,
+        ).rejects.toThrow();
+
+        // `kind = 'reopened'` referencing the existing completion succeeds.
+        await upgradeSql`
+          INSERT INTO task_completions (id, task_id, completed_at, completed_by, kind, reverts_id, snapshot)
+          VALUES (${reopenedId}, ${taskId}, '2026-06-15T09:00:00Z', ${userId}, 'reopened', ${completionId}, '{"taskVersion":2}'::jsonb)
+        `;
+
+        const rows = await upgradeSql<{ id: string; kind: string; reverts_id: string | null }[]>`
+          SELECT id, kind, reverts_id FROM task_completions WHERE task_id = ${taskId} ORDER BY id ASC
+        `;
+        expect(rows).toEqual([
+          { id: completionId, kind: 'completed', reverts_id: null },
+          { id: reopenedId, kind: 'reopened', reverts_id: completionId },
+        ]);
       } finally {
         await upgradeSql.end({ timeout: 5 });
       }

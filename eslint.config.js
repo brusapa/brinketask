@@ -49,6 +49,34 @@ export default tseslint.config(
     },
   },
   {
+    files: ['packages/core/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'zod',
+              message:
+                'Import `z` from `./zod.js` in `packages/core` (or use schemas exported by `@brinketask/core`) so browser/worker Zod jitless mode stays enforced under strict CSP.',
+            },
+          ],
+          patterns: [
+            {
+              group: ['zod/*'],
+              message:
+                'Import `z` from `./zod.js` in `packages/core` (or use schemas exported by `@brinketask/core`) so browser/worker Zod jitless mode stays enforced under strict CSP.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/core/src/zod.ts', 'packages/core/src/zod.test.ts'],
+    rules: { 'no-restricted-imports': 'off' },
+  },
+  {
     files: ['apps/web/src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' },
   },

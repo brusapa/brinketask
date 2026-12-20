@@ -61,7 +61,8 @@
   - Real offline arrives with the mobile app.
 - **Database:** Postgres.
 - **Backend language:** TypeScript. TS monorepo: web in React, server in Node, and mobile with Expo later. Domain logic (recurrence, validations) is shared in a common package.
-- **Repository and license:** pending, to be discussed later.
+- **Repository and license:** public repository `brusapa/brinketask`; license **AGPL-3.0-or-later** (decided 2026-12-19,
+  before the v0.1.0 release). The app must link to its source code for network users (AGPL section 13).
 - **Backups:** they will be done, but later. Left out of the MVP, without blocking their inclusion (NixOS module and compose).
 - **Target server:** NixOS 26.11 stable. The flake uses `nixpkgs` at `nixos-26.11` as an input and the module must evaluate against that version.
 
@@ -128,6 +129,10 @@ The full reviews are in `reviews/`. From now on `research/` is **frozen**: it is
 
 ## Pocket ID version (P0-T3 review, 2026-12-11)
 - **Supported/tested Pocket ID = the version in the targeted nixpkgs release (26.11: 2.19.3).** Production runs the `pocket-id` package of nixpkgs nixos-26.11; the test environment (`dev/testenv`) pins `ghcr.io/pocket-id/pocket-id:v2.19.3` by tag and digest, and the smoke and e2e tests run against it. Moving to another Pocket ID version follows the nixpkgs release BrinkeTask targets. **Approved by Bruno 2026-12-11.**
+
+## Reopen semantics (PR #45 review, 2026-12-19; updated 2026-12-20)
+- ~~Reopen supersedes the series-ending completion without appending a row (2026-12-19)~~ → **superseded (2026-12-20, decided by Hermes/Opus):** inferring reopen from mutable task recurrence fields broke when users edited a task's recurrence after reopening or edited rules away and back without reopening.
+- **Reopen records a durable append-only `kind = 'reopened'` reversal row in `task_completions`:** migration `0009_task_completions_reopened.sql` extends `task_completions_kind_check` to `('completed', 'skipped', 'reverted', 'reopened')` and `task_completions_reverts_check` to require `reverts_id IS NOT NULL` for `kind IN ('reverted', 'reopened')` (and `NULL` otherwise; `task_completions_reverts_id_key` ensures at most one reversal/reopen per completion). `POST /api/v1/tasks/:id/reopen` appends a `kind = 'reopened'` row referencing the superseded completion (when one exists; cascade-completed subtasks have no completion row of their own) with `completed_at` = reopen time, `completed_by` = caller, copied occurrence fields, and `snapshot = { "taskVersion": <version before reopen> }`. `task_completions` remains strictly append-only (never updated or deleted). One shared SQL predicate (`isCurrentCompletionSql`: `kind IN ('completed', 'skipped')` with no `reverted` or `reopened` row referencing it) governs the per-occurrence uniqueness guard, `GET /api/v1/views/completed`, `POST /api/v1/tasks/:id/undo` (`409 cannot_undo` on reopened completions), and `reopen`'s own completion lookup. For series-ended recurring tasks, `reopen` restores `occurrence_count` from the ending completion's snapshot only when the task still belongs to the series that ended (rule unchanged since that completion).
 
 ## Technical consequences
 - Reminders on web: they need Web Push sent from the server (Service Worker + VAPID). The server has a reminder scheduler from the MVP.

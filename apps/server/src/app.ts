@@ -9,6 +9,7 @@ import { DatabaseTimeoutError } from './db/client.js';
 import { summarizeError } from './db/errors.js';
 import type { AppEnv } from './http/env.js';
 import { requireSameOrigin } from './http/origin.js';
+import { securityHeaders } from './http/security-headers.js';
 import type { Logger } from './logger.js';
 import { createOrgApiRoutes } from './org/routes.js';
 import { createPushApiRoutes, type PushRoutesDeps } from './push/routes.js';
@@ -49,6 +50,9 @@ export function createApp({
   nowInstant,
 }: AppOptions) {
   const app = new Hono<AppEnv>();
+
+  // Applied first so every response — SPA, API, auth, /sw.js, 403/404/500 — carries security headers.
+  app.use(securityHeaders());
 
   app.use(async (c, next) => {
     const start = performance.now();
@@ -170,10 +174,12 @@ export function createApp({
 
   const indexFile = join(staticDir, 'index.html');
   if (existsSync(indexFile)) {
-    app.use('/sw.js', async (c, next) => {
-      c.header('Cache-Control', 'no-cache');
-      await next();
-    });
+    for (const path of ['/sw.js', '/manifest.webmanifest', '/favicon.svg', '/icons/*']) {
+      app.use(path, async (c, next) => {
+        c.header('Cache-Control', 'no-cache');
+        await next();
+      });
+    }
     app.use('*', serveStatic({ root: staticDir }));
     // SPA fallback: client-side routes are resolved by the web app.
     app.get('*', serveStatic({ root: staticDir, path: 'index.html' }));

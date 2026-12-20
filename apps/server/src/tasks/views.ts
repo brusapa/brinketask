@@ -27,6 +27,7 @@ import type { Db } from '../db/client.js';
 import { listMembers, lists, tags, tasks, taskTags, users } from '../db/schema.js';
 import type { Logger } from '../logger.js';
 import { dbTimestampToInstant } from './clock.js';
+import { isCurrentCompletionSql } from './completions.js';
 import { badRequest, notFound } from './errors.js';
 import type { Tx } from './reminder-jobs.js';
 import {
@@ -552,17 +553,14 @@ export async function listCompletedView(
             INNER JOIN lists l ON l.id = t.list_id
             INNER JOIN list_members lm ON lm.list_id = l.id
             LEFT JOIN tasks p ON p.id = t.parent_id AND p.deleted_at IS NULL
-            WHERE tc.kind = 'completed'
+            WHERE ${isCurrentCompletionSql(
+              { id: sql`tc.id`, kind: sql`tc.kind` },
+              { kinds: ['completed'] },
+            )}
               AND lm.user_id = ${userId}::uuid
               AND l.deleted_at IS NULL
               AND t.deleted_at IS NULL
               AND (t.parent_id IS NULL OR p.id IS NOT NULL)
-              AND NOT EXISTS (
-                SELECT 1
-                FROM task_completions rev
-                WHERE rev.kind = 'reverted'
-                  AND rev.reverts_id = tc.id
-              )
               ${completionCursorFilter}
             ORDER BY tc.completed_at DESC, tc.id DESC
             LIMIT ${fetchLimit}
@@ -602,14 +600,8 @@ export async function listCompletedView(
                 SELECT 1
                 FROM task_completions tc
                 WHERE tc.task_id = t.id
-                  AND tc.kind IN ('completed', 'skipped')
                   AND tc.completed_at = t.completed_at
-                  AND NOT EXISTS (
-                    SELECT 1
-                    FROM task_completions rev
-                    WHERE rev.kind = 'reverted'
-                      AND rev.reverts_id = tc.id
-                  )
+                  AND ${isCurrentCompletionSql({ id: sql`tc.id`, kind: sql`tc.kind` })}
               )
               ${taskCursorFilter}
             ORDER BY t.completed_at DESC, t.id DESC

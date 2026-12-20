@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { sortKeySchema, uuidSchema, uuidv7Schema, versionSchema } from './task-schemas.js';
 
 function strictObjectError(invalidObjectCode: string) {

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { versionSchema } from './me.js';
 import { MAX_REMINDERS_PER_TASK } from './reminders.js';
 import {
@@ -397,6 +397,23 @@ export const restoreTaskInputSchema = z.strictObject(
 );
 export type RestoreTaskInput = z.infer<typeof restoreTaskInputSchema>;
 
+export const reopenTaskInputSchema = z.strictObject(
+  {
+    version: versionSchema,
+  },
+  { error: strictObjectError('invalid_reopen_input') },
+);
+export type ReopenTaskInput = z.infer<typeof reopenTaskInputSchema>;
+
+export const duplicateTaskInputSchema = z.strictObject(
+  {
+    id: uuidv7Schema.optional(),
+    title: taskTitleSchema.optional(),
+  },
+  { error: strictObjectError('invalid_duplicate_input') },
+);
+export type DuplicateTaskInput = z.infer<typeof duplicateTaskInputSchema>;
+
 // --- Response schemas (DTOs) --------------------------------------------------------------------
 
 export const listResponseSchema = z.object({
@@ -489,7 +506,7 @@ export type TasksResponse = z.infer<typeof tasksResponseSchema>;
 export const completionResponseSchema = z.object({
   id: z.uuid(),
   taskId: z.uuid(),
-  kind: z.enum(['completed', 'skipped', 'reverted']),
+  kind: z.enum(['completed', 'skipped', 'reverted', 'reopened']),
   occurrenceDate: z.string().nullable(),
   occurrenceTime: z.string().nullable(),
   completedAt: z.string(),

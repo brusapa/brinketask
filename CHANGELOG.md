@@ -14,6 +14,9 @@ First MVP release completing Phase 0 (foundations), Phase 1a (vertical slice), a
 
 ### Added
 
+- Licensed under AGPL-3.0-or-later (`LICENSE`, package metadata, Nix `meta.license`, OCI
+  `org.opencontainers.image.licenses` label).
+
 #### Foundations, packaging, and deployment (Phase 0 & release)
 - TypeScript pnpm monorepo: `packages/core` (pure domain logic, Zod schemas, Temporal date and
   recurrence engine, quick-add parser, fractional sort keys), `apps/server` (single-process
