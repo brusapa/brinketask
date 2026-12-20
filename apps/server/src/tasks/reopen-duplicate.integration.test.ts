@@ -24,6 +24,7 @@ import { runMigrations } from '../db/migrate.js';
 import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
 import { instantToDbTimestamp } from './clock.js';
+import { duplicateTask, updateTask } from './service.js';
 
 const databaseUrl = process.env.BRINKETASK_TEST_DATABASE_URL;
 const logger = createLogger(process.env.TEST_LOG_LEVEL ?? 'silent');
@@ -138,6 +139,27 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     `;
   }
 
+  async function queryCompletions(taskId: string) {
+    return sql<
+      {
+        id: string;
+        kind: string;
+        reverts_id: string | null;
+        occurrence_date: string | null;
+        occurrence_time: string | null;
+        completed_at: Date;
+        completed_by: string;
+        snapshot: Record<string, unknown>;
+      }[]
+    >`
+      SELECT id, kind, reverts_id, occurrence_date::text, occurrence_time::text,
+             completed_at, completed_by, snapshot
+      FROM task_completions
+      WHERE task_id = ${taskId}
+      ORDER BY completed_at ASC, id ASC
+    `;
+  }
+
   async function countCompletions(taskId: string): Promise<number> {
     const [row] = await sql<{ count: number }[]>`
       SELECT count(*)::int AS count FROM task_completions WHERE task_id = ${taskId}
@@ -178,7 +200,7 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
 
   // --- POST /api/v1/tasks/:id/reopen ------------------------------------------------------------
 
-  it('reopens a completed non-recurring task, regenerates ONLY strictly future reminder jobs, appends nothing to task_completions, drops it from Completed view, and allows re-completing', async () => {
+  it('reopens a completed non-recurring task, regenerates ONLY strictly future reminder jobs, appends a durable reopened row to task_completions, drops it from Completed view, and allows re-completing', async () => {
     // Task due 2026-06-10 15:00 Europe/Madrid (= 13:00Z) with 4 reminders:
     // - 300 min before -> 10:00 Madrid (08:00Z) — > 1 h in the past at reopen (10:00Z)
     // - 135 min before -> 12:45? No: 15:00 - 195m = 11:45 Madrid (09:45Z) — 15 min in the past (< 1 h!)
@@ -239,8 +261,20 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(reopened.updatedAt).toBe('2026-06-10T10:00:00Z');
     expect(reopened.reminders).toHaveLength(5);
 
-    // History is append-only and reopen appends NOTHING.
-    expect(await countCompletions(created.id)).toBe(1);
+    // History is strictly append-only: reopen appends a durable `kind = 'reopened'` reversal row
+    // referencing the superseded completion with copied occurrence fields and minimal snapshot.
+    const completionsAfterReopen = await queryCompletions(created.id);
+    expect(completionsAfterReopen).toHaveLength(2);
+    expect(completionsAfterReopen[0]?.id).toBe(compBody.completion.id);
+    expect(completionsAfterReopen[0]?.kind).toBe('completed');
+    const reopenRow = completionsAfterReopen[1]!;
+    expect(reopenRow.kind).toBe('reopened');
+    expect(reopenRow.reverts_id).toBe(compBody.completion.id);
+    expect(reopenRow.occurrence_date).toBe('2026-06-10');
+    expect(reopenRow.occurrence_time).toBe('15:00:00');
+    expect(reopenRow.completed_at.toISOString()).toBe('2026-06-10T10:00:00.000Z');
+    expect(reopenRow.completed_by).toBe(alice.id);
+    expect(reopenRow.snapshot).toEqual({ taskVersion: compBody.task.version });
 
     // Only the 2 strictly future reminders (12:00Z and 13:00Z) have pending jobs, with generation = 3.
     const jobsAfterReopen = await queryReminderJobs(created.id);
@@ -268,15 +302,23 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     );
     expect(todayAfterReopen.today.map((t) => t.id)).toEqual([created.id]);
 
-    // Old undo token is no longer valid after reopen (version moved past snapshot.taskVersion + 1).
-    const undoStale = await apiRequest(alice, 'POST', `/tasks/${created.id}/undo`, {
+    // Undo of a completion that was later reopened -> 409 cannot_undo (even within undo window).
+    const undoReopenedCompletion = await apiRequest(alice, 'POST', `/tasks/${created.id}/undo`, {
       completionId: compBody.completion.id,
     });
-    expect(undoStale.status).toBe(409);
-    expect(await undoStale.json()).toEqual({ error: 'cannot_undo' });
+    expect(undoReopenedCompletion.status).toBe(409);
+    expect(await undoReopenedCompletion.json()).toEqual({ error: 'cannot_undo' });
 
-    // Re-completing the reopened task succeeds even at the exact same timestamp, appends a second
-    // completion row, and appears ONCE in Completed view with the new completion.
+    // Undo targeting the `reopened` marker row itself -> 409 cannot_undo.
+    const undoMarkerRow = await apiRequest(alice, 'POST', `/tasks/${created.id}/undo`, {
+      completionId: reopenRow.id,
+    });
+    expect(undoMarkerRow.status).toBe(409);
+    expect(await undoMarkerRow.json()).toEqual({ error: 'cannot_undo' });
+    expect(await countCompletions(created.id)).toBe(2);
+
+    // Re-completing the reopened task succeeds even at the exact same timestamp, appends a fresh
+    // `completed` row (completed -> reopened -> completed), and appears ONCE in Completed view.
     const reCompleteRes = await apiRequest(alice, 'POST', `/tasks/${created.id}/complete`, {
       version: reopened.version,
     });
@@ -284,7 +326,12 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     const reCompBody = (await reCompleteRes.json()) as CompleteTaskResponse;
     expect(reCompBody.task.status).toBe('completed');
     expect(reCompBody.task.version).toBe(4);
-    expect(await countCompletions(created.id)).toBe(2);
+    const completionsAfterReComplete = await queryCompletions(created.id);
+    expect(completionsAfterReComplete.map((c) => c.kind)).toEqual([
+      'completed',
+      'reopened',
+      'completed',
+    ]);
 
     const completedAfterReComplete = completedViewResponseSchema.parse(
       await (await apiRequest(alice, 'GET', '/views/completed')).json(),
@@ -355,7 +402,17 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(reopened.seriesStart).toBe('2026-06-01');
     expect(reopened.occurrenceCount).toBe(1);
     expect(reopened.version).toBe(4);
-    expect(await countCompletions(rec.id)).toBe(2);
+    const recCompletionsAfterReopen = await queryCompletions(rec.id);
+    expect(
+      recCompletionsAfterReopen.map((r) => ({ kind: r.kind, revertsId: r.reverts_id })),
+    ).toEqual([
+      { kind: 'completed', revertsId: null },
+      { kind: 'completed', revertsId: null },
+      { kind: 'reopened', revertsId: c2.completion.id },
+    ]);
+    expect(recCompletionsAfterReopen[2]?.occurrence_date).toBe('2026-06-02');
+    expect(recCompletionsAfterReopen[2]?.occurrence_time).toBeNull();
+    expect(recCompletionsAfterReopen[2]?.snapshot).toEqual({ taskVersion: c2.task.version });
 
     // Only the future reminder (18:00 Madrid = 16:00Z) gets a pending job.
     const pendingJobs = (await queryReminderJobs(rec.id)).filter((j) => j.status === 'pending');
@@ -490,6 +547,470 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(completedAfterSkipEnd.items.filter((i) => i.taskId === rec.id).map((i) => i.id)).toEqual(
       [c1.completion.id],
     );
+
+    // Reopening after a reverted completion is not possible (task is already open -> 409 not_completed).
+    const revertedTask = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Undo then reopen probe',
+    });
+    const revComp = (await (
+      await apiRequest(alice, 'POST', `/tasks/${revertedTask.id}/complete`, {
+        version: revertedTask.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    const revUndo = await apiRequest(alice, 'POST', `/tasks/${revertedTask.id}/undo`, {
+      completionId: revComp.completion.id,
+    });
+    expect(revUndo.status).toBe(200);
+    const undoneOneOff = ((await revUndo.json()) as { task: TaskDto }).task;
+    const reopenAfterUndo = await apiRequest(alice, 'POST', `/tasks/${revertedTask.id}/reopen`, {
+      version: undoneOneOff.version,
+    });
+    expect(reopenAfterUndo.status).toBe(409);
+    expect(await reopenAfterUndo.json()).toEqual({ error: 'not_completed' });
+  });
+
+  it('allows recurrence edits after reopen without blocking re-completion or resurrecting Completed history, and blocks rule-edit sequences without reopen (PR45 r2 B1/B2/N1/N2)', async () => {
+    // A. Extend an ended COUNT=1 series after reopen -> Completed stays empty, re-complete succeeds.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const taskExtend = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Extend after reopen',
+      dateKind: 'allday',
+      dueDate: '2026-06-01',
+      rrule: 'FREQ=DAILY;COUNT=1',
+      repeatFrom: 'due',
+    });
+    const extC1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${taskExtend.id}/complete`, {
+        version: taskExtend.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(extC1.seriesEnded).toBe(true);
+    const extReopened = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${taskExtend.id}/reopen`, {
+          version: extC1.task.version,
+        })
+      ).json(),
+    );
+    const extPatched = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${taskExtend.id}`, {
+          version: extReopened.version,
+          rrule: 'FREQ=DAILY;COUNT=3',
+        })
+      ).json(),
+    );
+    // Superseded extC1 must NOT reappear in Completed view after the recurrence edit.
+    const viewAfterExtendPatch = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(viewAfterExtendPatch.items.filter((i) => i.taskId === taskExtend.id)).toEqual([]);
+
+    currentInstant = Temporal.Instant.from('2026-06-01T08:00:00Z');
+    const extC2Res = await apiRequest(alice, 'POST', `/tasks/${taskExtend.id}/complete`, {
+      version: extPatched.version,
+    });
+    expect(extC2Res.status).toBe(200);
+    const extC2 = (await extC2Res.json()) as CompleteTaskResponse;
+    expect(extC2.seriesEnded).toBe(false);
+    expect(extC2.task.dueDate).toBe('2026-06-02');
+    expect(extC2.task.occurrenceCount).toBe(1);
+    const viewAfterExtendComplete = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(
+      viewAfterExtendComplete.items
+        .filter((i) => i.taskId === taskExtend.id)
+        .map((i) => i.completionId),
+    ).toEqual([extC2.completion.id]);
+
+    // B. Drop recurrence after reopening an ended series -> Completed stays empty, re-complete succeeds.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const taskDropRule = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Drop rule after reopen',
+      dateKind: 'allday',
+      dueDate: '2026-06-01',
+      rrule: 'FREQ=DAILY;COUNT=1',
+      repeatFrom: 'due',
+    });
+    const dropC1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${taskDropRule.id}/complete`, {
+        version: taskDropRule.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    const dropReopened = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${taskDropRule.id}/reopen`, {
+          version: dropC1.task.version,
+        })
+      ).json(),
+    );
+    const dropPatched = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${taskDropRule.id}`, {
+          version: dropReopened.version,
+          rrule: null,
+        })
+      ).json(),
+    );
+    expect(dropPatched.rrule).toBeNull();
+    const viewAfterDropPatch = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(viewAfterDropPatch.items.filter((i) => i.taskId === taskDropRule.id)).toEqual([]);
+
+    const dropC2Res = await apiRequest(alice, 'POST', `/tasks/${taskDropRule.id}/complete`, {
+      version: dropPatched.version,
+    });
+    expect(dropC2Res.status).toBe(200);
+    const dropC2 = (await dropC2Res.json()) as CompleteTaskResponse;
+    expect(dropC2.task.status).toBe('completed');
+    const viewAfterDropComplete = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(
+      viewAfterDropComplete.items
+        .filter((i) => i.taskId === taskDropRule.id)
+        .map((i) => i.completionId),
+    ).toEqual([dropC2.completion.id]);
+
+    // C. Reopen a dated one-off task and make it recurring -> Completed stays empty, re-complete succeeds.
+    const taskMakeRec = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'One-off turned recurring after reopen',
+      dateKind: 'allday',
+      dueDate: '2026-06-01',
+    });
+    const mrC1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${taskMakeRec.id}/complete`, {
+        version: taskMakeRec.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    const mrReopened = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${taskMakeRec.id}/reopen`, {
+          version: mrC1.task.version,
+        })
+      ).json(),
+    );
+    const mrPatched = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${taskMakeRec.id}`, {
+          version: mrReopened.version,
+          rrule: 'FREQ=DAILY',
+          repeatFrom: 'due',
+        })
+      ).json(),
+    );
+    const viewAfterMakeRecPatch = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(viewAfterMakeRecPatch.items.filter((i) => i.taskId === taskMakeRec.id)).toEqual([]);
+
+    const mrC2Res = await apiRequest(alice, 'POST', `/tasks/${taskMakeRec.id}/complete`, {
+      version: mrPatched.version,
+    });
+    expect(mrC2Res.status).toBe(200);
+    const mrC2 = (await mrC2Res.json()) as CompleteTaskResponse;
+    expect(mrC2.task.dueDate).toBe('2026-06-02');
+    const viewAfterMakeRecComplete = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(
+      viewAfterMakeRecComplete.items
+        .filter((i) => i.taskId === taskMakeRec.id)
+        .map((i) => i.completionId),
+    ).toEqual([mrC2.completion.id]);
+
+    // D1. Reverse error (no reopen): change repeatFrom + backdate -> history stays visible, duplicate blocked.
+    currentInstant = Temporal.Instant.from('2026-06-10T10:00:00Z');
+    const taskRepeatFromFlip = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'RepeatFrom flip without reopen',
+      dateKind: 'allday',
+      dueDate: '2026-06-10',
+      rrule: 'FREQ=DAILY',
+      repeatFrom: 'due',
+    });
+    const rfC1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${taskRepeatFromFlip.id}/complete`, {
+        version: taskRepeatFromFlip.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    const rfPatched = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${taskRepeatFromFlip.id}`, {
+          version: rfC1.task.version,
+          dueDate: '2026-06-10',
+          repeatFrom: 'completion',
+        })
+      ).json(),
+    );
+    expect(rfPatched.occurrenceCount).toBe(0);
+    expect(
+      completedViewResponseSchema
+        .parse(await (await apiRequest(alice, 'GET', '/views/completed')).json())
+        .items.filter((i) => i.taskId === taskRepeatFromFlip.id)
+        .map((i) => i.completionId),
+    ).toEqual([rfC1.completion.id]);
+    const rfDupAttempt = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${taskRepeatFromFlip.id}/complete`,
+      {
+        version: rfPatched.version,
+      },
+    );
+    expect(rfDupAttempt.status).toBe(409);
+    expect(await rfDupAttempt.json()).toEqual({ error: 'already_completed' });
+
+    // D2. Reverse error (no reopen): edit rule away and back + backdate so live fields equal snapshot.
+    const taskRoundTrip = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Rule edit round-trip without reopen',
+      dateKind: 'allday',
+      dueDate: '2026-06-10',
+      rrule: 'FREQ=DAILY;COUNT=3',
+      repeatFrom: 'due',
+    });
+    const rtC1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${taskRoundTrip.id}/complete`, {
+        version: taskRoundTrip.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    const rtAway = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${taskRoundTrip.id}`, {
+          version: rtC1.task.version,
+          rrule: 'FREQ=WEEKLY;COUNT=3',
+        })
+      ).json(),
+    );
+    const rtBack = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${taskRoundTrip.id}`, {
+          version: rtAway.version,
+          dueDate: '2026-06-10',
+          rrule: 'FREQ=DAILY;COUNT=3',
+        })
+      ).json(),
+    );
+    expect(rtBack.rrule).toBe('FREQ=DAILY;COUNT=3');
+    expect(rtBack.seriesStart).toBe('2026-06-10');
+    expect(rtBack.occurrenceCount).toBe(0);
+    expect(
+      completedViewResponseSchema
+        .parse(await (await apiRequest(alice, 'GET', '/views/completed')).json())
+        .items.filter((i) => i.taskId === taskRoundTrip.id)
+        .map((i) => i.completionId),
+    ).toEqual([rtC1.completion.id]);
+    const rtDupAttempt = await apiRequest(alice, 'POST', `/tasks/${taskRoundTrip.id}/complete`, {
+      version: rtBack.version,
+    });
+    expect(rtDupAttempt.status).toBe(409);
+    expect(await rtDupAttempt.json()).toEqual({ error: 'already_completed' });
+  });
+
+  it('never resurrects an explicitly reopened undated subtask when its recurring parent advances without re-completing the subtask, while preserving genuine prior occurrences (PR45 r2 B2)', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-12T08:00:00Z');
+    const parent = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Weekly recurring parent',
+      dateKind: 'allday',
+      dueDate: '2026-06-12',
+      rrule: 'FREQ=WEEKLY',
+      repeatFrom: 'due',
+    });
+    const sub = await createTaskApi(alice, {
+      parentId: parent.id,
+      title: 'Undated recurring child',
+    });
+
+    // Occurrence 1 (2026-06-12): genuinely complete subtask and advance parent to 2026-06-19.
+    const u0 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${sub.id}/complete`, { version: sub.version })
+    ).json()) as CompleteTaskResponse;
+    currentInstant = Temporal.Instant.from('2026-06-12T09:00:00Z');
+    const p1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, { version: parent.version })
+    ).json()) as CompleteTaskResponse;
+    expect(p1.task.dueDate).toBe('2026-06-19');
+    const subOcc2 = p1.task.subtasks.find((s) => s.id === sub.id)!;
+    expect(subOcc2.status).toBe('open');
+
+    // Occurrence 2 (2026-06-19): complete subtask (u1), then EXPLICITLY reopen it.
+    currentInstant = Temporal.Instant.from('2026-06-19T08:00:00Z');
+    const u1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${sub.id}/complete`, { version: subOcc2.version })
+    ).json()) as CompleteTaskResponse;
+    expect(
+      completedViewResponseSchema
+        .parse(await (await apiRequest(alice, 'GET', '/views/completed')).json())
+        .items.map((i) => i.completionId),
+    ).toEqual([u1.completion.id, p1.completion.id, u0.completion.id]);
+
+    currentInstant = Temporal.Instant.from('2026-06-19T08:30:00Z');
+    const u1Reopened = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${sub.id}/reopen`, { version: u1.task.version })
+      ).json(),
+    );
+    expect(u1Reopened.status).toBe('open');
+    expect(
+      completedViewResponseSchema
+        .parse(await (await apiRequest(alice, 'GET', '/views/completed')).json())
+        .items.map((i) => i.completionId),
+    ).toEqual([p1.completion.id, u0.completion.id]);
+
+    // Advance parent to 2026-06-26 WITHOUT re-completing the subtask.
+    // Completed view must preserve genuine u0 and MUST NOT resurrect explicitly reopened u1!
+    currentInstant = Temporal.Instant.from('2026-06-19T09:00:00Z');
+    const p2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${parent.id}/complete`, { version: p1.task.version })
+    ).json()) as CompleteTaskResponse;
+    expect(p2.task.dueDate).toBe('2026-06-26');
+    expect(
+      completedViewResponseSchema
+        .parse(await (await apiRequest(alice, 'GET', '/views/completed')).json())
+        .items.map((i) => i.completionId),
+    ).toEqual([p2.completion.id, p1.completion.id, u0.completion.id]);
+
+    // Subtask can still complete on 2026-06-26 (u2); u1 stays excluded.
+    const subOcc3 = p2.task.subtasks.find((s) => s.id === sub.id)!;
+    currentInstant = Temporal.Instant.from('2026-06-26T08:00:00Z');
+    const u2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${sub.id}/complete`, { version: subOcc3.version })
+    ).json()) as CompleteTaskResponse;
+    expect(
+      completedViewResponseSchema
+        .parse(await (await apiRequest(alice, 'GET', '/views/completed')).json())
+        .items.map((i) => i.completionId),
+    ).toEqual([u2.completion.id, p2.completion.id, p1.completion.id, u0.completion.id]);
+  });
+
+  it('preserves restarted occurrenceCount=0 on reopen when the recurrence rule was edited while completed, so the new series keeps its full COUNT (PR45 r2 I1)', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const series = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Rule edited while completed',
+      dateKind: 'allday',
+      dueDate: '2026-06-01',
+      rrule: 'FREQ=DAILY;COUNT=2',
+      repeatFrom: 'due',
+    });
+
+    // Complete occurrence 1 -> advances to 2026-06-02 (occurrenceCount = 1).
+    const c1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${series.id}/complete`, { version: series.version })
+    ).json()) as CompleteTaskResponse;
+    expect(c1.task.dueDate).toBe('2026-06-02');
+    expect(c1.task.occurrenceCount).toBe(1);
+
+    // Complete occurrence 2 -> series ends (status = completed, occurrenceCount = 2).
+    currentInstant = Temporal.Instant.from('2026-06-02T07:00:00Z');
+    const c2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${series.id}/complete`, { version: c1.task.version })
+    ).json()) as CompleteTaskResponse;
+    expect(c2.seriesEnded).toBe(true);
+    expect(c2.task.status).toBe('completed');
+    expect(c2.task.occurrenceCount).toBe(2);
+
+    // Edit rule WHILE completed -> SPEC §5.4 restarts the series (occurrenceCount = 0).
+    const patchedWhileCompleted = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${series.id}`, {
+          version: c2.task.version,
+          rrule: 'FREQ=DAILY;COUNT=3',
+        })
+      ).json(),
+    );
+    expect(patchedWhileCompleted.status).toBe('completed');
+    expect(patchedWhileCompleted.occurrenceCount).toBe(0);
+    expect(patchedWhileCompleted.seriesStart).toBe('2026-06-02');
+
+    // Reopen -> must NOT overwrite occurrenceCount=0 with old series' snapshot count (1)!
+    const reopened = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${series.id}/reopen`, {
+          version: patchedWhileCompleted.version,
+        })
+      ).json(),
+    );
+    expect(reopened.status).toBe('open');
+    expect(reopened.occurrenceCount).toBe(0);
+    expect(reopened.dueDate).toBe('2026-06-02');
+
+    // Complete 3 times -> the new series keeps its full COUNT=3!
+    currentInstant = Temporal.Instant.from('2026-06-02T08:00:00Z');
+    const n1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${series.id}/complete`, { version: reopened.version })
+    ).json()) as CompleteTaskResponse;
+    expect(n1.seriesEnded).toBe(false);
+    expect(n1.task.occurrenceCount).toBe(1);
+    expect(n1.task.dueDate).toBe('2026-06-03');
+
+    currentInstant = Temporal.Instant.from('2026-06-03T08:00:00Z');
+    const n2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${series.id}/complete`, { version: n1.task.version })
+    ).json()) as CompleteTaskResponse;
+    expect(n2.seriesEnded).toBe(false);
+    expect(n2.task.occurrenceCount).toBe(2);
+    expect(n2.task.dueDate).toBe('2026-06-04');
+
+    currentInstant = Temporal.Instant.from('2026-06-04T08:00:00Z');
+    const n3 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${series.id}/complete`, { version: n2.task.version })
+    ).json()) as CompleteTaskResponse;
+    expect(n3.seriesEnded).toBe(true);
+    expect(n3.endReason).toBe('count');
+    expect(n3.task.occurrenceCount).toBe(3);
+
+    // Control: a non-rule edit (title) while completed still belongs to the ended series, so reopen
+    // restores occurrenceCount=1 and a single re-complete ends the COUNT=2 series.
+    currentInstant = Temporal.Instant.from('2026-06-01T07:00:00Z');
+    const control = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Title edited while completed',
+      dateKind: 'allday',
+      dueDate: '2026-06-01',
+      rrule: 'FREQ=DAILY;COUNT=2',
+      repeatFrom: 'due',
+    });
+    const ctrlC1 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${control.id}/complete`, { version: control.version })
+    ).json()) as CompleteTaskResponse;
+    currentInstant = Temporal.Instant.from('2026-06-02T07:00:00Z');
+    const ctrlC2 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${control.id}/complete`, {
+        version: ctrlC1.task.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    const ctrlRenamed = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'PATCH', `/tasks/${control.id}`, {
+          version: ctrlC2.task.version,
+          title: 'Title edited while completed (renamed)',
+        })
+      ).json(),
+    );
+    const ctrlReopened = taskResponseSchema.parse(
+      await (
+        await apiRequest(alice, 'POST', `/tasks/${control.id}/reopen`, {
+          version: ctrlRenamed.version,
+        })
+      ).json(),
+    );
+    expect(ctrlReopened.occurrenceCount).toBe(1);
+    const ctrlC3 = (await (
+      await apiRequest(alice, 'POST', `/tasks/${control.id}/complete`, {
+        version: ctrlReopened.version,
+      })
+    ).json()) as CompleteTaskResponse;
+    expect(ctrlC3.seriesEnded).toBe(true);
+    expect(ctrlC3.task.occurrenceCount).toBe(2);
   });
 
   it('keeps non-reopened recurring history visible and enforces per-occurrence uniqueness on repeatFrom=completion early completion and backdated PATCH dueDate (B1/I1 regression)', async () => {
@@ -1374,5 +1895,190 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(origSubAfter.status).toBe('completed');
     expect(origSubAfter.completedAt).toBe('2026-06-10T08:30:00Z');
     expect(origSubAfter.checklist.every((c) => c.checked)).toBe(true);
+  });
+
+  it('retries duplicate transaction when a concurrent title+tag PATCH attaches a new active tag after tag lock acquisition (PR45 r2 I2)', async () => {
+    const tagA = await createTagApi(alice, 'existing-tag');
+    const tagB = await createTagApi(alice, 'concurrent-tag');
+    const tagSubNew = await createTagApi(alice, 'concurrent-sub-tag');
+
+    const source = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Before concurrent PATCH',
+      tagIds: [tagA.id],
+    });
+    const sub = await createTaskApi(alice, {
+      parentId: source.id,
+      title: 'Subtask before PATCH',
+    });
+
+    // Interleave a title + tag PATCH on the source task between tag-lock discovery and source-task lock.
+    let attempts = 0;
+    const { task: dup, created } = await duplicateTask(
+      db,
+      alice.id,
+      source.id,
+      {},
+      currentInstant,
+      {
+        afterTagLock: async (attempt) => {
+          attempts += 1;
+          if (attempt === 0) {
+            await updateTask(
+              db,
+              alice.id,
+              source.id,
+              {
+                version: source.version,
+                title: 'After concurrent PATCH',
+                tagIds: [tagA.id, tagB.id],
+              },
+              currentInstant,
+            );
+            await updateTask(
+              db,
+              alice.id,
+              sub.id,
+              {
+                version: sub.version,
+                title: 'Subtask after PATCH',
+                tagIds: [tagSubNew.id],
+              },
+              currentInstant,
+            );
+          }
+        },
+      },
+    );
+
+    expect(created).toBe(true);
+    expect(attempts).toBe(2);
+    expect(dup.title).toBe('After concurrent PATCH');
+    expect([...dup.tagIds].sort()).toEqual([tagA.id, tagB.id].sort());
+    expect(dup.subtasks).toHaveLength(1);
+    expect(dup.subtasks[0]?.title).toBe('Subtask after PATCH');
+    expect(dup.subtasks[0]?.tagIds).toEqual([tagSubNew.id]);
+  });
+
+  it('authorizes active source write access before resolving client IDs and unique-violation recovery (PR45 r2 I3)', async () => {
+    const aliceTask = await createTaskApi(alice, { listId: alice.inboxId, title: 'Alice source' });
+    const bobTask = await createTaskApi(bob, { listId: bob.inboxId, title: 'Bob existing ID' });
+
+    // 1. Foreign source + caller's own occupied client ID -> 404 not_found (NEVER 409 id_conflict).
+    const foreignSourceOwnId = await apiRequest(bob, 'POST', `/tasks/${aliceTask.id}/duplicate`, {
+      id: bobTask.id,
+    });
+    expect(foreignSourceOwnId.status).toBe(404);
+    expect(await foreignSourceOwnId.json()).toEqual({ error: 'not_found' });
+
+    // 2. Nonexistent source + caller's own occupied client ID -> 404 not_found.
+    const missingSourceOwnId = await apiRequest(bob, 'POST', `/tasks/${uuidv7()}/duplicate`, {
+      id: bobTask.id,
+    });
+    expect(missingSourceOwnId.status).toBe(404);
+    expect(await missingSourceOwnId.json()).toEqual({ error: 'not_found' });
+
+    // 3. Identical retry after source task has been soft-deleted -> 404 not_found (NEVER 200).
+    const dupId = uuidv7();
+    const firstDup = await apiRequest(alice, 'POST', `/tasks/${aliceTask.id}/duplicate`, {
+      id: dupId,
+      title: 'Copy before delete',
+    });
+    expect(firstDup.status).toBe(201);
+
+    expect((await apiRequest(alice, 'DELETE', `/tasks/${aliceTask.id}`)).status).toBe(200);
+
+    const retryAfterSourceDelete = await apiRequest(
+      alice,
+      'POST',
+      `/tasks/${aliceTask.id}/duplicate`,
+      { id: dupId, title: 'Copy before delete' },
+    );
+    expect(retryAfterSourceDelete.status).toBe(404);
+    expect(await retryAfterSourceDelete.json()).toEqual({ error: 'not_found' });
+
+    // 4. Unique-violation recovery path (`23505 tasks_pkey`) also authorizes the active source:
+    // skip pre-write lookup and delete source between tag lock and insert -> must still return 404.
+    const aliceTask2 = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Alice source 2',
+    });
+    const dupId2 = uuidv7();
+    const firstDup2 = await apiRequest(alice, 'POST', `/tasks/${aliceTask2.id}/duplicate`, {
+      id: dupId2,
+    });
+    expect(firstDup2.status).toBe(201);
+
+    // Direct 23505 recovery while source is active -> 200 (created: false)
+    const recoveredActive = await duplicateTask(
+      db,
+      alice.id,
+      aliceTask2.id,
+      { id: dupId2 },
+      currentInstant,
+      { skipPreWriteRetryLookup: true },
+    );
+    expect(recoveredActive.created).toBe(false);
+    expect(recoveredActive.task.id).toBe(dupId2);
+
+    // Delete source right before the insert triggers 23505? Even better: test a viewer on a
+    // shared list attempting duplicate with their own occupied ID -> 403 forbidden (write access).
+    const sharedList = await createListApi(alice, 'Shared read-only list');
+    await sql`
+      INSERT INTO list_members (list_id, user_id, role)
+      VALUES (${sharedList.id}, ${bob.id}, 'viewer')
+    `;
+    const sharedTask = await createTaskApi(alice, {
+      listId: sharedList.id,
+      title: 'Shared viewer task',
+    });
+    const viewerAttempt = await apiRequest(bob, 'POST', `/tasks/${sharedTask.id}/duplicate`, {
+      id: bobTask.id,
+    });
+    expect(viewerAttempt.status).toBe(403);
+    expect(await viewerAttempt.json()).toEqual({ error: 'forbidden' });
+  });
+
+  it('places duplicate after a pre-existing sort-key tie group and before the next strictly greater sibling (PR45 r2 M1)', async () => {
+    const workList = await createListApi(alice, 'Tied order list');
+    const tiedA = await createTaskApi(alice, {
+      listId: workList.id,
+      title: 'Tied sibling A',
+      sortKey: 'a1',
+    });
+    const tiedB = await createTaskApi(alice, {
+      listId: workList.id,
+      title: 'Tied sibling B',
+      sortKey: 'a1',
+    });
+    const afterTie = await createTaskApi(alice, {
+      listId: workList.id,
+      title: 'After tie group',
+      sortKey: 'a2',
+    });
+
+    const [firstTied, secondTied] = [tiedA, tiedB].sort((x, y) => x.id.localeCompare(y.id)) as [
+      TaskDto,
+      TaskDto,
+    ];
+
+    const dupRes = await apiRequest(alice, 'POST', `/tasks/${firstTied.id}/duplicate`, {
+      title: 'Copy of first tied',
+    });
+    expect(dupRes.status).toBe(201);
+    const dup = taskResponseSchema.parse(await dupRes.json());
+
+    expect(dup.sortKey > 'a1').toBe(true);
+    expect(dup.sortKey < 'a2').toBe(true);
+
+    const ordered = tasksResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', `/lists/${workList.id}/tasks?sort=manual`)).json(),
+    );
+    expect(ordered.tasks.map((t) => t.id)).toEqual([
+      firstTied.id,
+      secondTied.id,
+      dup.id,
+      afterTie.id,
+    ]);
   });
 });

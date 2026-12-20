@@ -1004,6 +1004,16 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
         expect(foreignSource.status).toBe(404);
         expect(foreignSource.json).toEqual({ error: 'not_found' });
 
+        // Foreign source combined with Bob's own occupied client ID must still return 404
+        // (never 409 id_conflict): active source write access is authorized before ID resolution.
+        const foreignSourceWithOwnId = await request(
+          'POST',
+          `/api/v1/tasks/${fixture.aliceOpenTask.id}/duplicate`,
+          { body: { id: fixture.bobTask.id } },
+        );
+        expect(foreignSourceWithOwnId.status).toBe(404);
+        expect(foreignSourceWithOwnId.json).toEqual({ error: 'not_found' });
+
         // Bob supplying Alice's task ID as the client idempotency ID on Bob's own task must return
         // 404 (never 409 id_conflict or 500) and leave both Alice's and Bob's tasks untouched.
         const foreignClientId = await request(
