@@ -208,6 +208,11 @@ try {
       const match = page.getByRole('dialog').getByRole('button', { name: /Review draft Roadmap/ });
       await expect(match).toBeVisible();
       await audit('Search results');
+      await match.press('Shift+F10');
+      await expect(page.getByRole('menuitem', { name: 'Due date' })).toBeFocused();
+      await audit('Search result context menu');
+      await page.keyboard.press('Escape');
+      await expect(match).toBeFocused();
       if (process.env.SEARCH_SCREENSHOTS && (width !== 390 || theme === 'light')) {
         const name = width === 390 ? 'mobile' : 'desktop-' + theme;
         await page.screenshot({

@@ -3392,3 +3392,29 @@ it('opens the calendar and subtask editor, copies a deep link and duplicates the
   expect([path, method]).toEqual([taskPath + '/duplicate', 'POST']);
   expect(body.id).toMatch(/^[a-f0-9-]{36}$/);
 });
+
+it.each(['Delete', 'Complete', 'Reopen'])('uses the task context menu to %s', async (action) => {
+  await workspace([{ ...task, status: action === 'Reopen' ? 'completed' : 'open' }]);
+  const response =
+    action === 'Delete'
+      ? { id: task.id, version: 2, deletedAt: stamp }
+      : action === 'Complete'
+        ? {
+            task: { ...task, status: 'completed', version: 2 },
+            completion: event,
+            seriesEnded: false,
+          }
+        : { ...task, version: 2 };
+  mutations.mockReturnValue(Response.json(response));
+  fireEvent.keyDown(screen.getByRole('button', { name: task.title }), { key: 'ContextMenu' });
+  fireEvent.click(screen.getByRole('menuitem', { name: action }));
+  expect(mutations.mock.calls).toEqual([
+    [
+      taskPath + (action === 'Delete' ? '' : '/' + action.toLowerCase()),
+      action === 'Delete' ? 'DELETE' : 'POST',
+      { version: 1 },
+    ],
+  ]);
+  if (action !== 'Reopen')
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeVisible();
+});
