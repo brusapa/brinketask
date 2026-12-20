@@ -28,6 +28,8 @@ Critical = auth, permissions, recurrence, reminders, migrations, NixOS (two revi
 | T19a | Reopen + duplicate task endpoints | - | Gemini | yes (reminders) | SPEC 5.2, 5.5 | - |
 | T20 | HTTP security headers (CSP, frame-ancestors, nosniff, COOP, Permissions-Policy) | - | Gemini | yes (security) | SPEC 4, 6 | - |
 | T21 | Installable PWA (manifest, icons, theme-color) | T20 | GPT | no | SPEC 5.6, 5.8 | - |
+| T22a | Visual fidelity pass to the approved prototype: sidebar (icons, counts, footer), view header, task rows (priority checkboxes, meta chips, relative dates), screenshot bugs | T19b | GPT | no | SPEC 5.7, 5.8; gemini-a-v2 | - |
+| T22b | Visual fidelity pass: task detail panel (header bar, sections, chips, inline snooze) | T22a | GPT | no | SPEC 5.8; gemini-a-v2 | - |
 | T19b | Task context menu (right click, ..., Shift+F10), list/folder right click, multi-select + bulk actions | T18, T19a | GPT | no | prototype gemini-a-v2 items 4-6 | - |
 
 Also: the very first small PR (#22, test env VAPID keys + smoke assertion) is a prerequisite for manual push checks.
