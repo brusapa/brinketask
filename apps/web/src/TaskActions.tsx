@@ -1,0 +1,281 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ListDto, Me, TagDto, TaskDto, UpdateTaskInput } from '@brinketask/core';
+import { ActionMenu, type MenuAnchor, type MenuItem } from './ActionMenu';
+import { CalendarField } from './CalendarField';
+import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog';
+import { Button } from './components/ui/button';
+import type { Notice } from './Notices';
+import * as api from './api/tasks';
+
+type Undo = () => Promise<unknown>;
+type Operation = (row: TaskDto) => Promise<Undo>;
+type Patch = Omit<UpdateTaskInput, 'version'>;
+
+export async function collectBatch<T>(work: (() => Promise<T>)[]) {
+  const values: T[] = [];
+  let failed = 0;
+  let conflict = false;
+  // Serialize parent/child mutations and keep processing independent conflicts.
+  for (const apply of work) {
+    try {
+      values.push(await apply());
+    } catch (error) {
+      if (error instanceof api.ApiError && error.kind === 'unauthenticated') throw error;
+      conflict ||= error instanceof api.ApiError && error.kind === 'version_conflict';
+      failed++;
+    }
+  }
+  return { values, failed, conflict };
+}
+
+function edit(make: (row: TaskDto) => [Patch, Patch]): Operation {
+  return async (row) => {
+    const [change, restore] = make(row);
+    const saved = await api.patch(row.id, { ...change, version: row.version });
+    return () => api.patch(row.id, { ...restore, version: saved.version });
+  };
+}
+
+export type TaskMenuState = { rows: TaskDto[]; anchor: MenuAnchor; bulk: boolean };
+export function TaskActions({
+  state,
+  close,
+  lists,
+  tags,
+  profile,
+  run,
+  changed,
+  notify,
+  addChild,
+  complete,
+}: {
+  state: TaskMenuState;
+  close: () => void;
+  lists: ListDto[];
+  tags: TagDto[];
+  profile: Me;
+  run: (action: () => Promise<void>, id?: string) => void;
+  changed: () => void;
+  notify: (notice: Notice) => void;
+  addChild: (row: TaskDto) => void;
+  complete: (row: TaskDto) => void;
+}) {
+  const { t } = useTranslation();
+  const { rows, anchor, bulk } = state;
+  const row = rows[0]!;
+  const [dialog, setDialog] = useState<'date' | 'complete'>();
+  const [picked, pick] = useState(row.dueDate ?? '');
+  function batch(operation: Operation) {
+    close();
+    run(async () => {
+      const result = await collectBatch(rows.map((task) => () => operation(task)));
+      changed();
+      const summary = (success: number, failed: number, conflict: boolean) =>
+        t('menu.summary', { success, failed }) +
+        (conflict ? ' ' + t('errors.version_conflict') : '');
+      notify({
+        text: summary(result.values.length, result.failed, result.conflict),
+        error: !!result.failed,
+        duration: 10000,
+        ...(result.values.length && {
+          undo: () =>
+            run(async () => {
+              const undone = await collectBatch(result.values.slice().reverse());
+              changed();
+              notify({
+                text: summary(undone.values.length, undone.failed, undone.conflict),
+                error: !!undone.failed,
+                duration: 5000,
+              });
+            }),
+        }),
+      });
+    });
+  }
+  function date(value: string | null) {
+    batch(
+      edit((task) => {
+        if (value)
+          return [
+            { dueDate: value, dateKind: task.dateKind === 'none' ? 'allday' : task.dateKind },
+            { dueDate: task.dueDate, dateKind: task.dateKind },
+          ];
+        return [
+          { dateKind: 'none', rrule: null, repeatFrom: null },
+          {
+            dateKind: task.dateKind,
+            dueDate: task.dueDate,
+            dueTime: task.dueTime,
+            timeZone: task.timeZone,
+            rrule: task.rrule,
+            repeatFrom: task.repeatFrom,
+            reminders: task.reminders.map((r) =>
+              r.kind === 'offset'
+                ? { kind: 'offset', offsetMinutes: r.offsetMinutes! }
+                : {
+                    kind: 'allday',
+                    daysBefore: r.daysBefore!,
+                    atTime: r.atTime?.slice(0, 5) ?? null,
+                  },
+            ),
+          },
+        ];
+      }),
+    );
+  }
+  function completeBatch(children?: boolean) {
+    batch(async (task) => {
+      const result = await api.complete(task.id, task.version, children);
+      return () => api.undo(task.id, result.completion.id);
+    });
+  }
+  const today = Temporal.Now.plainDateISO(profile.timeZone);
+  const items: MenuItem[] = [
+    {
+      label: t('views.date'),
+      children: [
+        { label: t('views.today'), action: () => date(today.toString()) },
+        { label: t('views.tomorrow'), action: () => date(today.add({ days: 1 }).toString()) },
+        {
+          label: t('menu.nextWeek'),
+          action: () => date(today.add({ days: 8 - today.dayOfWeek }).toString()),
+        },
+        { label: t('menu.noDate'), action: () => date(null) },
+        { label: t('menu.pick'), keepOpen: true, action: () => setDialog('date') },
+      ],
+    },
+    {
+      label: t('detail.priority'),
+      children: ([0, 1, 3, 5] as const).map((priority) => ({
+        label: t(`priority.p${priority}`),
+        action: () => batch(edit((task) => [{ priority }, { priority: task.priority }])),
+      })),
+    },
+    {
+      label: t('org.move'),
+      disabled: rows.some((task) => task.parentId !== null),
+      children: lists.map((list) => ({
+        label: list.name,
+        disabled: rows.every((task) => task.listId === list.id),
+        action: () =>
+          batch(
+            edit((task) => [{ listId: list.id }, { listId: task.listId, sortKey: task.sortKey }]),
+          ),
+      })),
+    },
+    {
+      label: t('org.tags'),
+      disabled: !tags.length,
+      children: tags.flatMap((tag) => {
+        const checked = rows.every((task) => task.tagIds.includes(tag.id));
+        return (bulk ? [true, false] : [!checked]).map((add) => ({
+          label: bulk ? t(add ? 'menu.addTag' : 'menu.removeTag', { name: tag.name }) : tag.name,
+          ...(!bulk && { checked }),
+          action: () =>
+            batch(
+              edit((task) => [
+                {
+                  tagIds: add
+                    ? [...new Set([...task.tagIds, tag.id])]
+                    : task.tagIds.filter((id) => id !== tag.id),
+                },
+                { tagIds: task.tagIds },
+              ]),
+            ),
+        }));
+      }),
+    },
+    ...(!bulk
+      ? [
+          { label: t('parts.addChild'), disabled: !!row.parentId, action: () => addChild(row) },
+          {
+            label: t('menu.duplicate'),
+            action: () =>
+              run(async () => {
+                await api.duplicate(row.id, api.newTaskId());
+                changed();
+              }, row.id),
+          },
+          {
+            label: t('menu.copy'),
+            action: () =>
+              run(async () => {
+                await navigator.clipboard.writeText(
+                  new URL('/tasks/' + row.id, location.origin).href,
+                );
+                notify({ text: t('menu.copied'), duration: 3000 });
+              }),
+          },
+        ]
+      : []),
+    {
+      keepOpen: bulk,
+      label: t(!bulk && row.status === 'completed' ? 'menu.reopen' : 'report.complete'),
+      action: () => {
+        if (!bulk && row.status === 'completed')
+          run(async () => {
+            await api.reopen(row.id, row.version);
+            changed();
+          }, row.id);
+        else if (!bulk) complete(row);
+        else if (
+          rows.some((task) => !task.rrule && task.subtasks.some((child) => child.status === 'open'))
+        )
+          setDialog('complete');
+        else completeBatch();
+      },
+    },
+    {
+      label: t('org.delete'),
+      danger: true,
+      action: () =>
+        batch(async (task) => {
+          const deleted = await api.remove(task.id, task.version);
+          return () => api.restore(task.id, deleted.version);
+        }),
+    },
+  ];
+  if (dialog)
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
+      >
+        <DialogContent
+          aria-describedby={undefined}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            anchor.trigger.focus();
+          }}
+        >
+          <DialogTitle>{t(dialog === 'date' ? 'views.date' : 'actions.prompt')}</DialogTitle>
+          {dialog === 'date' ? (
+            <>
+              <CalendarField
+                initiallyOpen
+                label={t('views.date')}
+                profile={profile}
+                value={picked}
+                change={pick}
+              />
+              <Button disabled={!picked} onClick={() => date(picked)}>
+                {t('detail.save')}
+              </Button>
+            </>
+          ) : (
+            <>
+              {[true, false].map((value) => (
+                <Button key={String(value)} onClick={() => completeBatch(value)}>
+                  {t(value ? 'actions.yes' : 'actions.no')}
+                </Button>
+              ))}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    );
+  return <ActionMenu anchor={anchor} items={items} label={t('menu.actions')} close={close} />;
+}

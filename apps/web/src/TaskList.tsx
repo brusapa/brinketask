@@ -1,3 +1,4 @@
+import { TaskActions, type TaskMenuState } from './TaskActions';
 import { OrderMenu } from './OrderMenu';
 import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
 import {
@@ -337,6 +338,107 @@ export function TaskList({
     [drag],
   );
   const [marked, setMarked] = useState<string[]>([]);
+  const [menu, setMenu] = useState<TaskMenuState>();
+  const anchorId = useRef<string>(undefined);
+  function openMenu(
+    tasks: TaskDto[],
+    trigger: HTMLElement,
+    bulk = false,
+    point?: { clientX: number; clientY: number },
+  ) {
+    if (busy || !tasks.length) return;
+    const rect = trigger.getBoundingClientRect();
+    setMenu({
+      rows: tasks,
+      bulk,
+      anchor: { trigger, x: point?.clientX ?? rect.left, y: point?.clientY ?? rect.bottom },
+    });
+  }
+  function rowEvents(task: TaskDto, visible: TaskDto[]): React.HTMLAttributes<HTMLElement> {
+    const trigger = (el: HTMLElement) =>
+      el.querySelector<HTMLButtonElement>('[data-task-actions]')!;
+    return {
+      onContextMenu: (e) => {
+        e.preventDefault();
+        openMenu([task], trigger(e.currentTarget), false, e);
+      },
+      onKeyDownCapture: (e) => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          e.preventDefault();
+          openMenu([task], trigger(e.currentTarget));
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          setMarked(visible.map((r) => r.id));
+        } else if (e.key === 'Escape' && marked.length) {
+          e.stopPropagation();
+          setMarked([]);
+        }
+      },
+      onClickCapture: (e) => {
+        if (!(e.target instanceof Element) || !e.target.closest('[data-task-title]')) return;
+        if (e.shiftKey || e.metaKey || e.ctrlKey) {
+          e.stopPropagation();
+          if (e.shiftKey) {
+            const start = visible.findIndex((r) => r.id === anchorId.current);
+            const end = visible.findIndex((r) => r.id === task.id);
+            setMarked(
+              visible
+                .slice(Math.min(start < 0 ? end : start, end), Math.max(start, end) + 1)
+                .map((r) => r.id),
+            );
+          } else {
+            anchorId.current = task.id;
+            setMarked((ids) =>
+              ids.includes(task.id) ? ids.filter((id) => id !== task.id) : [...ids, task.id],
+            );
+          }
+        } else {
+          anchorId.current = task.id;
+          setMarked([]);
+        }
+      },
+    };
+  }
+  function menuButton(task: TaskDto) {
+    return (
+      <Button
+        data-task-actions
+        variant="ghost"
+        size="icon"
+        aria-label={t('menu.actions')}
+        aria-haspopup="menu"
+        disabled={busy}
+        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
+        onClick={(e) => openMenu([task], e.currentTarget)}
+      >
+        …
+      </Button>
+    );
+  }
+  function selectionBar(visible: TaskDto[]) {
+    const tasks = visible.filter((task) => marked.includes(task.id));
+    if (!tasks.length) return null;
+    return (
+      <div
+        className="flex items-center gap-2 rounded border bg-card p-2"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setMarked([]);
+        }}
+      >
+        {t('menu.selected', { count: tasks.length })}
+        <Button
+          aria-haspopup="menu"
+          disabled={busy}
+          onClick={(e) => openMenu(tasks, e.currentTarget, true)}
+        >
+          {t('menu.bulk')}
+        </Button>
+        <Button variant="ghost" onClick={() => setMarked([])}>
+          {t('menu.clear')}
+        </Button>
+      </div>
+    );
+  }
   function focusAfterRowMove(id: string) {
     const index = visibleRows.findIndex((entry) => entry.id === id);
     const neighbors = [...visibleRows.slice(index + 1), ...visibleRows.slice(0, index).reverse()];
@@ -387,13 +489,9 @@ export function TaskList({
             replace(after);
           } catch (error) {
             if (error instanceof api.ApiError && error.kind === 'unauthenticated') throw error;
-            if (!moved.length) {
-              invalidate();
-              throw error;
-            }
             failed = true;
             invalidate();
-            break;
+            if (tasks.length === 1) throw error;
           }
         }
         setMarked([]);
@@ -547,6 +645,10 @@ export function TaskList({
     if (search)
       return (
         <Search
+          rowEvents={rowEvents}
+          menuButton={menuButton}
+          selectionBar={selectionBar}
+          marked={marked}
           profile={profile}
           revision={revision}
           busy={busy}
@@ -565,6 +667,7 @@ export function TaskList({
           {heading}
         </h1>
         {zoneNotice}
+        {selectionBar(visibleRows)}
         <label className="my-3 flex items-center gap-2">
           {t('views.sort')}
           <NativeSelect
@@ -662,8 +765,9 @@ export function TaskList({
                                   },
                                 },
                           )}
+                          {...rowEvents(row, visibleRows)}
                           data-marked={marked.includes(row.id) || undefined}
-                          className="data-[marked]:bg-primary/15 flex items-center gap-3 border-b px-2 has-[button[aria-current]]:bg-primary/10"
+                          className="group data-[marked]:bg-primary/15 flex items-center gap-3 border-b px-2 has-[button[aria-current]]:bg-primary/10"
                           key={row.id}
                         >
                           <Checkbox
@@ -695,18 +799,8 @@ export function TaskList({
                                 ];
                               if (next) document.getElementById('task-' + next.id)?.focus();
                             }}
-                            onClick={(event) => {
-                              if ((event.ctrlKey || event.metaKey) && !row.parentId) {
-                                setMarked((ids) =>
-                                  ids.includes(row.id)
-                                    ? ids.filter((id) => id !== row.id)
-                                    : [...ids, row.id],
-                                );
-                              } else {
-                                setMarked([]);
-                                select(row.id);
-                              }
-                            }}
+                            data-task-title
+                            onClick={() => select(row.id)}
                           >
                             <span>
                               {row.title}
@@ -738,6 +832,7 @@ export function TaskList({
                               </small>
                             )}
                           </Button>
+                          {menuButton(row)}
                           {!row.parentId && (
                             <OrderMenu
                               name={row.title}
@@ -799,6 +894,30 @@ export function TaskList({
   return (
     <>
       {renderList()}
+      {menu && (
+        <TaskActions
+          state={menu}
+          close={() => setMenu(undefined)}
+          lists={lists}
+          tags={tags}
+          profile={profile}
+          run={run}
+          changed={() => {
+            setMarked([]);
+            invalidate();
+          }}
+          notify={notify}
+          complete={requestCompletion}
+          addChild={(task) => {
+            linkedId.current = task.id;
+            setLinkedTask(task);
+            select(task.id);
+            requestAnimationFrame(() =>
+              document.querySelector<HTMLInputElement>('[data-add-child]')?.focus(),
+            );
+          }}
+        />
+      )}
       <Dialog
         open={!!prompt}
         onOpenChange={(open) => {

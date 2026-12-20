@@ -346,5 +346,21 @@
     "addItem": "Add checklist item",
     "addChild": "Add subtask",
     "reminders": "{count, plural, one {# reminder} other {# reminders}}"
+  },
+  "menu": {
+    "nextWeek": "Next week",
+    "noDate": "No date",
+    "pick": "Pick…",
+    "duplicate": "Duplicate",
+    "copy": "Copy link",
+    "copied": "Task link copied",
+    "reopen": "Reopen",
+    "actions": "Task actions",
+    "selected": "{count} selected",
+    "bulk": "Selection actions",
+    "clear": "Clear selection",
+    "addTag": "Add {name}",
+    "removeTag": "Remove {name}",
+    "summary": "{success} succeeded, {failed} failed."
   }
 }

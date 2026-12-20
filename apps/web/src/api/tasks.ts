@@ -167,3 +167,6 @@ export async function checklist(
     taskVersion: task.version,
   });
 }
+
+export const duplicate = (id: string, copyId: string) =>
+  request(path(id) + '/duplicate', taskResponseSchema, 'POST', { id: copyId });

@@ -7,12 +7,14 @@ import { Input } from './components/ui/input';
 import { dateLabel } from './view-format';
 
 export function CalendarField({
+  initiallyOpen = false,
   name,
   label,
   value,
   profile,
   change,
 }: {
+  initiallyOpen?: boolean;
   name?: string;
   label: string;
   value: string;
@@ -20,7 +22,11 @@ export function CalendarField({
   change: (value: string) => void;
 }) {
   const { t } = useTranslation();
-  const [activeDate, setActiveDate] = useState<Temporal.PlainDate>();
+  const [activeDate, setActiveDate] = useState<Temporal.PlainDate | undefined>(() =>
+    initiallyOpen
+      ? Temporal.PlainDate.from(value || Temporal.Now.plainDateISO(profile.timeZone))
+      : undefined,
+  );
   const month = activeDate?.with({ day: 1 });
   const [editing, setEditing] = useState<{ text: string; iso: string }>();
   const toggle = useRef<HTMLButtonElement>(null);

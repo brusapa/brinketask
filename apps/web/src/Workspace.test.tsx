@@ -3262,3 +3262,58 @@ it.each([
   ]);
   expect(input).toHaveValue('');
 });
+
+it('navigates the task menu and restores focus after a submenu', async () => {
+  await workspace();
+  const title = await screen.findByRole('button', { name: task.title });
+  fireEvent.keyDown(title, { key: 'F10', shiftKey: true });
+  const first = screen.getByRole('menuitem', { name: 'Due date' });
+  expect(first).toHaveFocus();
+  fireEvent.keyDown(first, { key: 'End' });
+  expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+  fireEvent.keyDown(first, { key: 'ArrowRight' });
+  expect(screen.getByRole('menuitem', { name: 'Today' })).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+  expect(screen.getByRole('menuitem', { name: 'Tomorrow' })).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(screen.getByRole('button', { name: 'Task actions' })).toHaveFocus();
+});
+
+it('ranges across visible rows and undoes successful edits around a conflict', async () => {
+  const rows = [
+    task,
+    { ...task, id: eventId, title: 'Outline' },
+    { ...task, id: profileId, title: 'Publish' },
+  ];
+  await workspace(rows);
+  const title = await screen.findByRole('button', { name: task.title });
+  const last = screen.getByRole('button', { name: 'Publish' });
+  fireEvent.click(title, { metaKey: true });
+  fireEvent.click(last, { shiftKey: true });
+  expect(screen.getByText('3 selected')).toBeVisible();
+  fireEvent.click(last, { ctrlKey: true });
+  expect(screen.getByText('2 selected')).toBeVisible();
+  fireEvent.keyDown(last, { key: 'Escape' });
+  expect(screen.queryByText('2 selected')).toBeNull();
+  fireEvent.keyDown(title, { ctrlKey: true, key: 'a' });
+  mutations.mockImplementation((path, _method, body) => {
+    if (path.endsWith(eventId))
+      return Response.json({ error: 'version_conflict' }, { status: 409 });
+    return Response.json({
+      ...rows.find((r) => path.endsWith(r.id)),
+      priority: body.priority,
+      version: Number(body.version) + 1,
+    });
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Selection actions' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Priority' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'High' }));
+  expect(await screen.findByText(/2 succeeded, 1 failed/)).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await waitFor(() => expect(mutations).toHaveBeenCalledTimes(5));
+  expect(mutations.mock.calls.slice(-2).map((c) => c[2])).toEqual(
+    Array(2).fill({ priority: 0, version: 2 }),
+  );
+});
