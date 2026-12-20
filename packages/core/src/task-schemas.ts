@@ -502,7 +502,7 @@ export type TasksResponse = z.infer<typeof tasksResponseSchema>;
 export const completionResponseSchema = z.object({
   id: z.uuid(),
   taskId: z.uuid(),
-  kind: z.enum(['completed', 'skipped', 'reverted']),
+  kind: z.enum(['completed', 'skipped', 'reverted', 'reopened']),
   occurrenceDate: z.string().nullable(),
   occurrenceTime: z.string().nullable(),
   completedAt: z.string(),

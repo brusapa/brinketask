@@ -64,6 +64,13 @@
       "when": 1797647824374,
       "tag": "0008_notification_report_and_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797750182578,
+      "tag": "0009_task_completions_reopened",
+      "breakpoints": true
     }
   ]
 }
