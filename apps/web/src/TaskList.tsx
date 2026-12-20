@@ -117,7 +117,7 @@ export function TaskList({
   const modal = mobile && !!active;
   const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const main = useRef<HTMLElement>(null);
-  const moveFocus = useRef<string>(undefined);
+  const moveFocus = useRef<() => HTMLElement | null>(undefined);
   const previousTask = useRef<string>(undefined);
   useLayoutEffect(() => {
     const background = main.current?.closest<HTMLElement>('.workspace');
@@ -128,9 +128,9 @@ export function TaskList({
     };
   }, [modal]);
   useLayoutEffect(() => {
-    if (!activeId && moveFocus.current) {
-      document.getElementById(moveFocus.current)?.focus();
-      moveFocus.current = undefined;
+    if (moveFocus.current) {
+      if (document.activeElement === document.body) moveFocus.current()?.focus();
+      if (!busy) moveFocus.current = undefined;
     } else if (!activeId && previousTask.current && document.activeElement === document.body) {
       const row = document.getElementById(
         (search ? 'search-task-' : 'task-') + previousTask.current,
@@ -143,7 +143,7 @@ export function TaskList({
       )?.focus();
     }
     previousTask.current = activeId;
-  }, [activeId, search]);
+  }, [activeId, search, busy, rows]);
   function report(e: unknown) {
     const kind = e instanceof api.ApiError ? e.kind : 'failed';
     if (kind === 'unauthenticated') onExpired();
@@ -310,9 +310,10 @@ export function TaskList({
     }
   }
   const manual = !view && !search && sort === 'manual';
-  const order = useTaskOrder(visibleRows, manual && !busy, (changes, row, to) => {
+  const order = useTaskOrder(visibleRows, manual && !busy, (changes, row, to, focus) => {
     void run(
       async () => {
+        if (focus) moveFocus.current = () => focus;
         for (const { row, sortKey } of changes) replace({ ...row, sortKey });
         try {
           for (const { row, sortKey } of changes)
@@ -336,6 +337,19 @@ export function TaskList({
     [drag],
   );
   const [marked, setMarked] = useState<string[]>([]);
+  function focusAfterRowMove(id: string) {
+    const index = visibleRows.findIndex((entry) => entry.id === id);
+    const neighbors = [...visibleRows.slice(index + 1), ...visibleRows.slice(0, index).reverse()];
+    moveFocus.current = () => {
+      const current = document.getElementById('task-' + id);
+      if (current) return current.closest('li')!.querySelector('summary') ?? current;
+      for (const neighbor of neighbors) {
+        const button = document.getElementById('task-' + neighbor.id);
+        if (button) return button;
+      }
+      return document.getElementById('quick-add') ?? document.getElementById('list-heading');
+    };
+  }
   function moveTasks(tasks: TaskDto[], destination: ListDto) {
     const moved: { before: TaskDto; after: TaskDto }[] = [];
     async function undo() {
@@ -721,14 +735,14 @@ export function TaskList({
                               </small>
                             )}
                           </Button>
-                          <OrderMenu
-                            name={row.title}
-                            index={index}
-                            count={tasks.length}
-                            enabled={manual && !busy}
-                            move={order.move}
-                          >
-                            {!row.parentId && (
+                          {!row.parentId && (
+                            <OrderMenu
+                              name={row.title}
+                              index={index}
+                              count={tasks.length}
+                              enabled={manual && !busy}
+                              move={order.move}
+                            >
                               <NativeSelect
                                 aria-label={t('order.destination', { name: row.title })}
                                 disabled={busy}
@@ -736,7 +750,10 @@ export function TaskList({
                                 onChange={(event) => {
                                   const dest = lists.find((l) => l.id === event.target.value);
                                   if (dest) {
-                                    event.currentTarget.closest('details')!.open = false;
+                                    const menu = event.currentTarget.closest('details')!;
+                                    menu.open = false;
+                                    menu.querySelector('summary')?.focus();
+                                    focusAfterRowMove(row.id);
                                     moveTasks(moveGroup, dest);
                                   }
                                 }}
@@ -750,8 +767,8 @@ export function TaskList({
                                     </option>
                                   ))}
                               </NativeSelect>
-                            )}
-                          </OrderMenu>
+                            </OrderMenu>
+                          )}
                         </li>
                       );
                     })}
@@ -817,7 +834,6 @@ export function TaskList({
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
-          manual={manual}
           onExpired={onExpired}
           profile={profile}
           folders={folders}
@@ -830,7 +846,8 @@ export function TaskList({
                 if (!search && !view && moved.listId !== list.id) {
                   const index = visibleRows.findIndex((row) => row.id === active.id);
                   const next = visibleRows[index + 1];
-                  moveFocus.current = next ? 'task-' + next.id : 'list-heading';
+                  moveFocus.current = () =>
+                    document.getElementById(next ? 'task-' + next.id : 'list-heading');
                 }
                 replace(moved);
                 notify({ text: t('shell.saved'), duration: 3000 });

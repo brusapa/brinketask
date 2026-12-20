@@ -1,3 +1,4 @@
+import { useTaskOrder } from './task-order';
 import { OrderMenu } from './OrderMenu';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -89,20 +90,16 @@ function InlineText({
   );
 }
 
-import { useTaskOrder } from './task-order';
-
 export function TaskParts({
   task,
   profile,
   busy,
-  manual,
   change,
   open,
 }: {
   task: TaskDto;
   profile: Me;
   busy: boolean;
-  manual: boolean;
   change: PartsEdit;
   open: (id: string) => void;
 }) {
@@ -137,7 +134,8 @@ export function TaskParts({
   }, []);
   const items = task.checklist;
   const children = task.subtasks;
-  const childOrder = useTaskOrder(children, manual && !busy, (changes, row, to) => {
+  const childOrder = useTaskOrder(children, !busy, (changes, row, to, focus) => {
+    if (focus) restorePartFocus.current = () => focus.focus();
     const next = children.filter((child) => child.id !== row.id);
     next.splice(to, 0, row);
     const keys = new Map(changes.map(({ row, sortKey }) => [row.id, sortKey]));
@@ -200,129 +198,143 @@ export function TaskParts({
         <section className="mt-5 space-y-2">
           <h2 title={t('parts.childHint')}>{t('detail.subtasks')}</h2>
           <p className="text-sm text-muted-foreground">{t('parts.childHint')}</p>
-          {children.map((row, index) => (
-            <div
-              {...childOrder.props(index)}
-              key={row.id}
-              className="rounded-md border bg-card p-2"
-            >
-              <div className="flex items-center gap-1">
-                <Checkbox
-                  className={
-                    { 0: '', 1: 'border-primary', 3: 'border-amber-600', 5: 'border-destructive' }[
-                      row.priority
-                    ]
-                  }
-                  aria-label={row.title}
-                  checked={row.status === 'completed'}
-                  disabled={busy}
-                  onCheckedChange={(checked) => {
-                    if (checked) {
-                      let completionId: string;
-                      change(
-                        {
-                          ...task,
-                          subtasks: children.map((r) =>
-                            r.id === row.id ? { ...r, status: 'completed' } : r,
-                          ),
-                        },
-                        async () => {
-                          // Leave five seconds for the Undo request to reach the server.
-                          const until = performance.now() + (UNDO_WINDOW_SECONDS - 5) * 1000;
-                          const result = await api.complete(row.id, row.version);
-                          completionId = result.completion.id;
-                          recent.current.set(row.id, {
-                            id: completionId,
-                            version: result.task.version,
-                            until,
-                          });
-                        },
-                        t('shell.completed'),
-                        () => api.undo(row.id, completionId),
-                      );
-                    } else {
-                      const completion = recent.current.get(row.id);
-                      editChild(row, { status: 'open' }, () =>
-                        completion &&
-                        completion.version === row.version &&
-                        performance.now() < completion.until
-                          ? api.undo(row.id, completion.id)
-                          : api.reopen(row.id, row.version),
-                      );
+          {children.map((row, index) => {
+            const { draggable, onDragStart, onDragEnd, ...rowProps } = childOrder.props(index);
+            return (
+              <div {...rowProps} key={row.id} className="rounded-md border bg-card p-2">
+                <div className="flex items-center gap-1">
+                  {children.length > 1 && (
+                    <span
+                      draggable={draggable}
+                      onDragStart={onDragStart}
+                      onDragEnd={onDragEnd}
+                      className="inline-grid size-6 shrink-0 cursor-grab place-items-center"
+                    >
+                      <GripVertical size={16} aria-hidden="true" />
+                    </span>
+                  )}
+                  <Checkbox
+                    className={
+                      {
+                        0: '',
+                        1: 'border-primary',
+                        3: 'border-amber-600',
+                        5: 'border-destructive',
+                      }[row.priority]
                     }
-                  }}
-                />
-                <InlineText
-                  label={t('parts.rename', { name: row.title })}
-                  value={row.title}
-                  busy={busy}
-                  save={(title) =>
-                    editChild(row, { title }, () =>
-                      api.patch(row.id, { version: row.version, title }),
-                    )
-                  }
-                />
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={t('parts.open', { name: row.title })}
-                  disabled={busy}
-                  onClick={() => open(row.id)}
-                >
-                  <ChevronRight />
-                </Button>
-                <OrderMenu
-                  name={row.title}
-                  index={index}
-                  count={children.length}
-                  enabled={manual && !busy}
-                  move={childOrder.move}
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                {row.dueDate && (
-                  <time
-                    className="rounded-full bg-secondary px-2"
-                    dateTime={
-                      row.dueAt ?? (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
+                    aria-label={row.title}
+                    checked={row.status === 'completed'}
+                    disabled={busy}
+                    onCheckedChange={(checked) => {
+                      if (checked) {
+                        let completionId: string;
+                        change(
+                          {
+                            ...task,
+                            subtasks: children.map((r) =>
+                              r.id === row.id ? { ...r, status: 'completed' } : r,
+                            ),
+                          },
+                          async () => {
+                            // Leave five seconds for the Undo request to reach the server.
+                            const until = performance.now() + (UNDO_WINDOW_SECONDS - 5) * 1000;
+                            const result = await api.complete(row.id, row.version);
+                            completionId = result.completion.id;
+                            recent.current.set(row.id, {
+                              id: completionId,
+                              version: result.task.version,
+                              until,
+                            });
+                          },
+                          t('shell.completed'),
+                          () => api.undo(row.id, completionId),
+                        );
+                      } else {
+                        const completion = recent.current.get(row.id);
+                        editChild(row, { status: 'open' }, () =>
+                          completion &&
+                          completion.version === row.version &&
+                          performance.now() < completion.until
+                            ? api.undo(row.id, completion.id)
+                            : api.reopen(row.id, row.version),
+                        );
+                      }
+                    }}
+                  />
+                  <InlineText
+                    label={t('parts.rename', { name: row.title })}
+                    value={row.title}
+                    busy={busy}
+                    save={(title) =>
+                      editChild(row, { title }, () =>
+                        api.patch(row.id, { version: row.version, title }),
+                      )
                     }
+                  />
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={t('parts.open', { name: row.title })}
+                    disabled={busy}
+                    onClick={() => open(row.id)}
                   >
-                    {dueLabel(row, profile, t)}
-                  </time>
-                )}
-                {row.priority > 0 && (
-                  <span className="rounded-full bg-secondary px-2">
-                    {t(`priority.p${row.priority}`)}
-                  </span>
-                )}
-                {!!row.reminders.length && (
-                  <span className="rounded-full bg-secondary px-2">
-                    {t('parts.reminders', { count: row.reminders.length })}
-                  </span>
-                )}
-                <Button
-                  variant="ghost"
-                  className="ml-auto"
-                  disabled={busy}
-                  aria-label={t('parts.remove', { name: row.title })}
-                  onClick={(e) => {
-                    focusAfterDelete(e.currentTarget, index);
-                    let version: number;
-                    change(
-                      { ...task, subtasks: children.filter((r) => r.id !== row.id) },
-                      async () => {
-                        version = (await api.remove(row.id, row.version)).version;
-                      },
-                      t('parts.deleted', { name: row.title }),
-                      () => api.restore(row.id, version),
-                    );
-                  }}
-                >
-                  {t('parts.delete')}
-                </Button>
+                    <ChevronRight />
+                  </Button>
+                  {children.length > 1 && (
+                    <OrderMenu
+                      name={row.title}
+                      index={index}
+                      count={children.length}
+                      enabled={!busy}
+                      move={childOrder.move}
+                    />
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  {row.dueDate && (
+                    <time
+                      className="rounded-full bg-secondary px-2"
+                      dateTime={
+                        row.dueAt ?? (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
+                      }
+                    >
+                      {dueLabel(row, profile, t)}
+                    </time>
+                  )}
+                  {row.priority > 0 && (
+                    <span className="rounded-full bg-secondary px-2">
+                      {t(`priority.p${row.priority}`)}
+                    </span>
+                  )}
+                  {!!row.reminders.length && (
+                    <span className="rounded-full bg-secondary px-2">
+                      {t('parts.reminders', { count: row.reminders.length })}
+                    </span>
+                  )}
+                  <Button
+                    variant="ghost"
+                    className="ml-auto"
+                    disabled={busy}
+                    aria-label={t('parts.remove', { name: row.title })}
+                    onClick={(e) => {
+                      focusAfterDelete(e.currentTarget, index);
+                      let version: number;
+                      change(
+                        { ...task, subtasks: children.filter((r) => r.id !== row.id) },
+                        async () => {
+                          version = (await api.remove(row.id, row.version)).version;
+                        },
+                        t('parts.deleted', { name: row.title }),
+                        () => api.restore(row.id, version),
+                      );
+                    }}
+                  >
+                    {t('parts.delete')}
+                  </Button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
           <InlineText
             label={t('parts.addChild')}
             busy={busy}

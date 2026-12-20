@@ -15,7 +15,7 @@ export function OrderMenu({
   index: number;
   count: number;
   enabled: boolean;
-  move: (from: number, to: number) => void;
+  move: (from: number, to: number, focus?: HTMLElement) => void;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -53,8 +53,9 @@ export function OrderMenu({
               onClick={(e) => {
                 const menu = e.currentTarget.closest('details')!;
                 menu.open = false;
-                menu.querySelector('summary')?.focus();
-                move(index, index + delta);
+                const summary = menu.querySelector('summary')!;
+                summary.focus();
+                move(index, index + delta, summary);
               }}
             >
               {t(delta < 0 ? 'org.up' : 'org.down')}

@@ -25,14 +25,14 @@ export function reorderPlan<T extends Ordered>(
 export function useTaskOrder<T extends Ordered>(
   rows: T[],
   enabled: boolean,
-  save: (changes: KeyChange<T>[], row: T, to: number) => void,
+  save: (changes: KeyChange<T>[], row: T, to: number, focus?: HTMLElement) => void,
 ) {
   const source = useRef<string | null>(null);
   const [line, setLine] = useState<number>();
-  function move(from: number, to: number) {
+  function move(from: number, to: number, focus?: HTMLElement) {
     if (!enabled) return;
     const changes = reorderPlan(rows, from, to);
-    if (changes.length) save(changes, rows[from]!, to);
+    if (changes.length) save(changes, rows[from]!, to, focus);
   }
   function props(
     index: number,
@@ -102,7 +102,12 @@ export function useTaskOrder<T extends Ordered>(
         )
           return;
         event.preventDefault();
-        move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+        const target = event.target;
+        const focus =
+          target instanceof HTMLElement
+            ? (target.closest('details')?.querySelector('summary') ?? target)
+            : undefined;
+        move(index, index + (event.key === 'ArrowUp' ? -1 : 1), focus);
       },
     };
   }

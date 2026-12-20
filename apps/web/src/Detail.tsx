@@ -74,7 +74,6 @@ function MoveToList({
 
 export function Detail({
   task,
-  manual,
   changeParts,
   openPart,
   parentTitle,
@@ -95,7 +94,6 @@ export function Detail({
   remove,
 }: {
   task: TaskDto;
-  manual: boolean;
   changeParts: PartsEdit;
   openPart: (id: string) => void;
   parentTitle: string | undefined;
@@ -260,7 +258,6 @@ export function Detail({
         />
       )}
       <TaskParts
-        manual={manual}
         profile={profile}
         key={task.id}
         task={task}

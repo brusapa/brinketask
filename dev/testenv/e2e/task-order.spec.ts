@@ -27,11 +27,20 @@ test('reorders with the pointer, moves to Inbox, restores position and focuses Q
         harness.info.publicUrl,
       );
       const titles = ['Review the outline', 'Check references'];
-      for (const title of titles)
+      const parentId = newUuidV7();
+      for (const [index, title] of titles.entries())
         await apiPostJson(
           page,
           '/api/v1/tasks',
-          { id: newUuidV7(), title, listId: list.id },
+          { id: index === 0 ? parentId : newUuidV7(), title, listId: list.id },
+          201,
+          harness.info.publicUrl,
+        );
+      for (const title of ['Read introduction', 'Read conclusion'])
+        await apiPostJson(
+          page,
+          '/api/v1/tasks',
+          { id: newUuidV7(), title, parentId },
           201,
           harness.info.publicUrl,
         );
@@ -45,6 +54,44 @@ test('reorders with the pointer, moves to Inbox, restores position and focuses Q
         await expect(input).toBeFocused();
       }
       const rows = page.locator('.task-list li');
+      await test.step('Keep focus through consecutive keyboard reorders', async () => {
+        const parent = button(titles[0]!);
+        await parent.focus();
+        for (const [key, index] of [
+          ['ArrowDown', 1],
+          ['ArrowUp', 0],
+        ] as const) {
+          await page.keyboard.press('Alt+' + key);
+          await expect(rows.nth(index)).toContainText(titles[0]!);
+          await expect(
+            page.getByText('Moved ' + titles[0] + ' to position ' + (index + 1)),
+          ).toBeVisible();
+          await expect(parent).toBeFocused();
+        }
+
+        await parent.click();
+        const rename = button('Rename Read introduction');
+        await rename.focus();
+        for (const [key, index] of [
+          ['ArrowDown', 1],
+          ['ArrowUp', 0],
+        ] as const) {
+          await page.keyboard.press('Alt+' + key);
+          await expect(page.getByRole('button', { name: /^Rename Read / }).nth(index)).toHaveText(
+            'Read introduction',
+          );
+          await expect(
+            page.getByText('Moved Read introduction to position ' + (index + 1)),
+          ).toBeVisible();
+          await expect(rename).toBeFocused();
+        }
+        const summary = page.getByLabel('Options for Read introduction');
+        await summary.click();
+        await button('Move down').click();
+        await expect(page.getByText('Moved Read introduction to position 2')).toBeVisible();
+        await expect(summary).toBeFocused();
+        await button('Close details').click();
+      });
       const original = await apiGetJson<{ tasks: { id: string; sortKey: string }[] }>(
         page,
         '/api/v1/lists/' + list.id + '/tasks',

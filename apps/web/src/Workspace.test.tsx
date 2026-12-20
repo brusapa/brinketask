@@ -2921,23 +2921,40 @@ it.each(['n', 'q'])('focuses Quick Add with %s and respects editors and dialogs'
   dialog.remove();
 });
 
-it('reorders children only within their parent and rejects a child dragged to a sidebar list', async () => {
+it.each(['Inbox', 'Today'])('reorders siblings in detail opened from %s', async (view) => {
   const first = { ...other, parentId: task.id };
   const second = { ...first, id: eventId, title: 'Another child', sortKey: 'a1' };
   const parent = { ...task, subtasks: [first, second] };
   const updated = { ...second, sortKey: 'Zz', version: 2 };
-  await workspace([parent], () => Response.json({ ...parent, subtasks: [updated, first] }), true);
-  clickButton(task.title);
+  const fresh = { ...parent, subtasks: [updated, first] };
+  await workspace(
+    [parent],
+    () => Response.json(fresh),
+    true,
+    (path) =>
+      path === todayPath ? todayRows(mutations.mock.calls.length ? fresh : parent) : undefined,
+  );
+  if (view === 'Today') clickButton('Today');
+  fireEvent.click(await screen.findByText(task.title));
   const rename = screen.getByRole('button', { name: 'Rename Another child' });
   const dataTransfer = { setData: vi.fn() };
-  fireEvent.dragStart(rename, { dataTransfer });
+  const handle = rename.parentElement!.querySelector('[draggable=true]')!;
+  expect(handle).toBeInTheDocument();
+  fireEvent.dragStart(handle, { dataTransfer });
   expect(
     fireEvent.dragOver(screen.getByRole('button', { name: 'Roadmap' }), { dataTransfer }),
   ).toBe(true);
-  fireEvent.dragEnd(rename);
+  fireEvent.dragEnd(handle);
+  rename.focus();
   mutations.mockReturnValueOnce(Response.json(updated));
   fireEvent.keyDown(rename, { key: 'ArrowUp', altKey: true });
   await screen.findByText('Moved Another child to position 1');
+  await waitFor(() => expect(rename).toHaveFocus());
+  expect(screen.getAllByRole('button', { name: /^Rename / })[0]).toBe(rename);
+  fireEvent.click(rename);
+  expect(
+    screen.getByRole('textbox', { name: 'Rename Another child' }).closest('[draggable=true]'),
+  ).toBeNull();
   expect(mutations.mock.calls).toEqual([
     ['/api/v1/tasks/' + second.id, 'PATCH', { version: second.version, sortKey: 'Zz' }],
   ]);
@@ -2969,3 +2986,61 @@ it('makes space between tied neighbors without changing their order', () => {
     { row: rows[2], sortKey: 'Zz' },
   ]);
 });
+
+async function openRowOptions(title: string) {
+  const summary = screen.getByLabelText('Options for ' + title);
+  fireEvent.click(summary);
+  const menu = within(summary.closest('details')!);
+  await menu.findByRole('button', { name: 'Move down' });
+  return { menu, summary };
+}
+
+it('keeps focus on row options after Move down and Move up', async () => {
+  await workspace([task, { ...other, sortKey: 'a1' }]);
+  mutations.mockImplementation((_path, _method, body) =>
+    Response.json({ ...task, ...body, version: Number(body.version) + 1 }),
+  );
+  for (const [action, position] of [
+    ['Move down', 2],
+    ['Move up', 1],
+  ] as const) {
+    const { menu, summary } = await openRowOptions(task.title);
+    fireEvent.click(menu.getByRole('button', { name: action }));
+    await screen.findByText('Moved ' + task.title + ' to position ' + position);
+    expect(document.querySelectorAll('li button[id^="task-"]')[position - 1]).toHaveTextContent(
+      task.title,
+    );
+    expect(summary).toHaveFocus();
+  }
+  expect(mutations.mock.calls).toEqual([
+    [taskPath, 'PATCH', { version: 1, sortKey: 'a2' }],
+    [taskPath, 'PATCH', { version: 2, sortKey: 'a0' }],
+  ]);
+});
+
+it.each(['next', 'previous', 'empty', 'smart'])(
+  'restores focus after a row menu move (%s)',
+  async (mode) => {
+    const rows = mode === 'empty' ? [task] : mode === 'previous' ? [other, task] : [task, other];
+    const moved = { ...task, listId: eventId, version: 2 };
+    await workspace(rows, undefined, true, (path) =>
+      path === todayPath ? todayRows(mutations.mock.calls.length ? moved : task, other) : undefined,
+    );
+    if (mode === 'smart') {
+      clickButton('Today');
+      await screen.findByText(task.title);
+    }
+    mutations.mockReturnValueOnce(Response.json(moved));
+    const { summary, menu } = await openRowOptions(task.title);
+    fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+    await screen.findByText('Moved to Roadmap');
+    const target =
+      mode === 'smart'
+        ? summary
+        : mode === 'empty'
+          ? screen.getByLabelText('Add a task…')
+          : screen.getByRole('button', { name: other.title });
+    expect(target).toHaveFocus();
+    expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
+  },
+);
