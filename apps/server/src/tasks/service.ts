@@ -8,6 +8,7 @@ import {
   generateKeyBetween,
   generateNKeysBetween,
   MAX_REMINDERS_PER_TASK,
+  MAX_TAGS_PER_TASK,
   nextOccurrence,
   parseIsoPlainDate,
   parseIsoPlainTime,
@@ -25,12 +26,14 @@ import {
   type CreateTaskInput,
   type DateFormat,
   type DeleteTaskResponse,
+  type DuplicateTaskInput,
   type ListDto,
   type Me,
   type MeInput,
   type RecurringTask,
   type ReminderDto,
   type ReminderInput,
+  type ReopenTaskInput,
   type ReorderChecklistInput,
   type RepeatFrom,
   type RestoreTaskInput,
@@ -63,6 +66,7 @@ import {
   notificationDeliveries,
   reminderJobs,
   reminders,
+  tags,
   taskCompletions,
   tasks,
   taskTags,
@@ -79,6 +83,7 @@ import {
   isWithinUndoWindow,
   normalizeWallClockTime,
 } from './clock.js';
+import { isCurrentCompletionSql } from './completions.js';
 import { ApiError, badRequest, conflict, mapDomainError, notFound } from './errors.js';
 import {
   cancelPendingReminderJobs,
@@ -161,7 +166,7 @@ function toCompletionDto(row: CompletionRow): CompletionDto {
   return {
     id: row.id,
     taskId: row.taskId,
-    kind: row.kind as 'completed' | 'skipped' | 'reverted',
+    kind: row.kind as CompletionDto['kind'],
     occurrenceDate: row.occurrenceDate,
     occurrenceTime: row.occurrenceTime,
     completedAt: formatDbTimestampIso(row.completedAt),
@@ -1685,8 +1690,599 @@ export async function restoreTask(
   });
 }
 
+// --- Reopen & Duplicate -------------------------------------------------------------------------
+
+function computeDuplicateTaskFingerprint(sourceTaskId: string, input: DuplicateTaskInput): string {
+  const canonical = {
+    op: 'duplicate' as const,
+    sourceTaskId,
+    title: input.title ?? null,
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+/**
+ * Reopens a completed non-recurring task, subtask, or series-ended recurring task.
+ *
+ * - Appends a durable `kind = 'reopened'` reversal row to `task_completions` referencing the
+ *   current completion it supersedes (when a completion row exists — cascade-completed subtasks
+ *   have no row of their own), preserving strictly append-only history.
+ * - Clears `completed_at`/`completed_by`, sets `status = 'open'`, bumps `version`.
+ * - For series-ended recurring tasks, restores `status = 'open'` on the last occurrence without
+ *   advancing, restoring `occurrence_count` from the ending completion's snapshot ONLY if the
+ *   task still belongs to the series that ended (rule unchanged since that completion).
+ * - Reopening a subtask whose parent is completed reopens the subtask alone.
+ * - Regenerates pending `reminder_jobs` ONLY for strictly future fire times (`fire_at > now`).
+ */
+export async function reopenTask(
+  db: Db,
+  userId: string,
+  taskId: string,
+  input: ReopenTaskInput,
+  now: Temporal.Instant,
+): Promise<TaskDto> {
+  return db.transaction(async (tx) => {
+    // Global lock order: users (FOR SHARE) -> lists (FOR SHARE) -> parent task (FOR SHARE)
+    // -> target task (FOR UPDATE) -> reminder_jobs -> deliveries.
+    const userSettings = await readUserSettingsForShare(tx, userId);
+
+    const [taskMeta] = await tx
+      .select({ listId: tasks.listId, parentId: tasks.parentId })
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), visibleTaskCondition(userId)))
+      .limit(1);
+    if (!taskMeta) throw notFound();
+
+    await lockActiveListsForShare(tx, userId, [taskMeta.listId], true);
+
+    if (taskMeta.parentId !== null) {
+      // Parent may be completed; lock FOR SHARE to preserve parent -> child lock order without modifying it.
+      await lockMemberTask(tx, userId, taskMeta.parentId, { lockMode: 'share' });
+    }
+
+    const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
+    if (task.listId !== taskMeta.listId || task.version !== input.version) {
+      throw conflict('version_conflict', { currentVersion: task.version });
+    }
+    if (task.status !== 'completed') {
+      throw conflict('not_completed');
+    }
+
+    // Assumes one transaction never inserts two completion rows for the same task.
+    // Compare `completed_at` inside PostgreSQL against the locked `tasks` row so microsecond
+    // precision is preserved (avoiding JS `Date` millisecond truncation).
+    const [currentCompletion] =
+      task.completedAt !== null
+        ? await tx
+            .select({
+              id: taskCompletions.id,
+              occurrenceDate: taskCompletions.occurrenceDate,
+              occurrenceTime: taskCompletions.occurrenceTime,
+              snapshot: taskCompletions.snapshot,
+            })
+            .from(taskCompletions)
+            .innerJoin(tasks, eq(tasks.id, taskCompletions.taskId))
+            .where(
+              and(
+                eq(taskCompletions.taskId, task.id),
+                eq(taskCompletions.completedAt, tasks.completedAt),
+                isCurrentCompletionSql({ id: taskCompletions.id, kind: taskCompletions.kind }),
+              ),
+            )
+            .orderBy(
+              sql`${taskCompletions.completedAt} DESC`,
+              sql`COALESCE((${taskCompletions.snapshot}->>'taskVersion')::int, -1) DESC`,
+              sql`${taskCompletions.id} DESC`,
+            )
+            .limit(1)
+        : [];
+
+    // Restore occurrence_count ONLY if the task still belongs to the recurring series that ended
+    // (same canonical rrule and repeatFrom, and occurrence_count was not reset by a rule edit
+    // while completed).
+    const snapTask = (currentCompletion?.snapshot as Partial<TaskCompletionSnapshot> | undefined)
+      ?.task;
+    const stillInEndedSeries =
+      task.rrule !== null &&
+      snapTask !== undefined &&
+      snapTask.rrule !== null &&
+      snapTask.rrule === task.rrule &&
+      snapTask.repeatFrom === task.repeatFrom &&
+      typeof snapTask.occurrenceCount === 'number' &&
+      Number.isSafeInteger(snapTask.occurrenceCount) &&
+      snapTask.occurrenceCount >= 0 &&
+      task.occurrenceCount > snapTask.occurrenceCount;
+
+    const nextOccurrenceCount = stillInEndedSeries
+      ? snapTask.occurrenceCount
+      : task.occurrenceCount;
+
+    const nowTs = instantToDbTimestamp(now);
+
+    if (currentCompletion !== undefined) {
+      await tx.insert(taskCompletions).values({
+        taskId: task.id,
+        occurrenceDate: currentCompletion.occurrenceDate,
+        occurrenceTime: currentCompletion.occurrenceTime,
+        completedAt: nowTs,
+        completedBy: userId,
+        kind: 'reopened',
+        revertsId: currentCompletion.id,
+        snapshot: { taskVersion: task.version },
+      });
+    }
+
+    const [reopened] = await tx
+      .update(tasks)
+      .set({
+        status: 'open',
+        completedAt: null,
+        completedBy: null,
+        occurrenceCount: nextOccurrenceCount,
+        updatedAt: nowTs,
+        version: task.version + 1,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning();
+    if (!reopened) throw notFound();
+
+    const activeReminders = await tx
+      .select()
+      .from(reminders)
+      .where(and(eq(reminders.taskId, reopened.id), isNull(reminders.deletedAt)))
+      .orderBy(asc(reminders.createdAt), asc(reminders.id));
+
+    await materializeReminderJobsForTask(tx, {
+      task: reopened,
+      activeReminders,
+      userId,
+      userTimeZone: userSettings.timeZone,
+      defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+      onlyFutureAfter: now,
+    });
+
+    const [hydrated] = await hydrateTasks(tx, userId, [reopened]);
+    return hydrated!;
+  });
+}
+
+/**
+ * Narrowly scoped test-only hooks for deterministic concurrency and retry-recovery tests on
+ * `duplicateTask`. Production callers never pass this argument.
+ */
+export interface DuplicateTaskTestHooks {
+  /**
+   * Invoked inside the write transaction immediately after locking `tags FOR SHARE` and before
+   * locking the source task tree (receives the 0-based retry attempt index).
+   */
+  afterTagLock?: (attempt: number) => Promise<void> | void;
+  /**
+   * When true, skips the pre-write retry lookup so a retry for an existing task ID deterministically
+   * hits the `tasks_pkey` unique-violation recovery path.
+   */
+  skipPreWriteRetryLookup?: boolean;
+  /**
+   * Invoked after `tasks_pkey` unique violation rolls back the write transaction and before
+   * `resolveExistingDuplicate` runs, allowing deterministic tests of source changes before recovery.
+   */
+  beforeUniqueViolationRecovery?: () => Promise<void> | void;
+}
+
+async function resolveExistingDuplicate(
+  db: Db,
+  userId: string,
+  sourceTaskId: string,
+  taskId: string,
+  createFingerprint: string,
+  options: { readonly missingBehavior: 'return-null' | 'not-found' },
+): Promise<{ task: TaskDto; created: boolean } | null> {
+  return db.transaction(
+    async (tx) => {
+      // Authorize active source write access FIRST in this snapshot before resolving client IDs,
+      // so foreign, nonexistent, or soft-deleted sources return 404 (or 403 for viewer) rather
+      // than leaking 409 id_conflict or returning 200 after source deletion.
+      const [sourceRow] = await tx
+        .select({ id: tasks.id, listId: tasks.listId, parentId: tasks.parentId })
+        .from(tasks)
+        .where(
+          and(eq(tasks.id, sourceTaskId), isNull(tasks.deletedAt), visibleTaskCondition(userId)),
+        )
+        .limit(1);
+      if (!sourceRow) {
+        throw notFound();
+      }
+      await assertListMembership(tx, userId, sourceRow.listId, true);
+      if (sourceRow.parentId !== null) {
+        const [parentRow] = await tx
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.id, sourceRow.parentId),
+              isNull(tasks.deletedAt),
+              visibleTaskCondition(userId),
+            ),
+          )
+          .limit(1);
+        if (!parentRow) {
+          throw notFound();
+        }
+      }
+
+      const [existing] = await tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), visibleTaskCondition(userId)))
+        .limit(1);
+      if (!existing) {
+        if (options.missingBehavior === 'not-found') {
+          // Exists in DB (tasks_pkey) but belongs to a list the caller cannot see.
+          throw notFound();
+        }
+        return null;
+      }
+      if (
+        existing.deletedAt === null &&
+        existing.createFingerprint !== null &&
+        existing.createFingerprint === createFingerprint
+      ) {
+        const [hydrated] = await hydrateTasks(tx, userId, [existing]);
+        return { task: hydrated!, created: false };
+      }
+      throw conflict('id_conflict');
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
+/**
+ * Atomically duplicates a task or subtask into the same list (and same parent for subtasks),
+ * placed right after the original via fractional indexing (or immediately after the tied group
+ * when pre-existing siblings already share the source's `sort_key`).
+ *
+ * - Copies title (or applies optional `title`), description, priority, active tags, date fields,
+ *   recurrence (restarting `seriesStart = dueDate`, `occurrenceCount = 0`), unchecked checklist items,
+ *   reminders (materializing pending `reminder_jobs` only for strictly future fire times), and — for
+ *   top-level tasks — all non-deleted subtasks (including completed ones), each recreated as `open`
+ *   with its tags, unchecked checklist items, and reminders (+ future-only pending `reminder_jobs`).
+ * - Authorizes active source write access before resolving client UUIDv7 idempotency retries (both
+ *   pre-write and on `tasks_pkey` unique-violation recovery).
+ */
+export async function duplicateTask(
+  db: Db,
+  userId: string,
+  sourceTaskId: string,
+  input: DuplicateTaskInput,
+  now: Temporal.Instant,
+  testHooks?: DuplicateTaskTestHooks,
+): Promise<{ task: TaskDto; created: boolean }> {
+  const createFingerprint = computeDuplicateTaskFingerprint(sourceTaskId, input);
+
+  if (input.id !== undefined && !testHooks?.skipPreWriteRetryLookup) {
+    const resolved = await resolveExistingDuplicate(
+      db,
+      userId,
+      sourceTaskId,
+      input.id,
+      createFingerprint,
+      { missingBehavior: 'return-null' },
+    );
+    if (resolved) {
+      return resolved;
+    }
+  }
+
+  const attempt = async (): Promise<{ task: TaskDto; created: boolean }> => {
+    for (let retry = 0; retry < 4; retry += 1) {
+      const outcome = await db.transaction(async (tx) => {
+        const [sourceMeta] = await tx
+          .select({ listId: tasks.listId, parentId: tasks.parentId })
+          .from(tasks)
+          .where(
+            and(eq(tasks.id, sourceTaskId), isNull(tasks.deletedAt), visibleTaskCondition(userId)),
+          )
+          .limit(1);
+        if (!sourceMeta) throw notFound();
+
+        // Global lock order: users (FOR SHARE) -> lists (FOR SHARE) -> tags (FOR SHARE, id ASC)
+        // -> parent task (FOR SHARE) -> source task (FOR SHARE) -> subtasks (FOR SHARE, id ASC).
+        // Sort-key ties under concurrent creates/duplicates break deterministically by `id`.
+        const userSettings = await readUserSettingsForShare(tx, userId);
+        const lockedLists = await lockActiveListsForShare(tx, userId, [sourceMeta.listId], true);
+        const listInfo = lockedLists.get(sourceMeta.listId)!;
+
+        const lockedTagRows = await tx
+          .select({ id: tags.id })
+          .from(tags)
+          .where(
+            and(
+              eq(tags.ownerId, listInfo.ownerId),
+              isNull(tags.deletedAt),
+              sql`EXISTS (
+                SELECT 1 FROM task_tags tt
+                JOIN tasks t ON t.id = tt.task_id
+                WHERE tt.tag_id = ${tags.id}
+                  AND t.deleted_at IS NULL
+                  AND (t.id = ${sourceTaskId}::uuid OR t.parent_id = ${sourceTaskId}::uuid)
+              )`,
+            ),
+          )
+          .orderBy(asc(tags.id))
+          .for('share');
+        const lockedTagIds = new Set(lockedTagRows.map((r) => r.id));
+
+        if (testHooks?.afterTagLock) {
+          await testHooks.afterTagLock(retry);
+        }
+
+        if (sourceMeta.parentId !== null) {
+          await lockMemberTask(tx, userId, sourceMeta.parentId, { lockMode: 'share' });
+        }
+
+        const source = await lockMemberTask(tx, userId, sourceTaskId, {
+          requireWrite: true,
+          lockMode: 'share',
+        });
+        if (source.listId !== sourceMeta.listId || source.parentId !== sourceMeta.parentId) {
+          return null;
+        }
+
+        const lockedSubtasks =
+          source.parentId === null
+            ? await tx
+                .select()
+                .from(tasks)
+                .where(and(eq(tasks.parentId, source.id), isNull(tasks.deletedAt)))
+                .orderBy(asc(tasks.id))
+                .for('share')
+            : [];
+        const orderedSubtasks = [...lockedSubtasks].sort((a, b) => {
+          if (a.sortKey < b.sortKey) return -1;
+          if (a.sortKey > b.sortKey) return 1;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        });
+
+        // Place right after the original among non-deleted siblings in the same list/parent.
+        // Searches for the first sibling with a strictly greater `sort_key`; when pre-existing
+        // siblings already share `source.sortKey`, the copy lands immediately after the tied
+        // group (before the next strictly greater key) without re-keying existing siblings.
+        const [nextSibling] = await tx
+          .select({ sortKey: tasks.sortKey })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.listId, source.listId),
+              source.parentId === null
+                ? isNull(tasks.parentId)
+                : eq(tasks.parentId, source.parentId),
+              isNull(tasks.deletedAt),
+              sql`${tasks.sortKey} > ${source.sortKey}`,
+            ),
+          )
+          .orderBy(asc(tasks.sortKey))
+          .limit(1);
+        const duplicateSortKey = generateKeyBetween(source.sortKey, nextSibling?.sortKey ?? null);
+
+        const sourceIds = [source.id, ...orderedSubtasks.map((s) => s.id)];
+        const [sourceChecklist, sourceReminders, sourceTaskTags] = await Promise.all([
+          tx
+            .select()
+            .from(checklistItems)
+            .where(and(inArray(checklistItems.taskId, sourceIds), isNull(checklistItems.deletedAt)))
+            .orderBy(asc(checklistItems.sortKey), asc(checklistItems.id)),
+          tx
+            .select()
+            .from(reminders)
+            .where(and(inArray(reminders.taskId, sourceIds), isNull(reminders.deletedAt)))
+            .orderBy(asc(reminders.createdAt), asc(reminders.id)),
+          tx
+            .select({
+              taskId: taskTags.taskId,
+              tagId: taskTags.tagId,
+              activeForOwner: sql<boolean>`(${tags.ownerId} = ${listInfo.ownerId}::uuid AND ${tags.deletedAt} IS NULL)`,
+            })
+            .from(taskTags)
+            .innerJoin(tags, eq(tags.id, taskTags.tagId))
+            .where(inArray(taskTags.taskId, sourceIds))
+            .orderBy(asc(taskTags.tagId)),
+        ]);
+
+        const checklistBySource = new Map<string, ChecklistRow[]>();
+        for (const item of sourceChecklist) {
+          const arr = checklistBySource.get(item.taskId) ?? [];
+          arr.push(item);
+          checklistBySource.set(item.taskId, arr);
+        }
+
+        const remindersBySource = new Map<string, ReminderRow[]>();
+        for (const rem of sourceReminders) {
+          const arr = remindersBySource.get(rem.taskId) ?? [];
+          if (arr.length < MAX_REMINDERS_PER_TASK) {
+            arr.push(rem);
+          }
+          remindersBySource.set(rem.taskId, arr);
+        }
+
+        const tagIdsBySource = new Map<string, string[]>();
+        for (const row of sourceTaskTags) {
+          if (!row.activeForOwner) continue;
+          if (!lockedTagIds.has(row.tagId)) {
+            // A concurrent edit attached an active owner-scoped tag after `tags FOR SHARE` and
+            // before locking the source tree. Retry the transaction so all attached active tags
+            // are locked BEFORE tasks, preserving the global `tags -> tasks` lock order.
+            return null;
+          }
+          const arr = tagIdsBySource.get(row.taskId) ?? [];
+          if (arr.length < MAX_TAGS_PER_TASK) {
+            arr.push(row.tagId);
+          }
+          tagIdsBySource.set(row.taskId, arr);
+        }
+
+        const nowTs = instantToDbTimestamp(now);
+        const [insertedRoot] = await tx
+          .insert(tasks)
+          .values({
+            ...(input.id !== undefined ? { id: input.id } : {}),
+            listId: source.listId,
+            parentId: source.parentId,
+            createdBy: userId,
+            title: input.title ?? source.title,
+            description: source.description,
+            priority: source.priority,
+            status: 'open',
+            completedAt: null,
+            completedBy: null,
+            sortKey: duplicateSortKey,
+            dateKind: source.dateKind,
+            dueDate: source.dueDate,
+            dueTime: source.dueTime,
+            timeZone: source.timeZone,
+            dueAt: source.dueAt,
+            rrule: source.rrule,
+            repeatFrom: source.repeatFrom,
+            seriesStart: source.rrule !== null ? source.dueDate : null,
+            occurrenceCount: 0,
+            createFingerprint,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+            version: 1,
+          })
+          .returning();
+        if (!insertedRoot) throw new Error('duplicate task insert returned no row');
+
+        const copyChildrenForTask = async (targetTask: TaskRow, origTaskId: string) => {
+          const origTagIds = tagIdsBySource.get(origTaskId) ?? [];
+          if (origTagIds.length > 0) {
+            await tx
+              .insert(taskTags)
+              .values(origTagIds.map((tagId) => ({ taskId: targetTask.id, tagId })));
+          }
+
+          const origChecklist = checklistBySource.get(origTaskId) ?? [];
+          if (origChecklist.length > 0) {
+            await tx.insert(checklistItems).values(
+              origChecklist.map((item) => ({
+                taskId: targetTask.id,
+                text: item.text,
+                checked: false,
+                checkedAt: null,
+                sortKey: item.sortKey,
+                createdAt: nowTs,
+                updatedAt: nowTs,
+                version: 1,
+              })),
+            );
+          }
+
+          const origReminders = remindersBySource.get(origTaskId) ?? [];
+          let insertedReminders: ReminderRow[] = [];
+          if (origReminders.length > 0) {
+            insertedReminders = await tx
+              .insert(reminders)
+              .values(
+                origReminders.map((rem) => ({
+                  taskId: targetTask.id,
+                  triggerType: rem.triggerType,
+                  offsetMinutes: rem.offsetMinutes,
+                  daysBefore: rem.daysBefore,
+                  atTime: rem.atTime,
+                  createdAt: nowTs,
+                  updatedAt: nowTs,
+                  version: 1,
+                })),
+              )
+              .returning();
+          }
+
+          await materializeReminderJobsForTask(tx, {
+            task: targetTask,
+            activeReminders: insertedReminders,
+            userId,
+            userTimeZone: userSettings.timeZone,
+            defaultAlldayReminderTime: userSettings.defaultAlldayReminderTime,
+            onlyFutureAfter: now,
+          });
+        };
+
+        await copyChildrenForTask(insertedRoot, source.id);
+
+        for (const sub of orderedSubtasks) {
+          const [insertedSub] = await tx
+            .insert(tasks)
+            .values({
+              listId: insertedRoot.listId,
+              parentId: insertedRoot.id,
+              createdBy: userId,
+              title: sub.title,
+              description: sub.description,
+              priority: sub.priority,
+              status: 'open',
+              completedAt: null,
+              completedBy: null,
+              sortKey: sub.sortKey,
+              dateKind: sub.dateKind,
+              dueDate: sub.dueDate,
+              dueTime: sub.dueTime,
+              timeZone: sub.timeZone,
+              dueAt: sub.dueAt,
+              rrule: null,
+              repeatFrom: null,
+              seriesStart: null,
+              occurrenceCount: 0,
+              createFingerprint: null,
+              createdAt: nowTs,
+              updatedAt: nowTs,
+              version: 1,
+            })
+            .returning();
+          if (!insertedSub) throw new Error('duplicate subtask insert returned no row');
+          await copyChildrenForTask(insertedSub, sub.id);
+        }
+
+        const [hydrated] = await hydrateTasks(tx, userId, [insertedRoot]);
+        return { task: hydrated!, created: true };
+      });
+
+      if (outcome !== null) {
+        return outcome;
+      }
+    }
+    throw conflict('version_conflict');
+  };
+
+  try {
+    return await attempt();
+  } catch (error) {
+    if (
+      input.id !== undefined &&
+      databaseErrorCode(error) === '23505' &&
+      databaseErrorConstraint(error) === 'tasks_pkey'
+    ) {
+      if (testHooks?.beforeUniqueViolationRecovery) {
+        await testHooks.beforeUniqueViolationRecovery();
+      }
+      const resolved = await resolveExistingDuplicate(
+        db,
+        userId,
+        sourceTaskId,
+        input.id,
+        createFingerprint,
+        { missingBehavior: 'not-found' },
+      );
+      return resolved!;
+    }
+    throw error;
+  }
+}
+
 // --- Complete / Skip / Undo ---------------------------------------------------------------------
 
+/**
+ * Enforces the `DATA-MODEL.md` invariant: at most one current (`kind IN ('completed', 'skipped')`
+ * with no `reverted` or `reopened` row referencing it) completion or skip per
+ * `(task_id, occurrence_date, occurrence_time)` with `NULLS NOT DISTINCT` semantics.
+ */
 async function hasCurrentOccurrenceCompletion(
   tx: Tx,
   taskId: string,
@@ -1694,23 +2290,21 @@ async function hasCurrentOccurrenceCompletion(
   occurrenceTime: string | null,
 ): Promise<boolean> {
   const normalizedTime = occurrenceTime !== null ? normalizeWallClockTime(occurrenceTime) : null;
-  const rows = await tx
+
+  const [current] = await tx
     .select({ id: taskCompletions.id })
     .from(taskCompletions)
     .where(
       and(
         eq(taskCompletions.taskId, taskId),
-        inArray(taskCompletions.kind, ['completed', 'skipped']),
+        isCurrentCompletionSql({ id: taskCompletions.id, kind: taskCompletions.kind }),
         sql`${taskCompletions.occurrenceDate} IS NOT DISTINCT FROM ${occurrenceDate}::date`,
         sql`${taskCompletions.occurrenceTime} IS NOT DISTINCT FROM ${normalizedTime}::time`,
-        sql`NOT EXISTS (
-          SELECT 1 FROM task_completions rev
-          WHERE rev.kind = 'reverted' AND rev.reverts_id = ${taskCompletions.id}
-        )`,
       ),
     )
     .limit(1);
-  return rows.length > 0;
+
+  return current !== undefined;
 }
 
 /**
@@ -2589,27 +3183,26 @@ export async function undoTaskCompletion(
     const userSettings = await readUserSettingsForShare(tx, userId);
     const task = await lockMemberTask(tx, userId, taskId, { requireWrite: true });
 
-    const [completion] = await tx
-      .select()
+    const [completionRow] = await tx
+      .select({
+        completion: taskCompletions,
+        completedAtIso: sql<string>`to_char(${taskCompletions.completedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        isCurrent: sql<boolean>`(${isCurrentCompletionSql({
+          id: taskCompletions.id,
+          kind: taskCompletions.kind,
+        })})`,
+      })
       .from(taskCompletions)
       .where(and(eq(taskCompletions.id, input.completionId), eq(taskCompletions.taskId, task.id)))
       .limit(1);
-    if (!completion) throw notFound();
+    if (!completionRow) throw notFound();
+    const { completion, completedAtIso, isCurrent } = completionRow;
 
-    if (completion.kind === 'reverted') {
+    if (!isCurrent) {
       throw conflict('cannot_undo');
     }
 
-    const [existingReversion] = await tx
-      .select({ id: taskCompletions.id })
-      .from(taskCompletions)
-      .where(eq(taskCompletions.revertsId, completion.id))
-      .limit(1);
-    if (existingReversion) {
-      throw conflict('cannot_undo');
-    }
-
-    if (!isWithinUndoWindow(now, dbTimestampToInstant(completion.completedAt))) {
+    if (!isWithinUndoWindow(now, Temporal.Instant.from(completedAtIso))) {
       throw conflict('cannot_undo');
     }
 

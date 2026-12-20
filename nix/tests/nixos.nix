@@ -216,7 +216,11 @@ testers.runNixOSTest {
     with subtest("migrations applied"):
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "
-            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 9"
+            "'SELECT count(*) FROM drizzle.__drizzle_migrations' | grep -qx 10"
+        )
+        machine.succeed(
+            "sudo -u postgres psql -d brinketask -tAc "
+            "\"SELECT pg_get_constraintdef(oid) LIKE '%reopened%' FROM pg_constraint WHERE conname = 'task_completions_kind_check'\" | grep -qx t"
         )
         machine.succeed(
             "sudo -u postgres psql -d brinketask -tAc "

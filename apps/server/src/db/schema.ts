@@ -340,7 +340,7 @@ export const checklistItems = pgTable(
   ],
 );
 
-/** Append-only completion/skip/reversion log (never updated or deleted). */
+/** Append-only completion/skip/reversion/reopen log (never updated or deleted). */
 export const taskCompletions = pgTable(
   'task_completions',
   {
@@ -359,10 +359,13 @@ export const taskCompletions = pgTable(
     snapshot: jsonb('snapshot').notNull(),
   },
   (t) => [
-    check('task_completions_kind_check', sql`${t.kind} IN ('completed', 'skipped', 'reverted')`),
+    check(
+      'task_completions_kind_check',
+      sql`${t.kind} IN ('completed', 'skipped', 'reverted', 'reopened')`,
+    ),
     check(
       'task_completions_reverts_check',
-      sql`(${t.kind} = 'reverted' AND ${t.revertsId} IS NOT NULL) OR (${t.kind} <> 'reverted' AND ${t.revertsId} IS NULL)`,
+      sql`(${t.kind} IN ('reverted', 'reopened') AND ${t.revertsId} IS NOT NULL) OR (${t.kind} NOT IN ('reverted', 'reopened') AND ${t.revertsId} IS NULL)`,
     ),
     uniqueIndex('task_completions_reverts_id_key')
       .on(t.revertsId)

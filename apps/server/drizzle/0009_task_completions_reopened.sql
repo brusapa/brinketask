@@ -1,0 +1,4 @@
+ALTER TABLE "task_completions" DROP CONSTRAINT "task_completions_kind_check";--> statement-breakpoint
+ALTER TABLE "task_completions" DROP CONSTRAINT "task_completions_reverts_check";--> statement-breakpoint
+ALTER TABLE "task_completions" ADD CONSTRAINT "task_completions_kind_check" CHECK ("task_completions"."kind" IN ('completed', 'skipped', 'reverted', 'reopened'));--> statement-breakpoint
+ALTER TABLE "task_completions" ADD CONSTRAINT "task_completions_reverts_check" CHECK (("task_completions"."kind" IN ('reverted', 'reopened') AND "task_completions"."reverts_id" IS NOT NULL) OR ("task_completions"."kind" NOT IN ('reverted', 'reopened') AND "task_completions"."reverts_id" IS NULL));
