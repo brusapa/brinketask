@@ -236,6 +236,12 @@ export function OrganizationNav({
       details.open = false;
       open({ kind, row, deleting, trigger: details.querySelector('summary')! });
     }
+    function openOptions(el: HTMLElement) {
+      const details = el.querySelector('details');
+      if (!details) return;
+      details.open = true;
+      details.querySelector('button')?.focus();
+    }
     const label = (
       <>
         {inbox ? (
@@ -258,6 +264,17 @@ export function OrganizationNav({
           'flex items-center rounded ' +
           (target === row.id ? 'bg-primary/20 ring-2 ring-primary' : '')
         }
+        onContextMenu={(e) => {
+          if (inbox) return;
+          e.preventDefault();
+          openOptions(e.currentTarget);
+        }}
+        onKeyDown={(e) => {
+          if (!inbox && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) {
+            e.preventDefault();
+            openOptions(e.currentTarget);
+          }
+        }}
         draggable={!inbox && kind !== 'tags' && !busy}
         onDragStart={(e) => {
           setDrag(row.id);
@@ -332,6 +349,22 @@ export function OrganizationNav({
             className="relative"
             name="organization-options"
             onKeyDown={(e) => {
+              if (e.currentTarget.open && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+                const buttons = Array.from(
+                  e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
+                );
+                const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                const next =
+                  e.key === 'Home'
+                    ? 0
+                    : e.key === 'End'
+                      ? buttons.length - 1
+                      : (index + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) %
+                        buttons.length;
+                e.preventDefault();
+                buttons[next]?.focus();
+                return;
+              }
               if (e.key !== 'Escape' || !e.currentTarget.open) return;
               e.preventDefault();
               e.currentTarget.open = false;
