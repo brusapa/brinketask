@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { RecurrenceValidationError } from './errors.js';
 import type { TaskDateKind } from './reminders.js';
 import { taskPrioritySchema, taskResponseSchema, type TaskPriority } from './task-schemas.js';
