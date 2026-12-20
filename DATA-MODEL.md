@@ -100,24 +100,29 @@ Postgres. Conventions for the domain tables (`folders`, `lists`, `tags`, `tasks`
 - id, task_id → tasks, `occurrence_date date null` (null for undated tasks except undated subtasks of a recurring
   parent, which inherit the parent's current occurrence date/time), `occurrence_time time null`,
   `completed_at timestamptz not null`, `completed_by` → users
-- `kind text` (completed|skipped|reverted); `reverts_id null` → task_completions (for kind=reverted)
-- `snapshot jsonb not null`: previous state of the task, subtasks, checklist and pending reminders/notifications,
-  + `task_version` at the time of completion (Undo only if the task is still at `task_version + 1`)
-- At most one current (non-reverted, non-superseded) completion/skip per `(task_id, occurrence_date, occurrence_time)`,
-  with `NULLS NOT DISTINCT` semantics; guaranteed in the transaction with `FOR UPDATE` on `tasks` plus the
-  per-occurrence guard (covered by concurrency tests). Reopening a completed task via `POST /tasks/:id/reopen`
-  leaves `task_completions` untouched (append-only; nothing appended) and supersedes the prior completion: for an
-  open non-recurring task/subtask, prior non-recurring completions are superseded; for a reopened series-ended
-  recurring task, the superseded completion is the task's latest non-reverted completion/skip whose
-  `snapshot.task.occurrenceCount` equals the restored `tasks.occurrence_count` (with matching `rrule` and
-  `series_start`, whereas a normal advance leaves `occurrence_count > snapshot.task.occurrenceCount`).
-  Re-completing or skipping a reopened task appends a new row.
-- Completed view: `kind = 'completed'` with no associated reversal, excluding reopened tasks/occurrences
-  (non-recurring tasks and dated subtasks when not the task's current completion, undated subtasks of recurring
-  parents while still on the parent's current occurrence, and reopened series-ending recurring completions
-  identified by the same latest + restored `occurrence_count` marker) and earlier completions superseded by a
-  newer non-reverted completion/skip for the same `(task_id, occurrence_date, occurrence_time)`. Indexes
-  `(completed_by, completed_at DESC)` and partial `(completed_at DESC, id DESC) WHERE kind='completed'`.
+- `kind text` (`completed|skipped|reverted|reopened`); `reverts_id null` → `task_completions` (required `NOT NULL`
+  for `kind IN ('reverted', 'reopened')` and `NULL` for `kind IN ('completed', 'skipped')`, enforced by
+  `task_completions_reverts_check` and partial unique index `task_completions_reverts_id_key` on `reverts_id`
+  `WHERE reverts_id IS NOT NULL` so at most one reversal or reopen marker can reference a given completion)
+- `snapshot jsonb not null`:
+  - for `completed`/`skipped`: previous state of the task, subtasks, checklist and pending reminders/notifications,
+    + `taskVersion` at the time of completion (Undo only if the task is still at `taskVersion + 1`);
+  - for `reverted`: `{ "revertedFromVersion": <version before undo> }`;
+  - for `reopened`: minimal `{ "taskVersion": <version before reopen> }` (with `completed_at` = reopen time,
+    `completed_by` = caller, and `occurrence_date`/`occurrence_time` copied from the superseded completion).
+- **"Current completion"** (one shared SQL predicate `isCurrentCompletionSql` used by the per-occurrence guard,
+  Completed view, undo eligibility, and reopen's completion lookup): `kind IN ('completed', 'skipped')` AND no row
+  with `kind IN ('reverted', 'reopened')` referencing it via `reverts_id`.
+- At most one current completion/skip per `(task_id, occurrence_date, occurrence_time)`, with `NULLS NOT DISTINCT`
+  semantics; guaranteed in the transaction with `FOR UPDATE` on `tasks` plus the per-occurrence guard (covered by
+  concurrency tests). Reopening a completed task via `POST /tasks/:id/reopen` appends a durable `kind = 'reopened'`
+  row referencing the current completion it supersedes (cascade-completed subtasks have no `task_completions` row of
+  their own and append nothing). Re-completing or skipping a reopened task appends a fresh `completed`/`skipped` row:
+  history stays strictly append-only and fully explains the timeline.
+- Completed view: current `kind = 'completed'` rows (no `reverted` or `reopened` row referencing them) plus fallback
+  completed non-recurring `tasks` rows without a matching current `completed`/`skipped` row (such as subtasks
+  cascade-completed via `completeSubtasks: true`). Indexes `(completed_by, completed_at DESC)` and partial
+  `(completed_at DESC, id DESC) WHERE kind='completed'`.
 
 **checklist_items**
 - id, task_id → tasks, `text`, `checked boolean`, `checked_at null`, `sort_key`; index `(task_id, sort_key)`;

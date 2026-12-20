@@ -22,7 +22,9 @@ and look, not code to port; build with the existing React + shadcn/ui components
 2. **`POST /api/v1/tasks/:id/duplicate`** `{ id? }` (client UUIDv7 for idempotency): atomic copy of a task with title
    (no "copy" suffix decided by the UI: accept optional `title`), description, priority, tags, date fields, recurrence (series
    restarts), checklist (unchecked), reminders (+ jobs) and its subtasks (open), into the same list, placed right after the
-   original. Idempotent like `POST /tasks`. Subtask duplicate stays under the same parent.
+   original (note: when pre-existing siblings already share the source's `sort_key`, the copy is placed immediately after
+   the tied group, before the next strictly greater key, without re-keying existing siblings — see `docs/api.md`).
+   Idempotent like `POST /tasks`. Subtask duplicate stays under the same parent.
 3. Core Zod schemas, `docs/api.md`, isolation cases added to the route-enumerating isolation test.
 4. **Tests** (integration, fixed clock): reopen with future/past reminders, series-ended reopen, version conflict, two
    users; duplicate deep copy, idempotent retry, reminder jobs created, limits (5 reminders, 50 tags) preserved.
