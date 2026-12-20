@@ -24,7 +24,7 @@ import { runMigrations } from '../db/migrate.js';
 import { uuidv7 } from '../db/uuid.js';
 import { createLogger } from '../logger.js';
 import { instantToDbTimestamp } from './clock.js';
-import { duplicateTask, updateTask } from './service.js';
+import { deleteTask, duplicateTask, updateTask } from './service.js';
 
 const databaseUrl = process.env.BRINKETASK_TEST_DATABASE_URL;
 const logger = createLogger(process.env.TEST_LOG_LEVEL ?? 'silent');
@@ -339,6 +339,113 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(completedAfterReComplete.items).toHaveLength(1);
     expect(completedAfterReComplete.items[0]?.completionId).toBe(reCompBody.completion.id);
     expect(completedAfterReComplete.items[0]?.completedAt).toBe('2026-06-10T10:00:00Z');
+  });
+
+  it('reopens and undoes a direct completion carrying microsecond timestamp precision without losing the marker (PR45 r3 I1)', async () => {
+    currentInstant = Temporal.Instant.from('2026-06-10T06:00:00Z');
+    const created = await createTaskApi(alice, {
+      listId: alice.inboxId,
+      title: 'Microsecond precision task',
+      dateKind: 'datetime',
+      dueDate: '2026-06-10',
+      dueTime: '15:00',
+    });
+
+    currentInstant = Temporal.Instant.from('2026-06-10T07:00:00Z');
+    const compRes = await apiRequest(alice, 'POST', `/tasks/${created.id}/complete`, {
+      version: created.version,
+    });
+    expect(compRes.status).toBe(200);
+    const compBody = (await compRes.json()) as CompleteTaskResponse;
+
+    // Stamp both the task row and its direct completion row with the same microsecond timestamp
+    // (JS Date truncates `.123456` to `.123`, so comparing via a JS Date parameter would miss).
+    await sql`
+      UPDATE tasks
+      SET completed_at = '2026-06-10T07:00:00.123456Z'::timestamptz
+      WHERE id = ${created.id}
+    `;
+    await sql`
+      UPDATE task_completions
+      SET completed_at = '2026-06-10T07:00:00.123456Z'::timestamptz
+      WHERE id = ${compBody.completion.id}
+    `;
+
+    const completedBefore = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedBefore.items).toHaveLength(1);
+    expect(completedBefore.items[0]?.completionId).toBe(compBody.completion.id);
+    expect(completedBefore.items[0]?.completedAt).toBe('2026-06-10T07:00:00.123456Z');
+
+    // Reopen must match inside PostgreSQL at full precision and write the `reopened` marker.
+    currentInstant = Temporal.Instant.from('2026-06-10T10:00:00Z');
+    const reopenRes = await apiRequest(alice, 'POST', `/tasks/${created.id}/reopen`, {
+      version: compBody.task.version,
+    });
+    expect(reopenRes.status).toBe(200);
+    const reopened = taskResponseSchema.parse(await reopenRes.json());
+    expect(reopened.status).toBe('open');
+    expect(reopened.completedAt).toBeNull();
+    expect(reopened.version).toBe(3);
+
+    const rowsAfterReopen = await queryCompletions(created.id);
+    expect(rowsAfterReopen.map((r) => r.kind)).toEqual(['completed', 'reopened']);
+    const marker = rowsAfterReopen[1]!;
+    expect(marker.reverts_id).toBe(compBody.completion.id);
+    expect(marker.occurrence_date).toBe('2026-06-10');
+    expect(marker.occurrence_time).toBe('15:00:00');
+    expect(marker.snapshot).toEqual({ taskVersion: compBody.task.version });
+
+    // Superseded microsecond completion disappears from Completed view.
+    const completedAfterReopen = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedAfterReopen).toEqual({ items: [], nextCursor: null });
+
+    // Completing the reopened task on the same occurrence must succeed (no 409 already_completed).
+    const reCompleteRes = await apiRequest(alice, 'POST', `/tasks/${created.id}/complete`, {
+      version: reopened.version,
+    });
+    expect(reCompleteRes.status).toBe(200);
+    const reCompBody = (await reCompleteRes.json()) as CompleteTaskResponse;
+    expect(reCompBody.task.status).toBe('completed');
+    expect(reCompBody.task.version).toBe(4);
+
+    const completedAfterReComplete = completedViewResponseSchema.parse(
+      await (await apiRequest(alice, 'GET', '/views/completed')).json(),
+    );
+    expect(completedAfterReComplete.items.map((i) => i.completionId)).toEqual([
+      reCompBody.completion.id,
+    ]);
+
+    // Undo window also preserves microsecond precision on `task_completions.completed_at`:
+    // +60 s + 1 us -> 409 cannot_undo; exact +60 s -> 200.
+    await sql`
+      UPDATE tasks
+      SET completed_at = '2026-06-10T10:00:00.123456Z'::timestamptz
+      WHERE id = ${created.id}
+    `;
+    await sql`
+      UPDATE task_completions
+      SET completed_at = '2026-06-10T10:00:00.123456Z'::timestamptz
+      WHERE id = ${reCompBody.completion.id}
+    `;
+
+    currentInstant = Temporal.Instant.from('2026-06-10T10:01:00.123457Z');
+    const undoJustPast = await apiRequest(alice, 'POST', `/tasks/${created.id}/undo`, {
+      completionId: reCompBody.completion.id,
+    });
+    expect(undoJustPast.status).toBe(409);
+    expect(await undoJustPast.json()).toEqual({ error: 'cannot_undo' });
+
+    currentInstant = Temporal.Instant.from('2026-06-10T10:01:00.123456Z');
+    const undoExact = await apiRequest(alice, 'POST', `/tasks/${created.id}/undo`, {
+      completionId: reCompBody.completion.id,
+    });
+    expect(undoExact.status).toBe(200);
+    const undoBody = (await undoExact.json()) as { task: TaskDto };
+    expect(undoBody.task.status).toBe('open');
   });
 
   it('reopens a series-ended recurring task on its last occurrence without advancing, preserves earlier completed occurrences in Completed view, and re-ends cleanly on re-complete', async () => {
@@ -1998,7 +2105,7 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(await retryAfterSourceDelete.json()).toEqual({ error: 'not_found' });
 
     // 4. Unique-violation recovery path (`23505 tasks_pkey`) also authorizes the active source:
-    // skip pre-write lookup and delete source between tag lock and insert -> must still return 404.
+    // skip the pre-write lookup so `INSERT` deterministically collides on `tasks_pkey`.
     const aliceTask2 = await createTaskApi(alice, {
       listId: alice.inboxId,
       title: 'Alice source 2',
@@ -2009,7 +2116,7 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     });
     expect(firstDup2.status).toBe(201);
 
-    // Direct 23505 recovery while source is active -> 200 (created: false)
+    // 4a. Direct 23505 recovery while source is active -> 200 (created: false).
     const recoveredActive = await duplicateTask(
       db,
       alice.id,
@@ -2021,8 +2128,33 @@ describe.skipIf(!databaseUrl)('reopen & duplicate task endpoints (integration)',
     expect(recoveredActive.created).toBe(false);
     expect(recoveredActive.task.id).toBe(dupId2);
 
-    // Delete source right before the insert triggers 23505? Even better: test a viewer on a
-    // shared list attempting duplicate with their own occupied ID -> 403 forbidden (write access).
+    // 4b. Direct 23505 recovery when source is soft-deleted right before recovery runs -> 404 not_found.
+    let recoveryHookRan = false;
+    await expect(
+      duplicateTask(db, alice.id, aliceTask2.id, { id: dupId2 }, currentInstant, {
+        skipPreWriteRetryLookup: true,
+        beforeUniqueViolationRecovery: async () => {
+          recoveryHookRan = true;
+          await deleteTask(
+            db,
+            alice.id,
+            aliceTask2.id,
+            { version: aliceTask2.version },
+            currentInstant,
+          );
+        },
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'not_found' });
+    expect(recoveryHookRan).toBe(true);
+
+    // 4c. Skipping pre-write lookup after the source is already soft-deleted -> 404 not_found.
+    await expect(
+      duplicateTask(db, alice.id, aliceTask2.id, { id: dupId2 }, currentInstant, {
+        skipPreWriteRetryLookup: true,
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'not_found' });
+
+    // 5. Read-only viewer on a shared list attempting duplicate with their own occupied ID -> 403 forbidden.
     const sharedList = await createListApi(alice, 'Shared read-only list');
     await sql`
       INSERT INTO list_members (list_id, user_id, role)
