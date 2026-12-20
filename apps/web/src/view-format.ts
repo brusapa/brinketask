@@ -1,6 +1,11 @@
 import type { TFunction } from 'i18next';
 import type { Me, TaskDto } from '@brinketask/core';
 
+export function firstWeekday(value: Me['weekStart']) {
+  const day = Number(value);
+  return Number.isInteger(day) && day >= 1 && day <= 7 ? day : 1;
+}
+
 export function dateLabel(date: Temporal.PlainDate, format: string) {
   const [year, month, day] = date.toString().split('-');
   if (format === 'yyyy-MM-dd') return date.toString();

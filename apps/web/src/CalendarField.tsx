@@ -4,7 +4,7 @@ import { isValidIsoPlainDateString, type Me } from '@brinketask/core';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { dateLabel } from './view-format';
+import { dateLabel, firstWeekday } from './view-format';
 
 export function CalendarField({
   initiallyOpen = false,
@@ -32,10 +32,8 @@ export function CalendarField({
   const toggle = useRef<HTMLButtonElement>(null);
   const selected = isValidIsoPlainDateString(value) ? Temporal.PlainDate.from(value) : undefined;
   const format = profile.dateFormat;
-  const weekStart = Number(profile.weekStart);
-  const firstWeekday =
-    Number.isInteger(weekStart) && weekStart >= 1 && weekStart <= 7 ? weekStart : 1;
-  const start = month?.subtract({ days: (month.dayOfWeek - firstWeekday + 7) % 7 });
+  const weekStart = firstWeekday(profile.weekStart);
+  const start = month?.subtract({ days: (month.dayOfWeek - weekStart + 7) % 7 });
   function edit(text: string) {
     const parts = format !== 'yyyy-MM-dd' && /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
     let iso = text;
@@ -137,7 +135,7 @@ export function CalendarField({
                   autoFocus={activeDate?.equals(day)}
                   style={
                     i === 0
-                      ? { gridColumnStart: ((month.dayOfWeek - firstWeekday + 7) % 7) + 1 }
+                      ? { gridColumnStart: ((month.dayOfWeek - weekStart + 7) % 7) + 1 }
                       : undefined
                   }
                   variant={selected?.equals(day) ? 'default' : 'ghost'}

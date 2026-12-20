@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { reorderPlan } from './task-order';
 import { App } from './App';
+import { TaskActions } from './TaskActions';
 import { initI18n } from './i18n';
 import { emptyReport } from './notification-report.test-data';
 import { followSystemColorScheme } from './theme';
@@ -3319,9 +3320,44 @@ it('ranges across visible rows and undoes successful edits around a conflict', a
 });
 
 it.each([
-  ['Due date', 'Today'],
-  ['Due date', 'Tomorrow'],
-  ['Due date', 'Next week'],
+  ['Today', '2027-03-14'],
+  ['Tomorrow', '2027-03-15'],
+  ['Next week', '2027-03-21'],
+])('sets %s using the injected instant and the profile week start', async (option, dueDate) => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ ...task, dueDate, version: 2 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(
+    <I18nextProvider i18n={await initI18n()}>
+      <TaskActions
+        state={{ rows: [task], anchor: { trigger: document.body, x: 0, y: 0 }, bulk: false }}
+        profile={{ ...profile, timeZone: 'America/New_York', weekStart: 7 }}
+        clock={() => Temporal.Instant.from('2027-03-15T02:00:00Z')}
+        completedView={false}
+        lists={[]}
+        tags={[]}
+        run={(action) => action()}
+        close={vi.fn()}
+        changed={vi.fn()}
+        notify={vi.fn()}
+        addChild={vi.fn()}
+        complete={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  fireEvent.click(menuItem('Due date'));
+  fireEvent.click(menuItem(option));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+  const [path, init] = fetcher.mock.calls[0]!;
+  expect([path, init?.method, JSON.parse(init?.body as string)]).toEqual([
+    taskPath,
+    'PATCH',
+    { dueDate, dateKind: 'allday', version: 1 },
+  ]);
+});
+
+it.each([
   ['Due date', 'No date'],
   ['Priority', 'None'],
   ['Priority', 'Low'],
@@ -3338,14 +3374,7 @@ it.each([
     screen.getByRole(section === 'Tags' ? 'menuitemcheckbox' : 'menuitem', { name: option }),
   );
   await waitFor(() => expect(mutations).toHaveBeenCalledOnce());
-  const today = Temporal.Now.plainDateISO(profile.timeZone);
   const patches: Record<string, object> = {
-    Today: { dateKind: 'allday', dueDate: today.toString() },
-    Tomorrow: { dateKind: 'allday', dueDate: today.add({ days: 1 }).toString() },
-    'Next week': {
-      dateKind: 'allday',
-      dueDate: today.add({ days: 8 - today.dayOfWeek }).toString(),
-    },
     'No date': { dateKind: 'none', rrule: null, repeatFrom: null },
     None: { priority: 0 },
     Low: { priority: 1 },
@@ -3355,6 +3384,7 @@ it.each([
     Planning: { tagIds: [eventId] },
   };
   expect(mutations).toHaveBeenCalledWith(taskPath, 'PATCH', { version: 1, ...patches[option] });
+  expect(await screen.findByText('Task updated.')).toBeVisible();
 });
 
 it('opens the calendar and subtask editor, copies a deep link and duplicates the task', async () => {

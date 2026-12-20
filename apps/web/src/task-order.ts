@@ -1,5 +1,12 @@
 import { createContext, useRef, useState, type HTMLAttributes } from 'react';
 import { generateNKeysBetween, type ListDto } from '@brinketask/core';
+export function canMoveToList(
+  rows: { parentId: string | null; listId: string }[],
+  destination: ListDto,
+) {
+  return rows.every((row) => !row.parentId) && rows.some((row) => row.listId !== destination.id);
+}
+
 export type SidebarDrag = { accepts: (list: ListDto) => boolean; move: (list: ListDto) => void };
 export const TaskDrag = createContext<{ current: SidebarDrag | null }>({ current: null });
 

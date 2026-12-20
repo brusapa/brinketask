@@ -1,8 +1,11 @@
 import { useState } from 'react';
+import { Flag } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ListDto, Me, TagDto, TaskDto, UpdateTaskInput } from '@brinketask/core';
+import { canMoveToList } from './task-order';
 import { ActionMenu, type MenuAnchor, type MenuItem } from './ActionMenu';
 import { CalendarField } from './CalendarField';
+import { firstWeekday } from './view-format';
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog';
 import { Button } from './components/ui/button';
 import type { Notice } from './Notices';
@@ -41,6 +44,7 @@ export type TaskMenuState = { rows: TaskDto[]; anchor: MenuAnchor; bulk: boolean
 export function TaskActions({
   state,
   completedView,
+  clock = Temporal.Now.instant,
   close,
   lists,
   tags,
@@ -53,6 +57,7 @@ export function TaskActions({
 }: {
   state: TaskMenuState;
   completedView: boolean;
+  clock?: () => Temporal.Instant;
   close: () => void;
   lists: ListDto[];
   tags: TagDto[];
@@ -75,9 +80,12 @@ export function TaskActions({
     void run(async () => {
       const result = await collectBatch(targets.map((task) => () => operation(task)));
       changed();
-      const summary = (success: number, failed: number, conflict: boolean) =>
-        t('menu.summary', { success, failed }) +
-        (conflict ? ' ' + t('errors.version_conflict') : '');
+      const summary = (success: number, failed: number, conflict: boolean, undo = false) =>
+        t(rows.length === 1 ? 'menu.single' : 'menu.summary', {
+          success,
+          failed,
+          undo: String(undo),
+        }) + (conflict ? ' ' + t('errors.version_conflict') : '');
       notify({
         text: summary(result.values.length, result.failed, result.conflict),
         error: !!result.failed,
@@ -88,7 +96,7 @@ export function TaskActions({
               const undone = await collectBatch(result.values.slice().reverse());
               changed();
               notify({
-                text: summary(undone.values.length, undone.failed, undone.conflict),
+                text: summary(undone.values.length, undone.failed, undone.conflict, true),
                 error: !!undone.failed,
                 duration: 5000,
               });
@@ -142,42 +150,65 @@ export function TaskActions({
       return () => api.undo(task.id, result.completion.id);
     }, targets);
   }
-  const today = Temporal.Now.plainDateISO(profile.timeZone);
+  const today = clock().toZonedDateTimeISO(profile.timeZone).toPlainDate();
+  const nextWeek = today.add({
+    days: (firstWeekday(profile.weekStart) - today.dayOfWeek + 7) % 7 || 7,
+  });
   const selectedIds = new Set(rows.map((task) => task.id));
   const items: MenuItem[] = [
     {
+      key: 'date',
       label: t('views.date'),
       children: [
         { label: t('views.today'), action: () => date(today.toString()) },
         { label: t('views.tomorrow'), action: () => date(today.add({ days: 1 }).toString()) },
         {
           label: t('menu.nextWeek'),
-          action: () => date(today.add({ days: 8 - today.dayOfWeek }).toString()),
+          action: () => date(nextWeek.toString()),
         },
         { label: t('menu.noDate'), action: () => date(null) },
         { label: t('menu.pick'), keepOpen: true, action: () => setDialog('date') },
       ],
     },
     {
+      key: 'priority',
       label: t('detail.priority'),
       children: ([0, 1, 3, 5] as const).map((priority) => ({
         label: t(`priority.p${priority}`),
+        icon: (
+          <Flag
+            aria-hidden="true"
+            size={16}
+            className={
+              'mr-2 inline ' +
+              {
+                0: 'text-muted-foreground',
+                1: 'text-primary',
+                3: 'text-amber-600',
+                5: 'text-destructive',
+              }[priority]
+            }
+          />
+        ),
         action: () => batch(edit((task) => [{ priority }, { priority: task.priority }])),
       })),
     },
     {
+      key: 'move',
       label: t('org.move'),
-      disabled: rows.some((task) => task.parentId !== null),
+      disabled: !lists.some((list) => canMoveToList(rows, list)),
       children: lists.map((list) => ({
         label: list.name,
-        disabled: rows.every((task) => task.listId === list.id),
+        disabled: !canMoveToList(rows, list),
         action: () =>
           batch(
             edit((task) => [{ listId: list.id }, { listId: task.listId, sortKey: task.sortKey }]),
+            rows.filter((task) => task.listId !== list.id),
           ),
       })),
     },
     {
+      key: 'tags',
       label: t('org.tags'),
       disabled: !tags.length,
       children: tags.flatMap((tag) => {
@@ -303,6 +334,9 @@ export function TaskActions({
               ))}
             </>
           )}
+          <Button variant="outline" onClick={close}>
+            {t('actions.cancel')}
+          </Button>
         </DialogContent>
       </Dialog>
     );

@@ -364,6 +364,7 @@
     "clear": "Clear selection",
     "addTag": "Add {name}",
     "removeTag": "Remove {name}",
+    "single": "{failed, plural, =0 {{undo, select, true {Change undone.} other {Task updated.}}} other {{undo, select, true {Could not undo the change.} other {Could not update the task.}}}}",
     "summary": "{success} succeeded, {failed} failed."
   }
 }

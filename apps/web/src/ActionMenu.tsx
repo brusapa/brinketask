@@ -1,15 +1,15 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 export type MenuItem = {
   label: string;
   action?: () => void;
-  children?: MenuItem[];
+  icon?: ReactNode;
   checked?: boolean;
   keepOpen?: boolean;
   danger?: boolean;
   disabled?: boolean;
-};
+} & ({ key: string; children: MenuItem[] } | { children?: undefined });
 export type MenuAnchor = { trigger: HTMLElement; x: number; y: number };
 
 export function ActionMenu({
@@ -24,8 +24,21 @@ export function ActionMenu({
   close: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
-  const [stack, setStack] = useState<MenuItem[]>([]);
+  const [navigation, navigate] = useState<{ anchor: MenuAnchor; path: string[] }>({
+    anchor,
+    path: [],
+  });
+  if (navigation.anchor !== anchor) navigate({ anchor, path: [] });
+  const stack: MenuItem[] = [];
+  let visible = items;
+  for (const key of navigation.path) {
+    const submenu = visible.find((item) => item.children && item.key === key);
+    if (!submenu?.children) break;
+    stack.push(submenu);
+    visible = submenu.children;
+  }
   const current = stack.at(-1);
+  const hasEnabledItems = visible.some((item) => !item.disabled);
   const returnIndex = useRef(0);
   useLayoutEffect(() => {
     const menu = panel.current!;
@@ -36,11 +49,11 @@ export function ActionMenu({
     }
     place();
     const buttons = menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
-    (buttons[returnIndex.current] ?? buttons[0])?.focus();
+    (buttons[returnIndex.current] ?? buttons[0] ?? menu).focus();
     returnIndex.current = 0;
     window.addEventListener('resize', place);
     return () => window.removeEventListener('resize', place);
-  }, [anchor, current]);
+  }, [anchor, navigation, hasEnabledItems]);
   useLayoutEffect(() => {
     function outside(e: PointerEvent) {
       if (e.target instanceof Node && !panel.current?.contains(e.target)) close();
@@ -56,6 +69,7 @@ export function ActionMenu({
     <div
       popover={typeof HTMLElement.prototype.showPopover === 'function' ? 'manual' : undefined}
       role="menu"
+      tabIndex={-1}
       aria-label={current?.label ?? label}
       ref={panel}
       className="fixed right-auto bottom-auto z-50 m-0 grid max-h-dvh max-w-full min-w-40 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-lg"
@@ -66,14 +80,12 @@ export function ActionMenu({
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         if ((e.key === 'ArrowLeft' || e.key === 'Escape') && current) {
           const parent = stack.at(-2)?.children ?? items;
-          returnIndex.current = parent
-            .filter((i) => !i.disabled)
-            .findIndex((i) => i.label === current.label);
-          setStack(stack.slice(0, -1));
+          returnIndex.current = parent.filter((i) => !i.disabled).indexOf(current);
+          navigate({ anchor, path: navigation.path.slice(0, stack.length - 1) });
         } else if (e.key === 'Escape' || e.key === 'Tab') dismiss();
         else if (e.key === 'ArrowRight' && buttons[index]?.hasAttribute('aria-haspopup'))
           buttons[index]?.click();
-        else if (['Home', 'End', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+        else if (buttons.length && ['Home', 'End', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
           const next =
             e.key === 'Home'
               ? 0
@@ -81,12 +93,15 @@ export function ActionMenu({
                 ? buttons.length - 1
                 : (index + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
           buttons[next]?.focus();
-        } else return;
+        } else {
+          if (e.key.length === 1) e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
       }}
     >
-      {(current?.children ?? items).map((item, i) => (
+      {visible.map((item, i) => (
         <button
           key={i}
           tabIndex={-1}
@@ -99,7 +114,8 @@ export function ActionMenu({
             (item.danger ? 'text-destructive' : '')
           }
           onClick={() => {
-            if (item.children) setStack([...stack, item]);
+            if (item.children)
+              navigate({ anchor, path: [...navigation.path.slice(0, stack.length), item.key] });
             else {
               anchor.trigger.focus();
               if (!item.keepOpen) close();
@@ -107,6 +123,7 @@ export function ActionMenu({
             }
           }}
         >
+          {item.icon}
           {item.label}
           {item.checked && <span aria-hidden="true"> ✓</span>}
           {item.children && <span aria-hidden="true"> ›</span>}
