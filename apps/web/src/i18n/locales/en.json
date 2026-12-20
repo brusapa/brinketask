@@ -348,6 +348,7 @@
     "reminders": "{count, plural, one {# reminder} other {# reminders}}"
   },
   "menu": {
+    "newList": "New list in folder",
     "nextWeek": "Next week",
     "noDate": "No date",
     "pick": "Pick…",

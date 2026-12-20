@@ -7,12 +7,20 @@ import { ApiError, get } from './api/tasks';
 import { instantLabel } from './view-format';
 
 export function Completed({
+  rowEvents,
+  menuButton,
+  selectionBar,
+  marked,
   notice,
   revision,
   profile,
   expired,
   open,
 }: {
+  rowEvents: (task: { id: string }, visible: { id: string }[]) => React.HTMLAttributes<HTMLElement>;
+  menuButton: (task: { id: string }) => ReactNode;
+  selectionBar: (visible: { id: string }[]) => ReactNode;
+  marked: string[];
   notice?: ReactNode;
   revision: number;
   profile: Me;
@@ -66,7 +74,10 @@ export function Completed({
     let live = true;
     get(selected)
       .then((task) => {
-        if (live) open(task);
+        if (live) {
+          open(task);
+          select(undefined);
+        }
       })
       .catch((e) => {
         if (!live) return;
@@ -78,6 +89,7 @@ export function Completed({
       live = false;
     };
   }, [selected, open, expired, t]);
+  const visible = [...new Set(page?.items.map((item) => item.taskId))].map((id) => ({ id }));
   return (
     <main className="task-list">
       <h1 tabIndex={-1}>{t('views.completed')}</h1>
@@ -91,16 +103,24 @@ export function Completed({
               ? t('views.emptyCompleted')
               : ''}
       </p>
+      {selectionBar(visible)}
       <ul aria-busy={busy || (!error && firstPageRevision !== loadedRevision)}>
         {page?.items.map((item) => (
-          <li key={item.id} className="border-b py-2">
+          <li
+            {...rowEvents({ id: item.taskId }, visible)}
+            data-marked={marked.includes(item.taskId) || undefined}
+            key={item.id}
+            className="group data-[marked]:bg-primary/15 border-b py-2"
+          >
             <Button
+              data-task-title
               variant="ghost"
               className="h-auto max-w-full whitespace-normal text-left"
               onClick={() => select(item.taskId)}
             >
               {item.title}
             </Button>
+            {menuButton({ id: item.taskId })}
             <div className="flex flex-wrap items-center gap-2 px-3 text-sm text-muted-foreground">
               <span
                 className="size-2 rounded-full border"

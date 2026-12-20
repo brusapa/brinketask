@@ -3278,7 +3278,7 @@ it('navigates the task menu and restores focus after a submenu', async () => {
   expect(screen.getByRole('menuitem', { name: 'Tomorrow' })).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-  expect(screen.getByRole('button', { name: 'Task actions' })).toHaveFocus();
+  expect(title).toHaveFocus();
 });
 
 it('ranges across visible rows and undoes successful edits around a conflict', async () => {
@@ -3316,4 +3316,79 @@ it('ranges across visible rows and undoes successful edits around a conflict', a
   expect(mutations.mock.calls.slice(-2).map((c) => c[2])).toEqual(
     Array(2).fill({ priority: 0, version: 2 }),
   );
+});
+
+it.each([
+  ['Due date', 'Today'],
+  ['Due date', 'Tomorrow'],
+  ['Due date', 'Next week'],
+  ['Due date', 'No date'],
+  ['Priority', 'None'],
+  ['Priority', 'Low'],
+  ['Priority', 'Medium'],
+  ['Priority', 'High'],
+  ['Move to list', 'Roadmap'],
+  ['Tags', 'Planning'],
+])('applies %s / %s through the versioned task endpoint', async (section, option) => {
+  await workspace([task], undefined, true);
+  mutations.mockReturnValue(Response.json({ ...task, version: 2 }));
+  fireEvent.contextMenu(await screen.findByRole('button', { name: task.title }));
+  fireEvent.click(screen.getByRole('menuitem', { name: section }));
+  fireEvent.click(
+    screen.getByRole(section === 'Tags' ? 'menuitemcheckbox' : 'menuitem', { name: option }),
+  );
+  await waitFor(() => expect(mutations).toHaveBeenCalledOnce());
+  const today = Temporal.Now.plainDateISO(profile.timeZone);
+  const patches: Record<string, object> = {
+    Today: { dateKind: 'allday', dueDate: today.toString() },
+    Tomorrow: { dateKind: 'allday', dueDate: today.add({ days: 1 }).toString() },
+    'Next week': {
+      dateKind: 'allday',
+      dueDate: today.add({ days: 8 - today.dayOfWeek }).toString(),
+    },
+    'No date': { dateKind: 'none', rrule: null, repeatFrom: null },
+    None: { priority: 0 },
+    Low: { priority: 1 },
+    Medium: { priority: 3 },
+    High: { priority: 5 },
+    Roadmap: { listId: eventId },
+    Planning: { tagIds: [eventId] },
+  };
+  expect(mutations).toHaveBeenCalledWith(taskPath, 'PATCH', { version: 1, ...patches[option] });
+});
+
+it('opens the calendar and subtask editor, copies a deep link and duplicates the task', async () => {
+  await workspace();
+  const title = await screen.findByRole('button', { name: task.title });
+  const open = () => fireEvent.contextMenu(title);
+  const item = (name: string) => screen.getByRole('menuitem', { name });
+  open();
+  fireEvent.click(item('Due date'));
+  fireEvent.click(item('Pick…'));
+  expect(screen.getByRole('button', { name: 'Next month' })).toBeVisible();
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Task actions' })).toHaveFocus());
+  open();
+  fireEvent.click(item('Add subtask'));
+  await waitFor(() => expect(screen.getByLabelText('Add subtask')).toHaveFocus());
+  fireEvent.click(screen.getByRole('button', { name: 'Close details' }));
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  try {
+    open();
+    fireEvent.click(item('Copy link'));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(location.origin + '/tasks/' + taskId),
+    );
+    await screen.findByText('Task link copied');
+  } finally {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  }
+  mutations.mockReturnValue(Response.json({ ...task, id: eventId }));
+  open();
+  fireEvent.click(item('Duplicate'));
+  await waitFor(() => expect(mutations).toHaveBeenCalledOnce());
+  const [path, method, body] = mutations.mock.calls[0]!;
+  expect([path, method]).toEqual([taskPath + '/duplicate', 'POST']);
+  expect(body.id).toMatch(/^[a-f0-9-]{36}$/);
 });

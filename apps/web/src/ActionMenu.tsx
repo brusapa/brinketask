@@ -29,6 +29,7 @@ export function ActionMenu({
   const returnIndex = useRef(0);
   useLayoutEffect(() => {
     const menu = panel.current!;
+    menu.showPopover?.();
     function place() {
       menu.style.left = Math.max(0, Math.min(anchor.x, innerWidth - menu.offsetWidth)) + 'px';
       menu.style.top = Math.max(0, Math.min(anchor.y, innerHeight - menu.offsetHeight)) + 'px';
@@ -53,10 +54,11 @@ export function ActionMenu({
   }
   return createPortal(
     <div
+      popover={typeof HTMLElement.prototype.showPopover === 'function' ? 'manual' : undefined}
       role="menu"
       aria-label={current?.label ?? label}
       ref={panel}
-      className="fixed z-50 grid max-h-dvh max-w-full min-w-40 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-lg"
+      className="fixed right-auto bottom-auto z-50 m-0 grid max-h-dvh max-w-full min-w-40 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-lg"
       onKeyDown={(e) => {
         const buttons = Array.from(
           e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
@@ -64,7 +66,9 @@ export function ActionMenu({
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         if ((e.key === 'ArrowLeft' || e.key === 'Escape') && current) {
           const parent = stack.at(-2)?.children ?? items;
-          returnIndex.current = parent.filter((i) => !i.disabled).indexOf(current);
+          returnIndex.current = parent
+            .filter((i) => !i.disabled)
+            .findIndex((i) => i.label === current.label);
           setStack(stack.slice(0, -1));
         } else if (e.key === 'Escape' || e.key === 'Tab') dismiss();
         else if (e.key === 'ArrowRight' && buttons[index]?.hasAttribute('aria-haspopup'))
@@ -109,6 +113,6 @@ export function ActionMenu({
         </button>
       ))}
     </div>,
-    document.body,
+    anchor.trigger.closest('[role=dialog]') ?? document.body,
   );
 }

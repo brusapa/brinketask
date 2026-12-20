@@ -19,7 +19,6 @@ import { OrganizationNav } from './OrganizationNav';
 import { loadOrganization, type Organization } from './api/org';
 import type { SmartView } from './api/views';
 import { CompletedQuickAdd } from './QuickAdd';
-import { Completed } from './Completed';
 import { TaskList } from './TaskList';
 import { Settings } from './Settings';
 import * as push from './push';
@@ -357,7 +356,7 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
               searchOrigin.current?.focus();
             }}
             onEscapeKeyDown={(event) => {
-              if (event.target instanceof Element && event.target.closest('.detail'))
+              if (event.target instanceof Element && event.target.closest('.detail,[role=menu]'))
                 event.preventDefault();
             }}
           >
@@ -419,38 +418,28 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
             {t('shell.retry')}
           </Button>
         </main>
-      ) : view === 'completed' ? (
-        <Completed
+      ) : active ? (
+        <TaskList
           notice={
-            <>
-              {zoneNotice}
-              <p className="text-sm text-muted-foreground">{t('order.manual')}</p>
-              {active && org && (
+            view === 'completed' ? (
+              <>
+                {zoneNotice}
+                <p className="text-sm text-muted-foreground">{t('order.manual')}</p>
                 <CompletedQuickAdd
-                  listId={org.lists.find((l) => l.kind === 'inbox')!.id}
-                  lists={org.lists}
-                  tags={org.tags}
+                  listId={org!.lists.find((l) => l.kind === 'inbox')!.id}
+                  lists={org!.lists}
+                  tags={org!.tags}
                   profile={profile}
                   onExpired={onExpired}
                 />
-              )}
-            </>
+              </>
+            ) : (
+              zoneNotice
+            )
           }
-          revision={taskRevision}
-          profile={profile}
-          expired={onExpired}
-          open={(task) => {
-            navigate();
-            setView(undefined);
-            setActive(org?.lists.find((list) => list.id === task.listId));
-            setLinked(task);
-          }}
-        />
-      ) : active ? (
-        <TaskList
-          notice={zoneNotice}
           key={view ?? active.id}
-          view={view}
+          completedView={view === 'completed'}
+          view={view === 'completed' ? undefined : view}
           heading={
             tag?.name ??
             (view === 'today' || view === 'tomorrow' || view === 'next7'

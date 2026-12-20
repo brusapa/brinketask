@@ -12,7 +12,7 @@ type Undo = () => Promise<unknown>;
 type Operation = (row: TaskDto) => Promise<Undo>;
 type Patch = Omit<UpdateTaskInput, 'version'>;
 
-export async function collectBatch<T>(work: (() => Promise<T>)[]) {
+async function collectBatch<T>(work: (() => Promise<T>)[]) {
   const values: T[] = [];
   let failed = 0;
   let conflict = false;
@@ -55,7 +55,7 @@ export function TaskActions({
   lists: ListDto[];
   tags: TagDto[];
   profile: Me;
-  run: (action: () => Promise<void>, id?: string) => void;
+  run: (action: () => Promise<void>, id?: string) => Promise<void>;
   changed: () => void;
   notify: (notice: Notice) => void;
   addChild: (row: TaskDto) => void;
@@ -68,7 +68,7 @@ export function TaskActions({
   const [picked, pick] = useState(row.dueDate ?? '');
   function batch(operation: Operation) {
     close();
-    run(async () => {
+    void run(async () => {
       const result = await collectBatch(rows.map((task) => () => operation(task)));
       changed();
       const summary = (success: number, failed: number, conflict: boolean) =>
@@ -80,7 +80,7 @@ export function TaskActions({
         duration: 10000,
         ...(result.values.length && {
           undo: () =>
-            run(async () => {
+            void run(async () => {
               const undone = await collectBatch(result.values.slice().reverse());
               changed();
               notify({
@@ -106,7 +106,7 @@ export function TaskActions({
           {
             dateKind: task.dateKind,
             dueDate: task.dueDate,
-            dueTime: task.dueTime,
+            dueTime: task.dueTime?.slice(0, 5) ?? null,
             timeZone: task.timeZone,
             rrule: task.rrule,
             repeatFrom: task.repeatFrom,
@@ -214,7 +214,7 @@ export function TaskActions({
       label: t(!bulk && row.status === 'completed' ? 'menu.reopen' : 'report.complete'),
       action: () => {
         if (!bulk && row.status === 'completed')
-          run(async () => {
+          void run(async () => {
             await api.reopen(row.id, row.version);
             changed();
           }, row.id);

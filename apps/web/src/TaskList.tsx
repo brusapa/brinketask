@@ -1,3 +1,4 @@
+import { Completed } from './Completed';
 import { TaskActions, type TaskMenuState } from './TaskActions';
 import { OrderMenu } from './OrderMenu';
 import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
@@ -48,6 +49,7 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  completedView = false,
   search = false,
   notice: zoneNotice,
   view,
@@ -63,6 +65,7 @@ export function TaskList({
   profile,
 }: {
   profile: Me;
+  completedView?: boolean;
   search?: boolean;
   notice?: ReactNode;
   list: ListDto;
@@ -152,7 +155,7 @@ export function TaskList({
   }
   useEffect(() => {
     let live = true;
-    if (search) return;
+    if (search || completedView) return;
     const request = view
       ? sections(view, sort).then((groups) => {
           if (live) setGroups(groups);
@@ -218,7 +221,19 @@ export function TaskList({
     return () => {
       live = false;
     };
-  }, [search, list.id, onExpired, t, attempt, linked, revision, view, sort, reloadOrganization]);
+  }, [
+    completedView,
+    search,
+    list.id,
+    onExpired,
+    t,
+    attempt,
+    linked,
+    revision,
+    view,
+    sort,
+    reloadOrganization,
+  ]);
   function replace(task: TaskDto) {
     if (task.parentId) {
       const update = (row: TaskDto) =>
@@ -236,7 +251,7 @@ export function TaskList({
       return;
     }
     setLinkedTask((prev) => (prev?.id === task.id ? task : prev));
-    if (search) return;
+    if (search || completedView) return;
     if (view) {
       setRows((current) =>
         current.flatMap((row) => {
@@ -267,7 +282,7 @@ export function TaskList({
     setBusy(true);
     try {
       await action();
-      if (search || view || !mounted.current) invalidate();
+      if (completedView || search || view || !mounted.current) invalidate();
     } catch (e) {
       let error = e;
       if (
@@ -277,7 +292,7 @@ export function TaskList({
       ) {
         try {
           replace(await api.get(id));
-          if (search || view || !mounted.current) invalidate();
+          if (completedView || search || view || !mounted.current) invalidate();
           if (e.kind === 'not_found') {
             if (refreshMissing === 'organization') {
               try {
@@ -339,22 +354,31 @@ export function TaskList({
   );
   const [marked, setMarked] = useState<string[]>([]);
   const [menu, setMenu] = useState<TaskMenuState>();
+  const [historyGeneration, refreshHistory] = useState(0);
   const anchorId = useRef<string>(undefined);
   function openMenu(
-    tasks: TaskDto[],
+    tasks: (TaskDto | { id: string })[],
     trigger: HTMLElement,
     bulk = false,
     point?: { clientX: number; clientY: number },
   ) {
     if (busy || !tasks.length) return;
     const rect = trigger.getBoundingClientRect();
-    setMenu({
-      rows: tasks,
-      bulk,
-      anchor: { trigger, x: point?.clientX ?? rect.left, y: point?.clientY ?? rect.bottom },
+    const anchor = { trigger, x: point?.clientX ?? rect.left, y: point?.clientY ?? rect.bottom };
+    if (tasks.every((task): task is TaskDto => 'version' in task)) {
+      setMenu({ rows: tasks, bulk, anchor });
+      return;
+    }
+    void run(async () => {
+      const rows = [];
+      for (const task of tasks) rows.push(await api.get(task.id));
+      setMenu({ rows, bulk, anchor });
     });
   }
-  function rowEvents(task: TaskDto, visible: TaskDto[]): React.HTMLAttributes<HTMLElement> {
+  function rowEvents(
+    task: TaskDto | { id: string },
+    visible: (TaskDto | { id: string })[],
+  ): React.HTMLAttributes<HTMLElement> {
     const trigger = (el: HTMLElement) =>
       el.querySelector<HTMLButtonElement>('[data-task-actions]')!;
     return {
@@ -365,7 +389,7 @@ export function TaskList({
       onKeyDownCapture: (e) => {
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           e.preventDefault();
-          openMenu([task], trigger(e.currentTarget));
+          openMenu([task], e.target instanceof HTMLElement ? e.target : trigger(e.currentTarget));
         } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
           e.preventDefault();
           setMarked(visible.map((r) => r.id));
@@ -399,7 +423,7 @@ export function TaskList({
       },
     };
   }
-  function menuButton(task: TaskDto) {
+  function menuButton(task: TaskDto | { id: string }) {
     return (
       <Button
         data-task-actions
@@ -415,7 +439,7 @@ export function TaskList({
       </Button>
     );
   }
-  function selectionBar(visible: TaskDto[]) {
+  function selectionBar(visible: (TaskDto | { id: string })[]) {
     const tasks = visible.filter((task) => marked.includes(task.id));
     if (!tasks.length) return null;
     return (
@@ -490,10 +514,10 @@ export function TaskList({
           } catch (error) {
             if (error instanceof api.ApiError && error.kind === 'unauthenticated') throw error;
             failed = true;
-            invalidate();
             if (tasks.length === 1) throw error;
           }
         }
+        if (failed) invalidate();
         setMarked([]);
         notify({
           text: t(failed ? 'order.partial' : 'order.moved', {
@@ -502,7 +526,7 @@ export function TaskList({
           }),
           error: failed,
           duration: 10000,
-          undo: () => void run(undo),
+          ...(moved.length && { undo: () => void run(undo) }),
         });
       },
       tasks[0]?.id,
@@ -642,6 +666,25 @@ export function TaskList({
     });
   }
   function renderList() {
+    if (completedView)
+      return (
+        <Completed
+          key={historyGeneration}
+          notice={zoneNotice}
+          revision={revision}
+          profile={profile}
+          expired={onExpired}
+          rowEvents={rowEvents}
+          menuButton={menuButton}
+          selectionBar={selectionBar}
+          marked={marked}
+          open={(task) => {
+            setLinkedTask(task);
+            linkedId.current = task.id;
+            select(task.id);
+          }}
+        />
+      );
     if (search)
       return (
         <Search
@@ -904,7 +947,9 @@ export function TaskList({
           run={run}
           changed={() => {
             setMarked([]);
-            invalidate();
+            if (completedView) refreshHistory((n) => n + 1);
+            if (search || completedView) select(undefined);
+            if (!search && !completedView && !view) invalidate();
           }}
           notify={notify}
           complete={requestCompletion}
