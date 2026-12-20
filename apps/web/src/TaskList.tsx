@@ -339,7 +339,7 @@ export function TaskList({
   function moveTasks(tasks: TaskDto[], destination: ListDto) {
     const moved: { before: TaskDto; after: TaskDto }[] = [];
     async function undo() {
-      let failure: unknown;
+      let failure: Error | undefined;
       for (const { before, after } of moved) {
         try {
           replace(
@@ -350,7 +350,7 @@ export function TaskList({
             }),
           );
         } catch (error) {
-          failure = error;
+          failure = error instanceof Error ? error : new Error();
           if (error instanceof api.ApiError && error.kind === 'unauthenticated') break;
         }
       }
