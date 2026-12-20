@@ -16,8 +16,10 @@ and look, not code to port; build with the existing React + shadcn/ui components
 1. **`POST /api/v1/tasks/:id/reopen`** `{ version }`: reopens a completed NON-recurring task or subtask (recurring tasks
    never stay completed except at series end: decide and document whether a series-ended task can be reopened — it should,
    restoring it as open on its last occurrence without advancing). Clears `completed_at/completed_by`, regenerates pending
-   reminder jobs only for future fire times (past ones are not sent), bumps `version`, appends nothing to
-   `task_completions` history (document) and makes the Completed view drop it. Reopening a subtask whose parent is completed
+   reminder jobs only for future fire times (past ones are not sent), bumps `version`, appends a durable
+   `kind = 'reopened'` reversal row to `task_completions` referencing the superseded completion (omitted only for
+   cascade-completed subtasks, which have no completion row of their own; see `DECISIONS.md` and `docs/api.md`) and
+   makes the Completed view drop it. Reopening a subtask whose parent is completed
    reopens it alone (document). 409 on stale version; 404 isolation; same transaction rules as complete.
 2. **`POST /api/v1/tasks/:id/duplicate`** `{ id? }` (client UUIDv7 for idempotency): atomic copy of a task with title
    (no "copy" suffix decided by the UI: accept optional `title`), description, priority, tags, date fields, recurrence (series

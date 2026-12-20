@@ -25,7 +25,7 @@ Implementer: Gemini 4 Neon
   - Implemented `reopenTask` and mounted `POST /api/v1/tasks/:id/reopen` returning `200 TaskDto` (`Cache-Control: no-store`, session-authenticated, same-origin CSRF protected).
   - Follows the global lock order in one transaction: `users (FOR SHARE)` → `lists (FOR SHARE)` → `parent task (FOR SHARE, if subtask)` → `target task (FOR UPDATE)` → `reminder_jobs` → `notification_deliveries`.
   - Enforces optimistic concurrency (`409 version_conflict` with `currentVersion`), status validation (`409 not_completed` when already open, including after an `undo`), and active `list_members` isolation (`404 not_found` for nonexistent, soft-deleted, or foreign tasks).
-  - **Durable append-only `reopened` marker (`DATA-MODEL.md`, `DECISIONS.md`):** looks up the task's current completion matching `task.completedAt` via `isCurrentCompletionSql` and appends a `kind = 'reopened'` row with `reverts_id` = superseded completion, `completed_at` = reopen time, `completed_by` = caller, copied `occurrence_date`/`occurrence_time`, and `snapshot = { "taskVersion": <version before reopen> }` (omitted only for cascade-completed subtasks, which have no `task_completions` row of their own). `task_completions` is never updated or deleted; completing the reopened task again appends a fresh `completed` row.
+  - **Durable append-only `reopened` marker (`DATA-MODEL.md`, `DECISIONS.md`):** looks up the task's current completion by comparing `task_completions.completed_at = tasks.completed_at` inside PostgreSQL at full microsecond precision (joining the locked `tasks` row) with `isCurrentCompletionSql`, and appends a `kind = 'reopened'` row with `reverts_id` = superseded completion, `completed_at` = reopen time, `completed_by` = caller, copied `occurrence_date`/`occurrence_time`, and `snapshot = { "taskVersion": <version before reopen> }` (omitted only for cascade-completed subtasks, which have no `task_completions` row of their own). `task_completions` is never updated or deleted; completing the reopened task again appends a fresh `completed` row.
   - Clears `completed_at` and `completed_by`, sets `status = 'open'`, bumps `version` and `updated_at`, and regenerates pending `reminder_jobs` only for strictly future fire times (`onlyFutureAfter: now`).
   - **Series-ended recurring tasks:** permitted. Restores the task as `open` on its last occurrence without advancing, restoring `occurrence_count` from the ending completion's snapshot **only** if the task still belongs to the series that ended (same canonical `rrule` and `repeat_from`, and `task.occurrence_count > snapshot.task.occurrenceCount` so a rule edit performed while completed keeps its restarted `occurrence_count = 0` and full `COUNT`).
   - **Subtasks under a completed parent:** reopening a subtask reopens the subtask alone without modifying the parent.
@@ -64,6 +64,20 @@ Implementer: Gemini 4 Neon
 - **I4 (Spec coverage table):** rewrote the table below per `PROCESS.md` with one row per requirement of `SPEC-MVP.md` §5.2, §5.4, §5.5 and prototype `design/proposals/gemini-a-v2/NOTES.md` items 4, 5, 6 (separate row per item) plus brief deliverables and E2E deferral.
 - **M1 (Pre-existing sort-key tie placement):** documented the weaker "immediately after the tied group" ordering guarantee in `docs/api.md`, `tasks/P1-T19a-reopen-duplicate-backend.md`, and code comments, and added an integration test covering pre-existing tied siblings.
 
+### 6. Fix round 3 summary (addressing `reviews/PR45-r3-claude.md` and `reviews/PR45-r3-gpt.md`)
+- **I1 (GPT IMPORTANT — full-precision completion timestamp comparison + audit):**
+  - Updated `reopenTask`'s current-completion lookup (`apps/server/src/tasks/service.ts`) to join the locked `tasks` row and compare `task_completions.completed_at = tasks.completed_at` inside PostgreSQL at full microsecond precision instead of binding `task.completedAt` as a millisecond-truncated JS `Date`.
+  - Audited every other completion/task timestamp path:
+    - `isCurrentCompletionSql` (`apps/server/src/tasks/completions.ts`): no timestamp comparisons.
+    - `hasCurrentOccurrenceCompletion` (`apps/server/src/tasks/service.ts`): compares civil `occurrence_date::date` and `occurrence_time::time` only.
+    - `listCompletedView` (`apps/server/src/tasks/views.ts`): already compares `tc.completed_at = t.completed_at` inside PostgreSQL and formats/casts cursors via `to_char(... 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` / `::timestamptz`.
+    - `undoTaskCompletion` (`apps/server/src/tasks/service.ts`): switched the undo-window check from `dbTimestampToInstant(completion.completedAt)` (JS `Date` ms truncation) to `to_char(task_completions.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` + `Temporal.Instant.from(...)` so microsecond precision is preserved.
+  - Added fixed-clock integration test (`apps/server/src/tasks/reopen-duplicate.integration.test.ts`) stamping both `tasks.completed_at` and `task_completions.completed_at` with `'2026-06-10T07:00:00.123456Z'::timestamptz`, asserting `reopened` marker creation (`reverts_id`), disappearance from Completed view, successful re-completion on the same occurrence (no `409 already_completed`), and microsecond undo-window boundary precision (confirmed via negative control).
+- **Brief sync (GPT MINOR):** updated `tasks/P1-T19a-reopen-duplicate-backend.md` Deliverable 1 to replace the superseded "appends nothing" clause with the accepted `kind = 'reopened'` marker rule and cascade-completed subtask exception.
+- **Claude m-1 (`toCompletionDto` cast):** widened the `kind` cast in `toCompletionDto` (`apps/server/src/tasks/service.ts`) to `CompletionDto['kind']`.
+- **Claude m-2 (`23505` recovery test & comments):** added `DuplicateTaskTestHooks.beforeUniqueViolationRecovery` and exercised deleted-source `23505 tasks_pkey` recovery (`404 not_found`, asserting the hook ran), plus `skipPreWriteRetryLookup: true` after soft-deletion (`404`), and cleaned up the step 4/5 comments.
+- **Claude m-3 (reopen lookup assumption comment):** added a one-line comment at `reopenTask`'s completion lookup documenting that one transaction never inserts two completion rows for the same task.
+
 ## Self-review against `docs/CONVENTIONS.md`
 
 - [x] **Lock order & concurrency (§1):** `reopenTask` locks `users -> lists -> parent -> target -> reminder_jobs -> deliveries`; `duplicateTask` locks `users -> lists -> tags (id ASC) -> parent -> source -> subtasks (id ASC)` and retries the transaction if a concurrent edit attaches an active tag not covered by `lockedTagIds`. No `FOR SHARE` → `FOR UPDATE` upgrade.
@@ -93,8 +107,12 @@ Implementer: Gemini 4 Neon
 14. `fix(server): verify duplicate tag locks on retry and authorize source before idempotency`
 15. `test(server): cover reopened marker, recurrence edits, duplicate locks and source auth`
 16. `docs: document reopened marker semantics, duplicate guarantees, and full spec coverage`
+17. `docs(reviews): PR45 round 3 reviews`
+18. `fix(server): compare completion timestamps at full precision in reopen and undo`
+19. `test(server): cover microsecond reopen lookup and 23505 deleted-source recovery`
+20. `docs(tasks): sync T19a brief history contract and round 3 report`
 
-## Verification commands and results (after fix round 2)
+## Verification commands and results (after fix round 3)
 
 Executed inside `nix develop` (Node `v24.22.3`, pnpm `12.9.0`, PostgreSQL `18.7`):
 
@@ -104,9 +122,9 @@ Executed inside `nix develop` (Node `v24.22.3`, pnpm `12.9.0`, PostgreSQL `18.7`
 | `pnpm typecheck` | Pass (`packages/core`, `apps/server`, `apps/web`) |
 | `pnpm lint` (`eslint . && prettier --check .`) | Pass (0 errors/warnings) |
 | `pnpm build` | Pass (`packages/core`, `apps/server`, `apps/web`) |
-| `pnpm -r test` (with throwaway PostgreSQL `BRINKETASK_TEST_DATABASE_URL`) | Pass: `@brinketask/core` 15 files / 597 tests; `@brinketask/web` 14 files / 271 tests; `@brinketask/server` 29 files / 437 tests (0 failed, 0 skipped) |
-| `nix fmt -- --fail-on-change` | Pass (`formatted 1 files (0 changed)`) |
-| `nix flake check --no-write-lock-file -L` | Pass (`all checks passed!` — 26 flake checks incl. `quality`, `nixos`, `nixos-login`, `format`, `shellcheck`, `actionlint`, `module-eval`) |
+| `pnpm -r test` (with throwaway PostgreSQL `BRINKETASK_TEST_DATABASE_URL`) | Pass: `@brinketask/core` 16 files / 599 tests; `@brinketask/web` 15 files / 274 tests; `@brinketask/server` 31 files / 450 tests (incl. 19 tests in `reopen-duplicate.integration.test.ts`; 0 failed, 0 skipped) |
+| Negative control (`reopen-duplicate.integration.test.ts -t "microsecond"` with JS `Date` comparison restored) | Confirmed failure (`expected [ 'completed' ] to deeply equal [ 'completed', 'reopened' ]`) |
+| `nix build --no-link .#checks.x86_64-linux.quality .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L` | Pass (`quality`, `format`, `shellcheck`, `module-eval` green; `quality` passed typecheck, lint, build, and 599 core + 274 web + 450 server tests) |
 | `git diff --check` | Pass (clean) |
 
 ## Spec coverage table
