@@ -274,7 +274,14 @@ export function OrganizationNav({
           }
           if (index >= 0 && siblings.some((r) => r.id === drag)) e.preventDefault();
         }}
-        onDragLeave={() => setTarget(undefined)}
+        onDragLeave={(event) => {
+          if (
+            event.relatedTarget instanceof Node &&
+            event.currentTarget.contains(event.relatedTarget)
+          )
+            return;
+          setTarget((current) => (current === row.id ? undefined : current));
+        }}
         onDrop={(e) => {
           setTarget(undefined);
           if (taskDrag.current) {

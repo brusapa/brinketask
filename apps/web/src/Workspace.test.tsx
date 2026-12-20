@@ -3044,3 +3044,61 @@ it.each(['next', 'previous', 'empty', 'smart'])(
     expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { version: 1, listId: eventId }]]);
   },
 );
+
+it('keeps drop feedback when crossing children or leaving a previous target', async () => {
+  const third = { ...task, id: profileId, title: 'Third', sortKey: 'a2' };
+  await workspace([task, { ...other, sortKey: 'a1' }, third], undefined, true);
+  const rows = [...document.querySelectorAll<HTMLLIElement>('.task-list li')];
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(rows[2]!, { dataTransfer });
+  const drag = (target: Element, type: string, relatedTarget: Node | null = null) =>
+    fireEvent(
+      target,
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientY: -1, relatedTarget }),
+    );
+  drag(rows[0]!, 'dragover');
+  expect(rows[0]!.style.boxShadow).toContain('var(--primary)');
+  drag(rows[0]!, 'dragleave', rows[0]!.querySelector('button')!);
+  expect(rows[0]!.style.boxShadow).toContain('var(--primary)');
+  drag(rows[1]!, 'dragover');
+  drag(rows[0]!, 'dragleave', rows[1]!);
+  expect(rows[1]!.style.boxShadow).toContain('var(--primary)');
+  drag(rows[1]!, 'dragleave', document.body);
+  expect(rows[1]!.style.boxShadow).toBe('');
+
+  const list = screen.getByRole('button', { name: 'Roadmap' });
+  const target = list.parentElement!;
+  drag(list, 'dragover');
+  expect(target).toHaveClass('ring-2');
+  drag(target, 'dragleave', list);
+  expect(target).toHaveClass('ring-2');
+  drag(screen.getByRole('button', { name: 'Inbox' }), 'dragleave', list);
+  expect(target).toHaveClass('ring-2');
+  drag(target, 'dragleave', document.body);
+  expect(target).not.toHaveClass('ring-2');
+});
+
+it('drags the task in the second Today section and omits unavailable subtask options', async () => {
+  const child = {
+    ...task,
+    id: profileId,
+    parentId: task.id,
+    title: 'Child',
+    parent: { id: task.id, title: task.title },
+  };
+  await workspace([], undefined, true, (path) =>
+    path === todayPath
+      ? Response.json({
+          overdue: [{ ...task, parent: null }],
+          today: [{ ...other, parent: null }, child],
+        })
+      : undefined,
+  );
+  clickButton('Today');
+  const row = (await screen.findByText(other.title)).closest('li')!;
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(row, { dataTransfer });
+  expect(dataTransfer.setData.mock.calls).toEqual([['text/plain', other.id]]);
+  expect(screen.getByLabelText('Complete Child')).toBeVisible();
+  expect(screen.queryByLabelText('Options for Child')).toBeNull();
+});

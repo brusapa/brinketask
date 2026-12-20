@@ -28,13 +28,14 @@ export function useTaskOrder<T extends Ordered>(
   save: (changes: KeyChange<T>[], row: T, to: number, focus?: HTMLElement) => void,
 ) {
   const source = useRef<string | null>(null);
-  const [line, setLine] = useState<number>();
+  const [line, setLine] = useState<{ id: string; slot: number }>();
   function move(from: number, to: number, focus?: HTMLElement) {
     if (!enabled) return;
     const changes = reorderPlan(rows, from, to);
     if (changes.length) save(changes, rows[from]!, to, focus);
   }
   function props(
+    id: string,
     index: number,
     sidebar?: { start: () => boolean; end: () => void },
   ): HTMLAttributes<HTMLElement> {
@@ -47,11 +48,12 @@ export function useTaskOrder<T extends Ordered>(
     return {
       draggable: enabled || !!sidebar,
       style:
-        line === index
-          ? { boxShadow: 'inset 0 2px var(--primary)' }
-          : line === rows.length && index === rows.length - 1
-            ? { boxShadow: 'inset 0 -2px var(--primary)' }
-            : undefined,
+        line?.id === id
+          ? {
+              boxShadow:
+                line.slot === index ? 'inset 0 2px var(--primary)' : 'inset 0 -2px var(--primary)',
+            }
+          : undefined,
       onContextMenu(event) {
         if (event.target instanceof Element && event.target.closest('input,textarea,select'))
           return;
@@ -64,9 +66,9 @@ export function useTaskOrder<T extends Ordered>(
       },
       onDragStart(event) {
         const single = sidebar?.start() ?? true;
-        source.current = enabled && single ? rows[index]!.id : null;
+        source.current = enabled && single ? id : null;
         event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('text/plain', rows[index]!.id);
+        event.dataTransfer.setData('text/plain', id);
       },
       onDragOver(event) {
         const { slot, from, to } = position(event);
@@ -75,10 +77,17 @@ export function useTaskOrder<T extends Ordered>(
           return;
         }
         event.preventDefault();
-        setLine(slot);
+        setLine((current) =>
+          current?.id === id && current.slot === slot ? current : { id, slot },
+        );
       },
-      onDragLeave() {
-        setLine(undefined);
+      onDragLeave(event) {
+        if (
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
+        )
+          return;
+        setLine((current) => (current?.id === id ? undefined : current));
       },
       onDrop(event) {
         const { from, to } = position(event);

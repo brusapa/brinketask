@@ -643,6 +643,7 @@ export function TaskList({
                       return (
                         <li
                           {...order.props(
+                            row.id,
                             index,
                             busy || row.parentId
                               ? undefined

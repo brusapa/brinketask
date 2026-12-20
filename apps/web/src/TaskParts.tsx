@@ -199,7 +199,10 @@ export function TaskParts({
           <h2 title={t('parts.childHint')}>{t('detail.subtasks')}</h2>
           <p className="text-sm text-muted-foreground">{t('parts.childHint')}</p>
           {children.map((row, index) => {
-            const { draggable, onDragStart, onDragEnd, ...rowProps } = childOrder.props(index);
+            const { draggable, onDragStart, onDragEnd, ...rowProps } = childOrder.props(
+              row.id,
+              index,
+            );
             return (
               <div {...rowProps} key={row.id} className="rounded-md border bg-card p-2">
                 <div className="flex items-center gap-1">
