@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { version } from '@brinketask/core';
@@ -13,6 +13,9 @@ const staticDir = mkdtempSync(join(tmpdir(), 'brinketask-web-'));
 writeFileSync(join(staticDir, 'index.html'), '<!doctype html><title>BrinkeTask</title>');
 writeFileSync(join(staticDir, 'app.js'), 'console.log("app")');
 writeFileSync(join(staticDir, 'sw.js'), '// worker');
+mkdirSync(join(staticDir, 'icons'));
+writeFileSync(join(staticDir, 'icons', 'regular-192.png'), '');
+writeFileSync(join(staticDir, 'manifest.webmanifest'), '{}');
 afterAll(() => rmSync(staticDir, { recursive: true, force: true }));
 
 const healthyApp = createApp({ logger, staticDir, checkDatabase: () => Promise.resolve() });
@@ -88,6 +91,16 @@ describe('server routes', () => {
     expect(response.headers.get('cache-control')).toBe('no-cache');
     expect(response.headers.get('content-type')).toContain('javascript');
     expect(await response.text()).toBe('// worker');
+  });
+
+  it.each([
+    ['/manifest.webmanifest', 'application/manifest+json'],
+    ['/icons/regular-192.png', 'image/png'],
+  ])('revalidates %s with its declared content type', async (path, type) => {
+    const response = await healthyApp.request(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(response.headers.get('content-type')).toContain(type);
   });
 
   it('serves static files', async () => {

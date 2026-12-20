@@ -174,7 +174,7 @@ export function createApp({
 
   const indexFile = join(staticDir, 'index.html');
   if (existsSync(indexFile)) {
-    for (const path of ['/sw.js', '/manifest.webmanifest', '/icons/*']) {
+    for (const path of ['/sw.js', '/manifest.webmanifest', '/favicon.svg', '/icons/*']) {
       app.use(path, async (c, next) => {
         c.header('Cache-Control', 'no-cache');
         await next();
