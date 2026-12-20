@@ -201,6 +201,12 @@
     "saved": "Device settings saved.",
     "browserDevice": "{browser} on {os}"
   },
+  "order": {
+    "destination": "Move {name} to list",
+    "manual": "To reorder tasks, open a list and choose Manual order.",
+    "moved": "Moved to {name}",
+    "partial": "Moved {count} to {name}. The remaining tasks could not be moved."
+  },
   "org": {
     "name": "Name",
     "folder": "Folder",

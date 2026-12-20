@@ -1,0 +1,110 @@
+import { createContext, useRef, useState, type HTMLAttributes } from 'react';
+import { generateNKeysBetween, type ListDto } from '@brinketask/core';
+export type SidebarDrag = { accepts: (list: ListDto) => boolean; move: (list: ListDto) => void };
+export const TaskDrag = createContext<{ current: SidebarDrag | null }>({ current: null });
+
+type Ordered = { id: string; sortKey: string };
+type KeyChange<T> = { row: T; sortKey: string };
+export function reorderPlan<T extends Ordered>(
+  rows: T[],
+  from: number,
+  to: number,
+): KeyChange<T>[] {
+  if (from < 0 || from >= rows.length || from === to || to < 0 || to >= rows.length) return [];
+  const rest = rows.filter((_, i) => i !== from);
+  const right = rest[to]?.sortKey ?? null;
+  // Concurrent inserts can share a key. Spread just the preceding tied siblings,
+  // preserving their relative order even if a later versioned write conflicts.
+  let start = to;
+  while (start > 0 && rest[start - 1]!.sortKey === right) start--;
+  const changed = [...rest.slice(start, to), rows[from]!];
+  const keys = generateNKeysBetween(rest[start - 1]?.sortKey ?? null, right, changed.length);
+  return changed.map((row, i) => ({ row, sortKey: keys[i]! }));
+}
+
+export function useTaskOrder<T extends Ordered>(
+  rows: T[],
+  enabled: boolean,
+  save: (changes: KeyChange<T>[], row: T, to: number) => void,
+) {
+  const source = useRef<string | null>(null);
+  const [line, setLine] = useState<number>();
+  function move(from: number, to: number) {
+    if (!enabled) return;
+    const changes = reorderPlan(rows, from, to);
+    if (changes.length) save(changes, rows[from]!, to);
+  }
+  function props(
+    index: number,
+    sidebar?: { start: () => boolean; end: () => void },
+  ): HTMLAttributes<HTMLElement> {
+    function position(event: React.DragEvent<HTMLElement>) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const slot = index + Number(event.clientY >= rect.top + rect.height / 2);
+      const from = rows.findIndex((row) => row.id === source.current);
+      return { slot, from, to: slot - Number(from < slot) };
+    }
+    return {
+      draggable: enabled || !!sidebar,
+      style:
+        line === index
+          ? { boxShadow: 'inset 0 2px var(--primary)' }
+          : line === rows.length && index === rows.length - 1
+            ? { boxShadow: 'inset 0 -2px var(--primary)' }
+            : undefined,
+      onContextMenu(event) {
+        if (event.target instanceof Element && event.target.closest('input,textarea,select'))
+          return;
+        const menu = event.currentTarget.querySelector('details[name="task-order-options"]');
+        if (menu instanceof HTMLDetailsElement) {
+          event.preventDefault();
+          menu.open = true;
+          menu.querySelector('summary')?.focus();
+        }
+      },
+      onDragStart(event) {
+        const single = sidebar?.start() ?? true;
+        source.current = enabled && single ? rows[index]!.id : null;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', rows[index]!.id);
+      },
+      onDragOver(event) {
+        const { slot, from, to } = position(event);
+        if (!enabled || from < 0 || from === to) {
+          setLine(undefined);
+          return;
+        }
+        event.preventDefault();
+        setLine(slot);
+      },
+      onDragLeave() {
+        setLine(undefined);
+      },
+      onDrop(event) {
+        const { from, to } = position(event);
+        if (from >= 0) {
+          event.preventDefault();
+          move(from, to);
+        }
+        setLine(undefined);
+      },
+      onDragEnd() {
+        source.current = null;
+        setLine(undefined);
+        sidebar?.end();
+      },
+      onKeyDown(event) {
+        if (
+          !enabled ||
+          !event.altKey ||
+          !['ArrowUp', 'ArrowDown'].includes(event.key) ||
+          (event.target instanceof Element && event.target.closest('input,textarea,select'))
+        )
+          return;
+        event.preventDefault();
+        move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+      },
+    };
+  }
+  return { props, move };
+}
