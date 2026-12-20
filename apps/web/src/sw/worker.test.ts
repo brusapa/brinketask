@@ -4,10 +4,11 @@ async function installWorker() {
   const events = new EventTarget();
   const focus = vi.fn(() => Promise.reject(new Error('Focus denied')));
   const client = {
+    id: 'tab',
     url: location.origin + '/',
     postMessage: vi.fn(),
     focus,
-    navigate: vi.fn(() => Promise.resolve({ focus })),
+    navigate: vi.fn((): Promise<{ focus: typeof focus } | null> => Promise.resolve({ focus })),
   };
   const clients = {
     claim: vi.fn(() => Promise.resolve()),
@@ -57,6 +58,25 @@ it('focuses during activation and keeps the existing window if focus rejects', a
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+it('opens the task in the standalone window when a tab was focused more recently', async () => {
+  const { client, clients, dispatch } = await installWorker();
+  const installed = {
+    ...client,
+    id: 'installed',
+    postMessage: vi.fn((_message: string, [reply]: MessagePort[]) => reply!.postMessage(true)),
+    focus: vi.fn(client.focus),
+    navigate: vi.fn(client.navigate),
+  };
+  clients.matchAll.mockResolvedValueOnce([client, installed]);
+  await dispatch('notificationclick', {
+    action: '',
+    notification: { data: { url: '/tasks/demo' }, close: vi.fn() },
+  });
+  expect(installed.focus).toHaveBeenCalledOnce();
+  expect(installed.navigate).toHaveBeenCalledWith('/tasks/demo');
+  expect(clients.openWindow).not.toHaveBeenCalled();
+});
+
 it('opens one fallback window when navigation rejects', async () => {
   const { client, clients, dispatch } = await installWorker();
   client.navigate.mockRejectedValueOnce(new Error('Navigation failed'));
@@ -65,6 +85,16 @@ it('opens one fallback window when navigation rejects', async () => {
     notification: { data: { url: '/tasks/demo' }, close: vi.fn() },
   });
   expect(client.focus).toHaveBeenCalledTimes(1);
+  expect(clients.openWindow.mock.calls).toEqual([['/tasks/demo']]);
+});
+
+it('opens the target when navigation returns no window', async () => {
+  const { client, clients, dispatch } = await installWorker();
+  client.navigate.mockResolvedValueOnce(null);
+  await dispatch('notificationclick', {
+    action: '',
+    notification: { data: { url: '/tasks/demo' }, close: vi.fn() },
+  });
   expect(clients.openWindow.mock.calls).toEqual([['/tasks/demo']]);
 });
 
