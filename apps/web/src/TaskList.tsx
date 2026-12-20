@@ -595,9 +595,9 @@ export function TaskList({
           readOnly={!loaded || busy}
           busy={busy}
           run={run}
-          created={(task) => {
+          created={(task, text) => {
             replace(task);
-            notify(undefined);
+            notify(view ? { text, duration: 3000 } : undefined);
           }}
         />
         <p role="status" className={view && loadedRevision !== undefined ? 'sr-only' : undefined}>

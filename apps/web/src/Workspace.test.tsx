@@ -3206,3 +3206,59 @@ it('stops a batch move when the session expires', async () => {
   ]);
   expect(reads.slice(5)).toEqual([]);
 });
+
+it('reports Completed Quick Add errors in the view and locks same-tick submissions', async () => {
+  await workspace([], undefined, false, (path) =>
+    path === '/api/v1/views/completed' ? Response.json({ items: [], nextCursor: null }) : undefined,
+  );
+  clickButton('Completed');
+  const main = within(screen.getByRole('main'));
+  const input = main.getByLabelText('Add a task…');
+  changeField('Add a task…', 'Review the outline');
+  const form = input.closest('form')!;
+  const failure = Promise.withResolvers<Response>();
+  mutations.mockReturnValueOnce(failure.promise);
+  act(() => {
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+  });
+  await respond(failure, Response.json({ error: 'invalid_title' }, { status: 400 }));
+  await waitFor(() => expect(main.getByRole('alert')).toHaveTextContent('Enter a task title.'));
+  expect(input).toHaveValue('Review the outline');
+  expect(mutations).toHaveBeenCalledTimes(1);
+
+  mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.submit(form);
+  const confirmation = await main.findByText('Added to Inbox');
+  expect(confirmation.closest('[role="status"]')).toBeInTheDocument();
+  expect(input).toHaveValue('');
+  expect(mutations.mock.calls[1]).toEqual([
+    '/api/v1/tasks',
+    'POST',
+    { id: expect.any(String) as unknown, listId, title: 'Review the outline' },
+  ]);
+});
+
+it.each([
+  ['Review draft', 'Inbox', listId],
+  ['Review draft ^Roadmap', 'Roadmap', eventId],
+])('confirms the destination of a Today Quick Add for %s', async (draft, list, destination) => {
+  await workspace([], undefined, true, (path) => (path === todayPath ? todayRows() : undefined));
+  clickButton('Today');
+  const input = screen.getByLabelText('Add a task…');
+  await waitFor(() => expect(input).not.toHaveAttribute('readonly'));
+  changeField('Add a task…', draft);
+  mutations.mockImplementationOnce((_path, _method, body) => Response.json({ ...task, ...body }));
+  fireEvent.submit(input.closest('form')!);
+  expect(
+    (await screen.findByText('Added to ' + list)).closest('[role="status"]'),
+  ).toBeInTheDocument();
+  expect(mutations.mock.calls).toEqual([
+    [
+      '/api/v1/tasks',
+      'POST',
+      { id: expect.any(String) as unknown, listId: destination, title: 'Review draft' },
+    ],
+  ]);
+  expect(input).toHaveValue('');
+});

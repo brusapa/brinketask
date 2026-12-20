@@ -61,6 +61,7 @@
     "delete": "Delete task"
   },
   "quickAdd": {
+    "addedToList": "Added to {name}",
     "tag": "Remove tag {value}",
     "list": "Remove list {value}",
     "priority": "Remove priority {value}",

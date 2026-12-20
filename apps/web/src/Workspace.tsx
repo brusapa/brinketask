@@ -18,7 +18,7 @@ import { setTheme } from './theme';
 import { OrganizationNav } from './OrganizationNav';
 import { loadOrganization, type Organization } from './api/org';
 import type { SmartView } from './api/views';
-import { TaskComposer } from './QuickAdd';
+import { CompletedQuickAdd } from './QuickAdd';
 import { Completed } from './Completed';
 import { TaskList } from './TaskList';
 import { Settings } from './Settings';
@@ -426,29 +426,12 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
               {zoneNotice}
               <p className="text-sm text-muted-foreground">{t('order.manual')}</p>
               {active && org && (
-                <TaskComposer
+                <CompletedQuickAdd
                   listId={org.lists.find((l) => l.kind === 'inbox')!.id}
                   lists={org.lists}
                   tags={org.tags}
                   profile={profile}
-                  readOnly={saving}
-                  busy={saving}
-                  created={() => setPreferenceError('')}
-                  run={async (write) => {
-                    if (saving) return;
-                    setSaving(true);
-                    try {
-                      await write();
-                    } catch (e) {
-                      if (e instanceof api.ApiError && e.kind === 'unauthenticated') onExpired();
-                      else
-                        setPreferenceError(
-                          e instanceof api.ApiError ? t(`errors.${e.kind}`) : t('errors.failed'),
-                        );
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
+                  onExpired={onExpired}
                 />
               )}
             </>
