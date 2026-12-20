@@ -18,17 +18,10 @@ export const supported = () =>
 export const config = () => request('/push/config', pushConfigResponseSchema);
 export const devices = () => request('/push/subscriptions', pushSubscriptionsResponseSchema);
 export const testPush = () => request('/push/test', pushTestResponseSchema, 'POST');
-let registration: Promise<ServiceWorkerRegistration> | undefined;
-export function register() {
-  registration ??= navigator.serviceWorker
+export const register = () =>
+  navigator.serviceWorker
     .register(workerUrl, { scope: '/', type: import.meta.env.DEV ? 'module' : 'classic' })
-    .then(() => navigator.serviceWorker.ready)
-    .catch((error: unknown) => {
-      registration = undefined;
-      throw error;
-    });
-  return registration;
-}
+    .then(() => navigator.serviceWorker.ready);
 const storageKey = (user: string) => 'push-device-' + user;
 export const forgetDevice = (user: string) => localStorage.removeItem(storageKey(user));
 export function device(user: string) {
