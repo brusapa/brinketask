@@ -1,3 +1,4 @@
+import { OrderMenu } from './OrderMenu';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { dueLabel } from './view-format';
@@ -88,16 +89,20 @@ function InlineText({
   );
 }
 
+import { useTaskOrder } from './task-order';
+
 export function TaskParts({
   task,
   profile,
   busy,
+  manual,
   change,
   open,
 }: {
   task: TaskDto;
   profile: Me;
   busy: boolean;
+  manual: boolean;
   change: PartsEdit;
   open: (id: string) => void;
 }) {
@@ -132,6 +137,22 @@ export function TaskParts({
   }, []);
   const items = task.checklist;
   const children = task.subtasks;
+  const childOrder = useTaskOrder(children, manual && !busy, (changes, row, to) => {
+    const next = children.filter((child) => child.id !== row.id);
+    next.splice(to, 0, row);
+    const keys = new Map(changes.map(({ row, sortKey }) => [row.id, sortKey]));
+    change(
+      {
+        ...task,
+        subtasks: next.map((child) => ({ ...child, sortKey: keys.get(child.id) ?? child.sortKey })),
+      },
+      async () => {
+        for (const { row, sortKey } of changes)
+          await api.patch(row.id, { version: row.version, sortKey });
+      },
+      t('parts.moved', { name: row.title, position: to + 1 }),
+    );
+  });
   function editItem(item: ChecklistItemDto, patch: { checked?: boolean; text?: string }) {
     change(
       { ...task, checklist: items.map((r) => (r.id === item.id ? { ...r, ...patch } : r)) },
@@ -180,7 +201,11 @@ export function TaskParts({
           <h2 title={t('parts.childHint')}>{t('detail.subtasks')}</h2>
           <p className="text-sm text-muted-foreground">{t('parts.childHint')}</p>
           {children.map((row, index) => (
-            <div key={row.id} className="rounded-md border bg-card p-2">
+            <div
+              {...childOrder.props(index)}
+              key={row.id}
+              className="rounded-md border bg-card p-2"
+            >
               <div className="flex items-center gap-1">
                 <Checkbox
                   className={
@@ -246,6 +271,13 @@ export function TaskParts({
                 >
                   <ChevronRight />
                 </Button>
+                <OrderMenu
+                  name={row.title}
+                  index={index}
+                  count={children.length}
+                  enabled={manual && !busy}
+                  move={childOrder.move}
+                />
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {row.dueDate && (

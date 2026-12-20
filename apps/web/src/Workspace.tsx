@@ -1,3 +1,4 @@
+import { TaskDrag, type SidebarDrag } from './task-order';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers, Menu, SearchIcon, X } from 'lucide-react';
@@ -17,20 +18,22 @@ import { setTheme } from './theme';
 import { OrganizationNav } from './OrganizationNav';
 import { loadOrganization, type Organization } from './api/org';
 import type { SmartView } from './api/views';
+import { TaskComposer } from './QuickAdd';
 import { Completed } from './Completed';
 import { TaskList } from './TaskList';
 import { Settings } from './Settings';
 import * as push from './push';
 
-export function Workspace({
-  account,
-  onExpired,
-  profile: initialProfile,
-}: {
-  profile: Me;
-  account: ReactNode;
-  onExpired: () => void;
-}) {
+type WorkspaceProps = { profile: Me; account: ReactNode; onExpired: () => void };
+export function Workspace(props: WorkspaceProps) {
+  const drag = useRef<SidebarDrag | null>(null);
+  return (
+    <TaskDrag.Provider value={drag}>
+      <WorkspaceBody {...props} />
+    </TaskDrag.Provider>
+  );
+}
+function WorkspaceBody({ account, onExpired, profile: initialProfile }: WorkspaceProps) {
   const { t } = useTranslation();
   const [org, setOrg] = useState<Organization>();
   const reloadOrganization = useCallback(async () => setOrg(await loadOrganization()), []);
@@ -110,6 +113,7 @@ export function Workspace({
   const [pushError, setPushError] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
+
   const [search, setSearch] = useState(false);
   const searchOrigin = useRef<HTMLElement | null>(null);
   const openSearch = useCallback(() => {
@@ -125,7 +129,7 @@ export function Workspace({
     if (!active) return;
     function shortcut(event: KeyboardEvent) {
       if (
-        event.key !== '/' ||
+        !['/', 'n', 'q'].includes(event.key.toLowerCase()) ||
         event.defaultPrevented ||
         event.isComposing ||
         event.altKey ||
@@ -141,6 +145,15 @@ export function Workspace({
           target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false])'))
       )
         return;
+      if (event.key !== '/') {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+        const input = document.getElementById('quick-add');
+        if (input) {
+          event.preventDefault();
+          input.focus();
+        }
+        return;
+      }
       event.preventDefault();
       openSearch();
     }
@@ -408,7 +421,38 @@ export function Workspace({
         </main>
       ) : view === 'completed' ? (
         <Completed
-          notice={zoneNotice}
+          notice={
+            <>
+              {zoneNotice}
+              <p className="text-sm text-muted-foreground">{t('order.manual')}</p>
+              {active && org && (
+                <TaskComposer
+                  listId={org.lists.find((l) => l.kind === 'inbox')!.id}
+                  lists={org.lists}
+                  tags={org.tags}
+                  profile={profile}
+                  readOnly={saving}
+                  busy={saving}
+                  created={() => setPreferenceError('')}
+                  run={async (write) => {
+                    if (saving) return;
+                    setSaving(true);
+                    try {
+                      await write();
+                    } catch (e) {
+                      if (e instanceof api.ApiError && e.kind === 'unauthenticated') onExpired();
+                      else
+                        setPreferenceError(
+                          e instanceof api.ApiError ? t(`errors.${e.kind}`) : t('errors.failed'),
+                        );
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                />
+              )}
+            </>
+          }
           revision={taskRevision}
           profile={profile}
           expired={onExpired}

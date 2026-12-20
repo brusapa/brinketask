@@ -10,6 +10,7 @@ import {
 } from '@brinketask/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import * as api from './api/tasks';
 import type { CreateDraft } from './api/tasks';
 import { dueLabel } from './view-format';
 
@@ -97,6 +98,7 @@ export function QuickAdd({
         ref={input}
         className="h-10 pl-10"
         id="quick-add"
+        aria-keyshortcuts="N Q"
         aria-label={t('shell.add')}
         placeholder={t('shell.add')}
         value={raw}
@@ -134,5 +136,41 @@ export function QuickAdd({
         })}
       </div>
     </form>
+  );
+}
+
+export function TaskComposer({
+  run,
+  created,
+  ...props
+}: Omit<Parameters<typeof QuickAdd>[0], 'submit'> & {
+  run: (write: () => Promise<void>) => Promise<void>;
+  created: (task: import('@brinketask/core').TaskDto) => void;
+}) {
+  const pending = useRef<{ fingerprint: string; id: string } | null>(null);
+  return (
+    <QuickAdd
+      {...props}
+      submit={(body, clear) => {
+        if (props.readOnly) return;
+        void run(() => {
+          if (!body.title) throw new api.ApiError('invalid_title', 400);
+          return create();
+        });
+        async function create() {
+          const fingerprint = JSON.stringify(body);
+          if (pending.current?.fingerprint !== fingerprint)
+            pending.current = { fingerprint, id: api.newTaskId() };
+          try {
+            created(await api.create({ ...body, id: pending.current.id }));
+          } catch (error) {
+            if (api.isDefinitiveCreateFailure(error)) pending.current = null;
+            throw error;
+          }
+          pending.current = null;
+          clear();
+        }
+      }}
+    />
   );
 }
