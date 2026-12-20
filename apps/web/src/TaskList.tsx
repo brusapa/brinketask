@@ -116,6 +116,16 @@ export function TaskList({
     rows.find((row) => row.id === selected) ??
     (selected === linkedTask?.id ? linkedTask : undefined) ??
     (nested ? { ...nested, subtasks: [] } : undefined);
+  const focusChild = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (active && focusChild.current === active.id) {
+      const field = document.querySelector<HTMLInputElement>('[data-add-child]');
+      if (field) {
+        field.focus();
+        focusChild.current = undefined;
+      }
+    }
+  });
   const activeId = active?.id;
   const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
   const modal = mobile && !!active;
@@ -957,9 +967,7 @@ export function TaskList({
             linkedId.current = task.id;
             setLinkedTask(task);
             select(task.id);
-            requestAnimationFrame(() =>
-              document.querySelector<HTMLInputElement>('[data-add-child]')?.focus(),
-            );
+            focusChild.current = task.id;
           }}
         />
       )}
