@@ -4,7 +4,7 @@
 // Worker registration (`/sw.js`) with initialization-time worker CDP diagnostics, and real
 // Service Worker push delivery (`ServiceWorker.deliverPushMessage`) without touching live pod
 // devices or sessions.
-import { expect, test, type CDPSession, type Page, type Response } from '@playwright/test';
+import { expect, test, type Page, type Response } from '@playwright/test';
 import { ClockHarness, signInViaFakeOidc } from './clock-harness.js';
 import { apiGetJson, apiPostJson, newUuidV7 } from './helpers.js';
 
@@ -29,13 +29,70 @@ interface WorkerCspIssue {
 }
 
 interface WorkerDiagnostics {
-  attachedUrls: string[];
+  readyUrls: string[];
   violations: CspViolation[];
   cspIssues: WorkerCspIssue[];
   consoleErrors: string[];
   logErrors: string[];
   exceptions: string[];
   workerErrors: string[];
+  waitForPendingSetups(): Promise<void>;
+}
+
+interface TargetAttachedEvent {
+  sessionId: string;
+  targetInfo: {
+    type: string;
+    url: string;
+  };
+  waitingForDebugger: boolean;
+}
+
+interface TargetDetachedEvent {
+  sessionId: string;
+}
+
+interface ReceivedMessageFromTargetEvent {
+  sessionId: string;
+  message: string;
+}
+
+interface WorkerErrorReportedEvent {
+  errorMessage: {
+    errorMessage: string;
+  };
+}
+
+interface ServiceWorkerCdpSession {
+  on(
+    event: 'Target.receivedMessageFromTarget',
+    listener: (payload: ReceivedMessageFromTargetEvent) => void,
+  ): unknown;
+  on(event: 'Target.attachedToTarget', listener: (payload: TargetAttachedEvent) => void): unknown;
+  on(event: 'Target.detachedFromTarget', listener: (payload: TargetDetachedEvent) => void): unknown;
+  on(
+    event: 'ServiceWorker.workerErrorReported',
+    listener: (payload: WorkerErrorReportedEvent) => void,
+  ): unknown;
+  send(
+    method: 'Target.sendMessageToTarget',
+    params: { sessionId: string; message: string },
+  ): Promise<unknown>;
+  send(
+    method: 'Target.setAutoAttach',
+    params: {
+      autoAttach: boolean;
+      waitForDebuggerOnStart: boolean;
+      flatten: boolean;
+      filter: { type: string; exclude: boolean }[];
+    },
+  ): Promise<unknown>;
+}
+
+interface PendingWorkerCommand {
+  method: string;
+  resolve: (result: Record<string, unknown>) => void;
+  reject: (error: Error) => void;
 }
 
 const EXPECTED_CSP =
@@ -68,12 +125,18 @@ function assertSecurityHeaders(headers: Record<string, string>, label: string): 
  * Attaches to every Service Worker target for `expectedOrigin` at initialization time (paused
  * before `/sw.js` evaluates) so CSP violations, Audits CSP issues, console/log errors, and
  * uncaught exceptions inside the worker are observed from line 0 through push handling.
+ *
+ * Correlates worker command replies per `(sessionId, commandId)` from
+ * `Target.receivedMessageFromTarget`, rejecting CDP protocol errors and `Runtime.evaluate`
+ * `exceptionDetails`, requiring `waitingForDebugger` on initial attachment, marking the worker
+ * ready only after `Runtime.addBinding`, listener installation, and resume succeed, and always
+ * sending `Runtime.runIfWaitingForDebugger` in `finally` when the target paused on start.
  */
 async function attachServiceWorkerDiagnostics(
-  cdp: CDPSession,
+  cdp: ServiceWorkerCdpSession,
   expectedOrigin: string,
 ): Promise<WorkerDiagnostics> {
-  const attachedUrls: string[] = [];
+  const readyUrls: string[] = [];
   const violations: CspViolation[] = [];
   const cspIssues: WorkerCspIssue[] = [];
   const consoleErrors: string[] = [];
@@ -82,31 +145,109 @@ async function attachServiceWorkerDiagnostics(
   const workerErrors: string[] = [];
 
   const trackedSessions = new Set<string>();
+  const detachedSessions = new Set<string>();
+  const pendingCommands = new Map<string, Map<number, PendingWorkerCommand>>();
+  const setupTasks = new Set<Promise<void>>();
   let nextCmdId = 1;
 
   const sendToWorker = (
     sessionId: string,
     method: string,
     params?: Record<string, unknown>,
-  ): Promise<void> => {
+  ): Promise<Record<string, unknown>> => {
     const id = nextCmdId++;
-    return cdp
-      .send('Target.sendMessageToTarget', {
-        sessionId,
-        message: JSON.stringify(params ? { id, method, params } : { id, method }),
-      })
-      .then(() => undefined);
+    let sessionPending = pendingCommands.get(sessionId);
+    if (!sessionPending) {
+      sessionPending = new Map<number, PendingWorkerCommand>();
+      pendingCommands.set(sessionId, sessionPending);
+    }
+
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      sessionPending.set(id, { method, resolve, reject });
+      cdp
+        .send('Target.sendMessageToTarget', {
+          sessionId,
+          message: JSON.stringify(params ? { id, method, params } : { id, method }),
+        })
+        .catch((error: unknown) => {
+          const pending = sessionPending.get(id);
+          if (!pending) return;
+          sessionPending.delete(id);
+          if (sessionPending.size === 0) {
+            pendingCommands.delete(sessionId);
+          }
+          reject(
+            error instanceof Error
+              ? new Error(`${method} transport failed: ${error.message}`)
+              : new Error(`${method} transport failed: ${String(error)}`),
+          );
+        });
+    });
   };
 
   cdp.on('Target.receivedMessageFromTarget', ({ sessionId, message }) => {
-    if (!trackedSessions.has(sessionId)) return;
-    let parsed: { method?: string; params?: Record<string, unknown> };
+    const sessionPending = pendingCommands.get(sessionId);
+    const isTracked = trackedSessions.has(sessionId);
+    if (!sessionPending && !isTracked) return;
+
+    let parsed: {
+      id?: unknown;
+      result?: unknown;
+      error?: { code?: unknown; message?: unknown; data?: unknown };
+      method?: string;
+      params?: Record<string, unknown>;
+    };
     try {
-      parsed = JSON.parse(message) as { method?: string; params?: Record<string, unknown> };
+      parsed = JSON.parse(message) as typeof parsed;
     } catch {
+      if (isTracked) {
+        workerErrors.push(`failed to parse worker CDP message for session ${sessionId}`);
+      }
       return;
     }
-    if (!parsed.method || !parsed.params) return;
+
+    if (typeof parsed.id === 'number') {
+      const pending = sessionPending?.get(parsed.id);
+      if (!pending) return;
+      sessionPending?.delete(parsed.id);
+      if (sessionPending?.size === 0) {
+        pendingCommands.delete(sessionId);
+      }
+
+      if (parsed.error != null) {
+        const code =
+          typeof parsed.error.code === 'number' || typeof parsed.error.code === 'string'
+            ? ` (${String(parsed.error.code)})`
+            : '';
+        const errMsg =
+          typeof parsed.error.message === 'string'
+            ? parsed.error.message
+            : JSON.stringify(parsed.error);
+        pending.reject(new Error(`${pending.method} failed${code}: ${errMsg}`));
+        return;
+      }
+
+      const result =
+        parsed.result && typeof parsed.result === 'object'
+          ? (parsed.result as Record<string, unknown>)
+          : {};
+
+      if (pending.method === 'Runtime.evaluate' && result.exceptionDetails != null) {
+        const details = result.exceptionDetails as {
+          text?: string;
+          exception?: { description?: string };
+        };
+        const description =
+          details.exception?.description ?? details.text ?? JSON.stringify(result.exceptionDetails);
+        pending.reject(new Error(`Runtime.evaluate threw exception: ${description}`));
+        return;
+      }
+
+      pending.resolve(result);
+      return;
+    }
+
+    if (!isTracked || !parsed.method || !parsed.params) return;
 
     if (
       parsed.method === 'Runtime.bindingCalled' &&
@@ -199,15 +340,31 @@ async function attachServiceWorkerDiagnostics(
     }
   });
 
+  cdp.on('Target.detachedFromTarget', ({ sessionId }) => {
+    detachedSessions.add(sessionId);
+    trackedSessions.delete(sessionId);
+    const sessionPending = pendingCommands.get(sessionId);
+    if (!sessionPending) return;
+    pendingCommands.delete(sessionId);
+    for (const pending of sessionPending.values()) {
+      pending.reject(new Error(`${pending.method} aborted: worker session detached`));
+    }
+  });
+
   cdp.on('Target.attachedToTarget', ({ sessionId, targetInfo, waitingForDebugger }) => {
-    void (async () => {
+    const isMatchingWorker =
+      targetInfo.type === 'service_worker' && targetInfo.url.startsWith(`${expectedOrigin}/`);
+
+    const task = (async () => {
+      let setupSucceeded = false;
       try {
-        if (
-          targetInfo.type === 'service_worker' &&
-          targetInfo.url.startsWith(`${expectedOrigin}/`)
-        ) {
+        if (isMatchingWorker) {
+          if (!waitingForDebugger) {
+            throw new Error(
+              `service worker target ${targetInfo.url} attached without waitingForDebugger`,
+            );
+          }
           trackedSessions.add(sessionId);
-          attachedUrls.push(targetInfo.url);
           await sendToWorker(sessionId, 'Runtime.enable');
           await sendToWorker(sessionId, 'Log.enable');
           await sendToWorker(sessionId, 'Audits.enable');
@@ -230,17 +387,33 @@ async function attachServiceWorkerDiagnostics(
               });
             })()`,
           });
+          setupSucceeded = true;
         }
       } catch (error) {
         workerErrors.push(
           `failed to instrument service worker target: ${error instanceof Error ? error.message : String(error)}`,
         );
       } finally {
-        if (waitingForDebugger) {
-          await sendToWorker(sessionId, 'Runtime.runIfWaitingForDebugger').catch(() => undefined);
+        if (waitingForDebugger && !detachedSessions.has(sessionId)) {
+          try {
+            await sendToWorker(sessionId, 'Runtime.runIfWaitingForDebugger');
+          } catch (error) {
+            setupSucceeded = false;
+            workerErrors.push(
+              `failed to resume service worker target: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        if (isMatchingWorker && setupSucceeded) {
+          readyUrls.push(targetInfo.url);
         }
       }
     })();
+
+    setupTasks.add(task);
+    void task.finally(() => {
+      setupTasks.delete(task);
+    });
   });
 
   cdp.on('ServiceWorker.workerErrorReported', (event) => {
@@ -255,14 +428,30 @@ async function attachServiceWorkerDiagnostics(
   });
 
   return {
-    attachedUrls,
+    readyUrls,
     violations,
     cspIssues,
     consoleErrors,
     logErrors,
     exceptions,
     workerErrors,
+    waitForPendingSetups: async () => {
+      while (setupTasks.size > 0) {
+        await Promise.all([...setupTasks]);
+      }
+    },
   };
+}
+
+async function assertServiceWorkerReady(
+  workerDiag: WorkerDiagnostics,
+  expectedUrl: string,
+): Promise<void> {
+  await expect
+    .poll(() => workerDiag.readyUrls.includes(expectedUrl) || workerDiag.workerErrors.length > 0)
+    .toBe(true);
+  expect(workerDiag.workerErrors, 'service worker diagnostic setup errors').toEqual([]);
+  expect(workerDiag.readyUrls, 'ready service worker URLs').toContain(expectedUrl);
 }
 
 async function attachDiagnostics(
@@ -450,7 +639,7 @@ test('zero CSP violations and console errors across login, main views, dialogs, 
     expect(swState.state).toBe('activated');
     const worker = await swReadyPromise;
     expect(worker.url()).toBe(`${publicUrl}/sw.js`);
-    await expect.poll(() => workerDiag.attachedUrls).toContain(`${publicUrl}/sw.js`);
+    await assertServiceWorkerReady(workerDiag, `${publicUrl}/sw.js`);
     await expect.poll(() => swRegistrationId).toBeTruthy();
 
     // 6. Test push in Settings -> capture encrypted server payload -> deliver to real registered
@@ -602,7 +791,7 @@ test('negative controls: CSP actively blocks inline scripts in pages and eval in
       await navigator.serviceWorker.ready;
     });
     const worker = await swReadyPromise;
-    await expect.poll(() => workerDiag.attachedUrls).toContain(`${publicUrl}/sw.js`);
+    await assertServiceWorkerReady(workerDiag, `${publicUrl}/sw.js`);
     expect(workerDiag.violations).toEqual([]);
     expect(workerDiag.cspIssues).toEqual([]);
 
@@ -627,18 +816,250 @@ test('negative controls: CSP actively blocks inline scripts in pages and eval in
     expect(evalBlocked).toEqual({ blocked: true, errorName: 'EvalError' });
 
     await expect
-      .poll(() => workerDiag.violations.length > 0 || workerDiag.cspIssues.length > 0)
+      .poll(() => workerDiag.violations.length > 0 && workerDiag.cspIssues.length > 0)
       .toBe(true);
-    const detectedDirectives = [
-      ...workerDiag.violations.map((v) => v.effectiveDirective),
-      ...workerDiag.cspIssues.map((i) => i.violatedDirective),
-    ];
-    expect(detectedDirectives.some((d) => d.startsWith('script-src'))).toBe(true);
+    expect(
+      workerDiag.violations.some((v) => v.effectiveDirective.startsWith('script-src')),
+      'service worker securitypolicyviolation channel must capture script-src violation',
+    ).toBe(true);
+    expect(
+      workerDiag.cspIssues.some((i) => i.violatedDirective.startsWith('script-src')),
+      'service worker Audits ContentSecurityPolicyIssue channel must capture script-src issue',
+    ).toBe(true);
   } finally {
     try {
       await context.close();
     } finally {
       await harness.stop();
     }
+  }
+});
+
+function createStubCdpSession(
+  handleWorkerCommand: (
+    sessionId: string,
+    command: { id: number; method: string; params?: Record<string, unknown> },
+  ) => Record<string, unknown> | null,
+) {
+  const listeners = {
+    'Target.receivedMessageFromTarget': [] as ((payload: ReceivedMessageFromTargetEvent) => void)[],
+    'Target.attachedToTarget': [] as ((payload: TargetAttachedEvent) => void)[],
+    'Target.detachedFromTarget': [] as ((payload: TargetDetachedEvent) => void)[],
+    'ServiceWorker.workerErrorReported': [] as ((payload: WorkerErrorReportedEvent) => void)[],
+  };
+  const sentCommands: { sessionId: string; method: string }[] = [];
+
+  const session: ServiceWorkerCdpSession = {
+    on(event: keyof typeof listeners, listener: (payload: never) => void) {
+      listeners[event].push(listener as never);
+    },
+    send(
+      method: 'Target.sendMessageToTarget' | 'Target.setAutoAttach',
+      params:
+        | { sessionId: string; message: string }
+        | {
+            autoAttach: boolean;
+            waitForDebuggerOnStart: boolean;
+            flatten: boolean;
+            filter: { type: string; exclude: boolean }[];
+          },
+    ): Promise<unknown> {
+      if (method === 'Target.sendMessageToTarget' && 'sessionId' in params) {
+        const command = JSON.parse(params.message) as {
+          id: number;
+          method: string;
+          params?: Record<string, unknown>;
+        };
+        sentCommands.push({ sessionId: params.sessionId, method: command.method });
+        const reply = handleWorkerCommand(params.sessionId, command);
+        if (reply !== null) {
+          queueMicrotask(() => {
+            for (const listener of listeners['Target.receivedMessageFromTarget']) {
+              listener({ sessionId: params.sessionId, message: JSON.stringify(reply) });
+            }
+          });
+        }
+      }
+      return Promise.resolve({});
+    },
+  };
+
+  return {
+    session,
+    sentCommands,
+    emitAttached(payload: TargetAttachedEvent) {
+      for (const listener of listeners['Target.attachedToTarget']) {
+        listener(payload);
+      }
+    },
+    emitDetached(payload: TargetDetachedEvent) {
+      for (const listener of listeners['Target.detachedFromTarget']) {
+        listener(payload);
+      }
+    },
+  };
+}
+
+test('worker diagnostics setup fails loudly on protocol errors, evaluate exceptions, or missing waitingForDebugger while still resuming paused workers', async () => {
+  const origin = 'https://app.example';
+  const swUrl = `${origin}/sw.js`;
+
+  // 1. Protocol error from a worker command fails setup loudly, never marks ready, and still resumes.
+  {
+    const stub = createStubCdpSession((_sessionId, cmd) => {
+      if (cmd.method === 'Runtime.addBinding') {
+        return { id: cmd.id, error: { code: -32000, message: 'binding rejected' } };
+      }
+      return { id: cmd.id, result: {} };
+    });
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-proto-err',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: true,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.readyUrls).toEqual([]);
+    expect(diag.workerErrors).toHaveLength(1);
+    expect(diag.workerErrors[0]).toContain('Runtime.addBinding failed (-32000): binding rejected');
+    expect(stub.sentCommands.map((c) => c.method)).toEqual([
+      'Runtime.enable',
+      'Log.enable',
+      'Audits.enable',
+      'Runtime.addBinding',
+      'Runtime.runIfWaitingForDebugger',
+    ]);
+  }
+
+  // 2. Every worker command returning a protocol error surfaces both setup and resume failures and never marks ready.
+  {
+    const stub = createStubCdpSession((_sessionId, cmd) => ({
+      id: cmd.id,
+      error: { code: -32601, message: `${cmd.method} not found` },
+    }));
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-all-err',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: true,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.readyUrls).toEqual([]);
+    expect(diag.workerErrors).toHaveLength(2);
+    expect(diag.workerErrors[0]).toContain('Runtime.enable failed (-32601)');
+    expect(diag.workerErrors[1]).toContain('Runtime.runIfWaitingForDebugger failed (-32601)');
+    expect(stub.sentCommands.map((c) => c.method)).toEqual([
+      'Runtime.enable',
+      'Runtime.runIfWaitingForDebugger',
+    ]);
+  }
+
+  // 3. Runtime.evaluate exceptionDetails fails setup loudly, never marks ready, and still resumes.
+  {
+    const stub = createStubCdpSession((_sessionId, cmd) => {
+      if (cmd.method === 'Runtime.evaluate') {
+        return {
+          id: cmd.id,
+          result: {
+            exceptionDetails: {
+              text: 'Uncaught',
+              exception: { description: 'ReferenceError: listener install boom' },
+            },
+          },
+        };
+      }
+      return { id: cmd.id, result: {} };
+    });
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-eval-exc',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: true,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.readyUrls).toEqual([]);
+    expect(diag.workerErrors).toHaveLength(1);
+    expect(diag.workerErrors[0]).toContain(
+      'Runtime.evaluate threw exception: ReferenceError: listener install boom',
+    );
+    expect(stub.sentCommands.map((c) => c.method)).toEqual([
+      'Runtime.enable',
+      'Log.enable',
+      'Audits.enable',
+      'Runtime.addBinding',
+      'Runtime.evaluate',
+      'Runtime.runIfWaitingForDebugger',
+    ]);
+  }
+
+  // 4. Attaching without waitingForDebugger fails setup loudly and never marks ready.
+  {
+    const stub = createStubCdpSession((_sessionId, cmd) => ({ id: cmd.id, result: {} }));
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-not-paused',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: false,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.readyUrls).toEqual([]);
+    expect(diag.workerErrors).toHaveLength(1);
+    expect(diag.workerErrors[0]).toContain('attached without waitingForDebugger');
+    expect(stub.sentCommands).toEqual([]);
+  }
+
+  // 5. Mid-setup target detach aborts pending commands loudly instead of hanging.
+  {
+    const stub = createStubCdpSession((sessionId, cmd) => {
+      if (cmd.method === 'Runtime.addBinding') {
+        queueMicrotask(() => stub.emitDetached({ sessionId }));
+        return null;
+      }
+      return { id: cmd.id, result: {} };
+    });
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-detach',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: true,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.readyUrls).toEqual([]);
+    expect(diag.workerErrors).toHaveLength(1);
+    expect(diag.workerErrors[0]).toContain('Runtime.addBinding aborted: worker session detached');
+    expect(stub.sentCommands.map((c) => c.method)).toEqual([
+      'Runtime.enable',
+      'Log.enable',
+      'Audits.enable',
+      'Runtime.addBinding',
+    ]);
+  }
+
+  // 6. Happy path: marks ready only after binding, listener evaluation, and resume all succeed.
+  {
+    const stub = createStubCdpSession((_sessionId, cmd) => ({ id: cmd.id, result: {} }));
+    const diag = await attachServiceWorkerDiagnostics(stub.session, origin);
+    stub.emitAttached({
+      sessionId: 'sw-ok',
+      targetInfo: { type: 'service_worker', url: swUrl },
+      waitingForDebugger: true,
+    });
+    await diag.waitForPendingSetups();
+
+    expect(diag.workerErrors).toEqual([]);
+    expect(diag.readyUrls).toEqual([swUrl]);
+    expect(stub.sentCommands.map((c) => c.method)).toEqual([
+      'Runtime.enable',
+      'Log.enable',
+      'Audits.enable',
+      'Runtime.addBinding',
+      'Runtime.evaluate',
+      'Runtime.runIfWaitingForDebugger',
+    ]);
   }
 });
