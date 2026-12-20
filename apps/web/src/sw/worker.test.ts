@@ -4,6 +4,7 @@ async function installWorker() {
   const events = new EventTarget();
   const focus = vi.fn(() => Promise.reject(new Error('Focus denied')));
   const client = {
+    id: 'tab',
     url: location.origin + '/',
     postMessage: vi.fn(),
     focus,
@@ -55,6 +56,25 @@ it('focuses during activation and keeps the existing window if focus rejects', a
   expect(showNotification).toHaveBeenCalledTimes(0);
   expect(fetch).toHaveBeenCalledTimes(0);
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('opens the task in the standalone window when a tab was focused more recently', async () => {
+  const { client, clients, dispatch } = await installWorker();
+  const installed = {
+    ...client,
+    id: 'installed',
+    postMessage: vi.fn((_message: string, [reply]: MessagePort[]) => reply!.postMessage(true)),
+    focus: vi.fn(client.focus),
+    navigate: vi.fn(client.navigate),
+  };
+  clients.matchAll.mockResolvedValueOnce([client, installed]);
+  await dispatch('notificationclick', {
+    action: '',
+    notification: { data: { url: '/tasks/demo' }, close: vi.fn() },
+  });
+  expect(installed.focus).toHaveBeenCalledOnce();
+  expect(installed.navigate).toHaveBeenCalledWith('/tasks/demo');
+  expect(clients.openWindow).not.toHaveBeenCalled();
 });
 
 it('opens one fallback window when navigation rejects', async () => {

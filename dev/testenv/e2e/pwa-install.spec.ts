@@ -38,6 +38,25 @@ test('installs and launches the app with its push worker', async () => {
       expect(
         await standalone.evaluate(() => matchMedia('(display-mode: standalone)').matches),
       ).toBe(true);
+      // Deliver a synthetic notification click to the real worker with the regular tab in front.
+      await page.bringToFront();
+      const worker = context.serviceWorkers()[0]!;
+      await worker.evaluate(async () => {
+        let work: Promise<void> | undefined;
+        dispatchEvent(
+          Object.assign(new Event('notificationclick'), {
+            action: '',
+            notification: { data: { url: '/?opened=reminder' }, close() {} },
+            waitUntil(promise: Promise<void>) {
+              work = promise;
+            },
+          }),
+        );
+        await work;
+      });
+      await expect(standalone).toHaveURL(new URL('/?opened=reminder', href).href);
+      await expect(page).toHaveURL(manifestId);
+      await expect(standalone.getByRole('link', { name: 'Sign in' })).toBeVisible();
       await standalone.screenshot({ path: test.info().outputPath('standalone.png') });
       await session.send('PWA.uninstall', { manifestId });
     } finally {
