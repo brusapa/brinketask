@@ -37,6 +37,7 @@ for (const theme of ['light', 'dark']) {
     ['Planning', 'Planning'],
     ['Settings', 'Notifications'],
     ['detail', 'Add reminder'],
+    ['mobile detail', 'Add reminder'],
     ['Create list', 'Name'],
     ['Create tag', 'Name'],
     ['Create folder', 'Name'],
@@ -45,8 +46,12 @@ for (const theme of ['light', 'dark']) {
   ])(
     `${theme} %s`,
     async (view, marker) => {
-      vi.stubGlobal('matchMedia', () => ({
-        matches: false,
+      const detail = view === 'detail' || view === 'mobile detail';
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches:
+          query === '(prefers-color-scheme: dark)'
+            ? theme === 'dark'
+            : query === '(max-width: 760px)' && view === 'mobile detail',
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       }));
@@ -75,9 +80,7 @@ for (const theme of ['light', 'dark']) {
       if (!['empty', 'error', 'Inbox'].includes(view)) {
         await screen.findByText('Second draft');
         fireEvent.click(
-          view === 'detail'
-            ? screen.getByText('Review draft')
-            : screen.getByRole('button', { name: view }),
+          detail ? screen.getByText('Review draft') : screen.getByRole('button', { name: view }),
         );
       }
       if (view === 'Search tasks')
@@ -103,6 +106,16 @@ for (const theme of ['light', 'dark']) {
         expect(link).toHaveAttribute('target', '_blank');
         fireEvent.click(screen.getByRole('button', { name: 'Report' }));
         await screen.findByRole('table', { name: 'Daily notification activity' });
+      }
+      expect(document.documentElement.classList.contains('dark')).toBe(theme === 'dark');
+      if (detail) {
+        const options = screen.getByLabelText('Options for Send notes');
+        fireEvent.click(options);
+        expect(options.closest('details')).toHaveAttribute('open');
+        await audit();
+        fireEvent.click(options);
+        fireEvent.click(screen.getByRole('button', { name: 'Open Review outline' }));
+        expect(screen.getByRole('button', { name: 'Back to Review draft' })).toBeVisible();
       }
       await audit();
     },

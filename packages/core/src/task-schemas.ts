@@ -102,6 +102,7 @@ export const updateChecklistItemInputSchema = z
   .strictObject(
     {
       version: versionSchema,
+      taskVersion: versionSchema.optional(),
       text: checklistItemTextSchema.optional(),
       checked: z.boolean({ error: 'invalid_checked' }).optional(),
       sortKey: sortKeySchema.optional(),
@@ -376,6 +377,9 @@ export const skipTaskInputSchema = z.strictObject(
   { error: strictObjectError('invalid_skip_input') },
 );
 export type SkipTaskInput = z.infer<typeof skipTaskInputSchema>;
+
+/** Maximum age of a completion that the server accepts for Undo. */
+export const UNDO_WINDOW_SECONDS = 60;
 
 export const undoTaskInputSchema = z.strictObject(
   {

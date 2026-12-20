@@ -1,4 +1,4 @@
-import type { TaskDto } from '@brinketask/core';
+import type { SubtaskDto, TaskDto } from '@brinketask/core';
 const listId = '0193b5a0-0000-7000-8000-000000000001';
 const taskId = '0193b5a0-0000-7000-8000-000000000002';
 const eventId = '0193b5a0-0000-7000-8000-000000000003';
@@ -45,9 +45,60 @@ const task: TaskDto = {
   subtasks: [],
 };
 
+const childId = '0193b5a0-0000-7000-8000-000000000006';
+const child: SubtaskDto = {
+  ...task,
+  id: childId,
+  parentId: taskId,
+  title: 'Review outline',
+  priority: 5,
+  dateKind: 'datetime',
+  dueDate: '2027-02-09',
+  dueTime: '09:30:00',
+  reminders: [
+    {
+      id: '0193b5a0-0000-7000-8000-000000000007',
+      taskId: childId,
+      triggerType: 'time',
+      kind: 'offset',
+      offsetMinutes: 10,
+      daysBefore: null,
+      atTime: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+      version: 1,
+    },
+  ],
+};
+const firstItem = {
+  id: '0193b5a0-0000-7000-8000-000000000008',
+  taskId,
+  text: 'Send notes',
+  checked: true,
+  checkedAt: stamp,
+  sortKey: 'a0',
+  createdAt: stamp,
+  updatedAt: stamp,
+  version: 1,
+};
 const list = { ...inbox, id: eventId, name: 'Roadmap', kind: 'normal' };
 const tag = { ...list, name: 'Planning' };
 const dated = { ...task, dateKind: 'allday', dueDate: '2026-01-01', parent: null };
+const parent = {
+  ...dated,
+  subtasks: [child],
+  checklist: [
+    firstItem,
+    {
+      ...firstItem,
+      id: '0193b5a0-0000-7000-8000-000000000009',
+      text: 'Proofread',
+      checked: false,
+      checkedAt: null,
+      sortKey: 'a1',
+    },
+  ],
+};
 export function auditResponse(path: string, state = 'ready'): Response {
   if (path === '/api/v1/me')
     return Response.json({
@@ -128,7 +179,7 @@ export function auditResponse(path: string, state = 'ready'): Response {
       ? Response.json({ error: 'failed' }, { status: 503 })
       : Response.json({
           tasks:
-            state === 'empty' ? [] : [dated, { ...dated, id: profileId, title: 'Second draft' }],
+            state === 'empty' ? [] : [parent, { ...dated, id: profileId, title: 'Second draft' }],
         });
   throw new Error('Unexpected audit request ' + path);
 }

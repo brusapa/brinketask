@@ -7,6 +7,7 @@ import {
   deleteTaskResponseSchema,
   snoozeReminderResponseSchema,
   type CreateTaskInput,
+  type TaskDto,
   type SnoozePreset,
   type TaskSortMode,
   type UpdateTaskInput,
@@ -41,6 +42,12 @@ export class ApiError extends Error {
   ) {
     super(code);
   }
+}
+
+export function isDefinitiveCreateFailure(error: unknown) {
+  return (
+    error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408
+  );
 }
 
 export async function request<T>(
@@ -116,8 +123,9 @@ export const get = (id: string) => request(path(id), taskResponseSchema);
 export type CreateDraft = { title: string; listId: string } & Partial<
   Pick<CreateTaskInput, 'tagIds' | 'priority' | 'dateKind' | 'dueDate' | 'dueTime' | 'timeZone'>
 >;
-export const create = (body: CreateDraft & { id: string }) =>
-  request('/tasks', taskResponseSchema, 'POST', body);
+export const create = (
+  body: (CreateDraft | { parentId: string; title: string }) & { id: string },
+) => request('/tasks', taskResponseSchema, 'POST', body);
 export const patch = (id: string, body: UpdateTaskInput) =>
   request(path(id), taskResponseSchema, 'PATCH', body);
 export const remove = (id: string, version: number) =>
@@ -143,4 +151,19 @@ export function newTaskId() {
   const random = crypto.randomUUID();
   const time = Date.now().toString(16).padStart(12, '0');
   return time.slice(0, 8) + '-' + time.slice(8) + '-7' + random.slice(15);
+}
+
+export const reopen = (id: string, version: number) =>
+  request(path(id) + '/reopen', taskResponseSchema, 'POST', { version });
+
+export async function checklist(
+  task: TaskDto,
+  suffix: string,
+  method: 'POST' | 'PATCH' | 'DELETE',
+  body: Record<string, unknown>,
+) {
+  await request(path(task.id) + '/checklist' + suffix, { parse: () => undefined }, method, {
+    ...body,
+    taskVersion: task.version,
+  });
 }

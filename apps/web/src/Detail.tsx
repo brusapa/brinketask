@@ -1,3 +1,4 @@
+import { TaskParts, type PartsEdit } from './TaskParts';
 import { Schedule } from './Schedule';
 import { useSchedule } from './useSchedule';
 import { Snooze, type SnoozedFirings } from './Snooze';
@@ -73,6 +74,9 @@ function MoveToList({
 
 export function Detail({
   task,
+  changeParts,
+  openPart,
+  parentTitle,
   folders,
   lists,
   tags,
@@ -90,6 +94,9 @@ export function Detail({
   remove,
 }: {
   task: TaskDto;
+  changeParts: PartsEdit;
+  openPart: (id: string) => void;
+  parentTitle: string | undefined;
   folders: FolderDto[];
   lists: ListDto[];
   tags: TagDto[];
@@ -159,6 +166,11 @@ export function Detail({
           <X />
         </Button>
       </header>
+      {task.parentId && (
+        <Button variant="link" disabled={busy} onClick={() => openPart(task.parentId!)}>
+          {t('parts.parent', { name: parentTitle ?? t('parts.parentTask') })}
+        </Button>
+      )}
       <form
         key={formKey}
         id={formId}
@@ -245,27 +257,14 @@ export function Detail({
           move={move}
         />
       )}
-      {task.subtasks.length > 0 && (
-        <section>
-          <h2>{t('detail.subtasks')}</h2>
-          {task.subtasks.map((r) => (
-            <p className="flex items-center gap-2" key={r.id}>
-              <Checkbox disabled aria-label={r.title} checked={r.status === 'completed'} />{' '}
-              {r.title}
-            </p>
-          ))}
-        </section>
-      )}
-      {task.checklist.length > 0 && (
-        <section>
-          <h2>{t('detail.checklist')}</h2>
-          {task.checklist.map((r) => (
-            <p className="flex items-center gap-2" key={r.id}>
-              <Checkbox disabled aria-label={r.text} checked={r.checked} /> {r.text}
-            </p>
-          ))}
-        </section>
-      )}
+      <TaskParts
+        profile={profile}
+        key={task.id}
+        task={task}
+        busy={busy}
+        change={changeParts}
+        open={openPart}
+      />
       {task.rrule && (
         <Button
           variant="outline"
@@ -307,7 +306,10 @@ export function Detail({
           className="detail"
           aria-describedby={undefined}
           onEscapeKeyDown={(event) => {
-            if (event.target instanceof Element && event.target.closest('[data-calendar-open]'))
+            if (
+              event.target instanceof Element &&
+              event.target.closest('[data-calendar-open],[data-inline-editing],details[open]')
+            )
               event.preventDefault();
           }}
           onOpenAutoFocus={(event) => {
