@@ -18,7 +18,7 @@ export function Completed({
   open,
 }: {
   rowEvents: (task: { id: string }, visible: { id: string }[]) => React.HTMLAttributes<HTMLElement>;
-  menuButton: (task: { id: string }) => ReactNode;
+  menuButton: (task: { id: string; title: string }) => ReactNode;
   selectionBar: (visible: { id: string }[]) => ReactNode;
   marked: string[];
   notice?: ReactNode;
@@ -92,7 +92,9 @@ export function Completed({
   const visible = [...new Set(page?.items.map((item) => item.taskId))].map((id) => ({ id }));
   return (
     <main className="task-list">
-      <h1 tabIndex={-1}>{t('views.completed')}</h1>
+      <h1 id="list-heading" tabIndex={-1}>
+        {t('views.completed')}
+      </h1>
       {notice}
       <p role="status">
         {busy
@@ -114,13 +116,14 @@ export function Completed({
           >
             <Button
               data-task-title
+              aria-description={marked.includes(item.taskId) ? t('order.marked') : undefined}
               variant="ghost"
               className="h-auto max-w-full whitespace-normal text-left"
               onClick={() => select(item.taskId)}
             >
               {item.title}
             </Button>
-            {menuButton({ id: item.taskId })}
+            {menuButton({ id: item.taskId, title: item.title })}
             <div className="flex flex-wrap items-center gap-2 px-3 text-sm text-muted-foreground">
               <span
                 className="size-2 rounded-full border"

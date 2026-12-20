@@ -666,7 +666,7 @@ const reminder: TaskDto['reminders'][number] = {
 const basePatch = { version: 1, title: task.title, priority: 0, description: '' };
 async function openEditor(row = dated) {
   const reads = await workspace([row]);
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(task.title) }));
+  fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + task.title) }));
   return reads;
 }
 function changeField(name: string, value: string) {
@@ -2266,7 +2266,7 @@ it.each([
       changeField('Add a task…', 'Plan 02/03/2026');
       expect(screen.getByText('02/03/2026')).toBeVisible();
     }
-    fireEvent.click(screen.getByRole('button', { name: /All day/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^All day/ }));
     expect(
       screen.getByRole('group', {
         name:
@@ -3120,7 +3120,7 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
     const title = screen.getByRole('button', { name: row.title });
     expect(title).not.toHaveAttribute('aria-pressed');
     fireEvent.click(title, { ctrlKey: true });
-    expect(title).toHaveAccessibleDescription('Selected for move');
+    expect(title).toHaveAccessibleDescription('Selected');
   }
   mutations.mockImplementation((path, _method, body) => {
     const row = stored.find((row) => path.endsWith(row.id))!;
@@ -3292,7 +3292,8 @@ it('ranges across visible rows and undoes successful edits around a conflict', a
   const title = await screen.findByRole('button', { name: task.title });
   const last = screen.getByRole('button', { name: 'Publish' });
   fireEvent.click(title, { metaKey: true });
-  fireEvent.click(last, { shiftKey: true });
+  expect(fireEvent.mouseDown(last, { shiftKey: true })).toBe(false);
+  expect(fireEvent.click(last, { shiftKey: true })).toBe(false);
   expect(screen.getByText('3 selected')).toBeVisible();
   fireEvent.click(last, { ctrlKey: true });
   expect(screen.getByText('2 selected')).toBeVisible();
@@ -3312,6 +3313,7 @@ it('ranges across visible rows and undoes successful edits around a conflict', a
   fireEvent.click(screen.getByRole('menuitem', { name: 'Priority' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'High' }));
   expect(await screen.findByText(/2 succeeded, 1 failed/)).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
   fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
   await waitFor(() => expect(mutations).toHaveBeenCalledTimes(5));
   expect(mutations.mock.calls.slice(-2).map((c) => c[2])).toEqual(
@@ -3396,8 +3398,10 @@ it('opens the calendar and subtask editor, copies a deep link and duplicates the
   fireEvent.click(item('Due date'));
   fireEvent.click(item('Pick…'));
   expect(screen.getByRole('button', { name: 'Next month' })).toBeVisible();
-  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Task actions' })).toHaveFocus());
+  clickButton('Cancel');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Task actions for ' + task.title })).toHaveFocus(),
+  );
   open();
   fireEvent.click(item('Add subtask'));
   await waitFor(() => expect(screen.getByLabelText('Add subtask')).toHaveFocus());
@@ -3491,7 +3495,7 @@ it.each(['Delete', 'Yes', 'No'])(
       path === todayPath ? todayRows(parent, child) : undefined,
     );
     clickButton('Today');
-    selectAllActions(await screen.findByRole('button', { name: /Review draft/ }));
+    selectAllActions(await screen.findByRole('button', { name: /^Review draft/ }));
     const childPath = '/api/v1/tasks/' + child.id;
     mutations.mockImplementation((path, method) => {
       const row = path.startsWith(childPath) ? child : parent;
@@ -3504,6 +3508,8 @@ it.each(['Delete', 'Yes', 'No'])(
     });
     fireEvent.click(menuItem(answer === 'Delete' ? 'Delete' : 'Complete'));
     if (answer !== 'Delete') clickButton(answer);
+    const writes = answer === 'No' ? 2 : 1;
+    await screen.findByText(writes + ' succeeded, 0 failed.');
     await undoMenuAction();
     const expected =
       answer === 'Delete'
@@ -3541,7 +3547,7 @@ async function searchMenuRows(results: TaskDto[], openBackgroundDetail = false) 
   if (openBackgroundDetail) clickButton(task.title);
   clickButton('Search tasks');
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
-  return screen.findByRole('button', { name: new RegExp(results[0]!.title) });
+  return screen.findByRole('button', { name: new RegExp('^' + results[0]!.title) });
 }
 
 it.each(['Complete open tasks', 'Reopen completed tasks'])(
@@ -3613,6 +3619,7 @@ it('offers Reopen for completed history and never advances a live series from it
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   for (const row of rows.slice(0, 2))
     fireEvent.click(screen.getByRole('button', { name: row.title }), { ctrlKey: true });
+  expect(screen.getByRole('button', { name: task.title })).toHaveAccessibleDescription('Selected');
   clickButton('Selection actions');
   const reopen = await screen.findByRole('menuitem', { name: 'Reopen' });
   expect(screen.queryByRole('menuitem', { name: 'Complete' })).toBeNull();
@@ -3630,4 +3637,116 @@ it('offers Reopen for completed history and never advances a live series from it
       ...paths.reverse().map((path) => [path + '/complete', 'POST', { version: 7 }]),
     ]),
   );
+});
+
+it('keeps global shortcuts inside the task menu and disables Move for an Inbox-only user', async () => {
+  await workspace();
+  const trigger = screen.getByRole('button', { name: 'Task actions for Review draft' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  expect(menuItem('Move to list')).toBeDisabled();
+  const first = menuItem('Due date');
+  for (const key of ['n', 'q', '/']) {
+    fireEvent.keyDown(first, { key });
+    expect(first).toHaveFocus();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }
+  fireEvent.keyDown(first, { key: 'Tab' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  expect(trigger).toHaveFocus();
+});
+
+it('toggles a Search row from the keyboard and clears selection before dismissing Search', async () => {
+  const title = await searchMenuRows([task, other]);
+  title.focus();
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    fireEvent.keyDown(title, { key: ' ', ...modifier });
+    expect(title).toHaveAccessibleDescription('Selected');
+    expect(screen.getByText('1 selected')).toBeVisible();
+    fireEvent.keyDown(title, { key: ' ', ...modifier });
+    expect(title).not.toHaveAttribute('aria-description');
+  }
+  for (const fromBar of [false, true]) {
+    fireEvent.keyDown(title, { key: ' ', ctrlKey: true });
+    const target = fromBar ? screen.getByRole('button', { name: 'Selection actions' }) : title;
+    target.focus();
+    fireEvent.keyDown(target, { key: 'Escape' });
+    expect(screen.queryByText('1 selected')).toBeNull();
+    expect(screen.getByRole('searchbox')).toBeVisible();
+  }
+  fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('focuses Add subtask inside Search with another detail open in the workspace', async () => {
+  const title = await searchMenuRows([other], true);
+  fireEvent.contextMenu(title);
+  fireEvent.click(menuItem('Add subtask'));
+  const search = within(screen.getByRole('dialog', { name: 'Search tasks' }));
+  expect(search.getByLabelText('Add subtask')).toHaveFocus();
+});
+
+it('cancels the bulk completion prompt without changing the selection', async () => {
+  await workspace([{ ...task, subtasks: [{ ...other, parentId: task.id }] }]);
+  selectAllActions(screen.getByRole('button', { name: task.title }));
+  const trigger = screen.getByRole('button', { name: 'Selection actions' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(menuItem('Complete'));
+  clickButton('Cancel');
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.getByText('1 selected')).toBeVisible();
+  expect(mutations).not.toHaveBeenCalled();
+});
+
+it.each(['Delete', 'Move to list', 'Complete'])(
+  'returns focus to the remaining row after %s',
+  async (action) => {
+    let stored = [task, other];
+    await workspace(stored, undefined, true, (path) =>
+      path === '/api/v1/lists/' + listId + '/tasks' ? Response.json({ tasks: stored }) : undefined,
+    );
+    const updated = { ...task, version: 2, listId: eventId };
+    mutations.mockImplementation(() => {
+      stored = [other];
+      return Response.json(
+        action === 'Delete'
+          ? { id: task.id, version: 2, deletedAt: stamp }
+          : action === 'Complete'
+            ? { task: { ...task, status: 'completed' }, completion: event, seriesEnded: false }
+            : updated,
+      );
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Task actions for Review draft' }));
+    fireEvent.click(menuItem(action));
+    if (action === 'Move to list') fireEvent.click(menuItem('Roadmap'));
+    await screen.findByText('1 open task');
+    await waitFor(() =>
+      expect(
+        screen.getByRole(action === 'Complete' ? 'checkbox' : 'button', {
+          name: action === 'Complete' ? 'Complete Second draft' : other.title,
+        }),
+      ).toHaveFocus(),
+    );
+  },
+);
+
+it('moves only tasks outside the drop destination in a mixed Today selection', async () => {
+  const resident = { ...other, listId: eventId };
+  await workspace([], undefined, true, (path) =>
+    path === todayPath ? todayRows(task, resident) : undefined,
+  );
+  clickButton('Today');
+  const title = await screen.findByRole('button', { name: /^Review draft/ });
+  fireEvent.keyDown(title, { ctrlKey: true, key: 'a' });
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(title.closest('li')!, { dataTransfer });
+  const dest = screen.getByRole('button', { name: 'Roadmap' });
+  fireEvent.dragOver(dest, { dataTransfer });
+  expect(dest.parentElement).toHaveClass('ring-2');
+  mutations.mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }));
+  fireEvent.drop(dest, { dataTransfer });
+  await screen.findByRole('button', { name: 'Undo' });
+  expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { listId: eventId, version: 1 }]]);
 });

@@ -184,6 +184,7 @@ function Results({
                 />
                 <Button
                   data-task-title
+                  aria-description={marked?.includes(task.id) ? t('order.marked') : undefined}
                   id={'search-task-' + task.id}
                   variant="ghost"
                   className="h-auto min-w-0 flex-1 flex-col items-start gap-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"

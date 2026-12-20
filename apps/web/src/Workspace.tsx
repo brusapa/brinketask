@@ -24,6 +24,16 @@ import { Settings } from './Settings';
 import * as push from './push';
 
 type WorkspaceProps = { profile: Me; account: ReactNode; onExpired: () => void };
+function searchOwnsInteraction(target: EventTarget | null) {
+  if (!(target instanceof Element)) return false;
+  const dialog = target.closest('[data-search-dialog]');
+  if (!dialog) return false;
+  return !!(
+    target.closest('.detail,[role=menu],[data-selection-bar],[data-marked]') ||
+    (target.closest('li') && dialog.querySelector('[data-selection-bar]'))
+  );
+}
+
 export function Workspace(props: WorkspaceProps) {
   const drag = useRef<SidebarDrag | null>(null);
   return (
@@ -346,6 +356,7 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
         <Dialog open={search} onOpenChange={setSearch}>
           <DialogContent
             aria-describedby={undefined}
+            data-search-dialog
             className="max-h-[90svh] w-4xl overflow-auto"
             onOpenAutoFocus={(event) => {
               event.preventDefault();
@@ -356,8 +367,10 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
               searchOrigin.current?.focus();
             }}
             onEscapeKeyDown={(event) => {
-              if (event.target instanceof Element && event.target.closest('.detail,[role=menu]'))
-                event.preventDefault();
+              if (searchOwnsInteraction(event.target)) event.preventDefault();
+            }}
+            onInteractOutside={(event) => {
+              if (searchOwnsInteraction(event.detail.originalEvent.target)) event.preventDefault();
             }}
           >
             <div className="flex items-center justify-between">

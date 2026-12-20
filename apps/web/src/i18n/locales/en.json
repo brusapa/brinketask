@@ -206,7 +206,7 @@
     "destination": "Move {name} to list",
     "manual": "To reorder tasks, open a list and choose Manual order.",
     "moved": "Moved to {name}",
-    "marked": "Selected for move",
+    "marked": "Selected",
     "partial": "Moved {count, plural, one {# task} other {# tasks}} to {name}. The remaining tasks could not be moved."
   },
   "org": {
@@ -359,6 +359,7 @@
     "reopenCompleted": "Reopen completed tasks",
     "reopen": "Reopen",
     "actions": "Task actions",
+    "rowActions": "Task actions for {title}",
     "selected": "{count} selected",
     "bulk": "Selection actions",
     "clear": "Clear selection",

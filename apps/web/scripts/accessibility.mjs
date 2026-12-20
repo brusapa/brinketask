@@ -89,7 +89,7 @@ try {
         );
       }
       await load();
-      const row = page.getByRole('button', { name: /Review draft/ });
+      const row = page.getByRole('button', { name: /^Review draft/ });
       await expect(row).toBeVisible();
       await audit('Inbox');
       await row.click({ button: 'right' });
@@ -120,7 +120,7 @@ try {
         ),
       );
       await page.keyboard.press('ArrowDown');
-      await expect(page.getByRole('button', { name: /Second draft/ })).toBeFocused();
+      await expect(page.getByRole('button', { name: /^Second draft/ })).toBeFocused();
       await page.keyboard.press('ArrowUp');
       await expect(row).toBeFocused();
       if (width === 390) {

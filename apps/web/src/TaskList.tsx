@@ -37,7 +37,7 @@ import { Search } from './Search';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
 
-import { TaskDrag, useTaskOrder } from './task-order';
+import { canMoveToList, TaskDrag, useTaskOrder } from './task-order';
 
 const mobileQuery = '(max-width: 760px)';
 function subscribeToWidth(update: () => void) {
@@ -117,15 +117,6 @@ export function TaskList({
     (selected === linkedTask?.id ? linkedTask : undefined) ??
     (nested ? { ...nested, subtasks: [] } : undefined);
   const focusChild = useRef<string>(undefined);
-  useLayoutEffect(() => {
-    if (active && focusChild.current === active.id) {
-      const field = document.querySelector<HTMLInputElement>('[data-add-child]');
-      if (field) {
-        field.focus();
-        focusChild.current = undefined;
-      }
-    }
-  });
   const activeId = active?.id;
   const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
   const modal = mobile && !!active;
@@ -385,6 +376,21 @@ export function TaskList({
       setMenu({ rows, bulk, anchor });
     });
   }
+  function toggleMarked(id: string) {
+    anchorId.current = id;
+    setMarked((current) =>
+      current.includes(id) ? current.filter((mark) => mark !== id) : [...current, id],
+    );
+  }
+  function clearSelection(e: React.KeyboardEvent<HTMLElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setMarked([]);
+    if (e.currentTarget.hasAttribute('data-selection-bar')) listFocusTarget()?.focus();
+  }
+  function listFocusTarget() {
+    return document.getElementById(search ? 'search-query' : 'list-heading');
+  }
   function rowEvents(
     task: TaskDto | { id: string },
     visible: (TaskDto | { id: string })[],
@@ -403,14 +409,27 @@ export function TaskList({
         } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
           e.preventDefault();
           setMarked(visible.map((r) => r.id));
-        } else if (e.key === 'Escape' && marked.length) {
+        } else if (
+          (e.ctrlKey || e.metaKey) &&
+          e.key === ' ' &&
+          e.target instanceof Element &&
+          e.target.closest('[data-task-title]')
+        ) {
+          e.preventDefault();
           e.stopPropagation();
-          setMarked([]);
+          if (!e.repeat) toggleMarked(task.id);
+        } else if (e.key === 'Escape' && marked.length) {
+          clearSelection(e);
         }
+      },
+      onMouseDownCapture: (e) => {
+        if (e.shiftKey && e.target instanceof Element && e.target.closest('[data-task-title]'))
+          e.preventDefault();
       },
       onClickCapture: (e) => {
         if (!(e.target instanceof Element) || !e.target.closest('[data-task-title]')) return;
         if (e.shiftKey || e.metaKey || e.ctrlKey) {
+          e.preventDefault();
           e.stopPropagation();
           if (e.shiftKey) {
             const start = visible.findIndex((r) => r.id === anchorId.current);
@@ -420,12 +439,7 @@ export function TaskList({
                 .slice(Math.min(start < 0 ? end : start, end), Math.max(start, end) + 1)
                 .map((r) => r.id),
             );
-          } else {
-            anchorId.current = task.id;
-            setMarked((ids) =>
-              ids.includes(task.id) ? ids.filter((id) => id !== task.id) : [...ids, task.id],
-            );
-          }
+          } else toggleMarked(task.id);
         } else {
           anchorId.current = task.id;
           setMarked([]);
@@ -433,13 +447,14 @@ export function TaskList({
       },
     };
   }
-  function menuButton(task: TaskDto | { id: string }) {
+  function menuButton(task: Pick<TaskDto, 'id' | 'title'>) {
     return (
       <Button
         data-task-actions
         variant="ghost"
         size="icon"
-        aria-label={t('menu.actions')}
+        aria-label={t('menu.rowActions', { title: task.title })}
+        aria-expanded={!!menu && !menu.bulk && menu.rows[0]?.id === task.id}
         aria-haspopup="menu"
         disabled={busy}
         className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
@@ -454,20 +469,28 @@ export function TaskList({
     if (!tasks.length) return null;
     return (
       <div
+        data-selection-bar
         className="flex items-center gap-2 rounded border bg-card p-2"
         onKeyDown={(e) => {
-          if (e.key === 'Escape') setMarked([]);
+          if (e.key === 'Escape') clearSelection(e);
         }}
       >
         {t('menu.selected', { count: tasks.length })}
         <Button
           aria-haspopup="menu"
+          aria-expanded={!!menu?.bulk}
           disabled={busy}
           onClick={(e) => openMenu(tasks, e.currentTarget, true)}
         >
           {t('menu.bulk')}
         </Button>
-        <Button variant="ghost" onClick={() => setMarked([])}>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setMarked([]);
+            listFocusTarget()?.focus();
+          }}
+        >
           {t('menu.clear')}
         </Button>
       </div>
@@ -486,7 +509,8 @@ export function TaskList({
       return document.getElementById('quick-add') ?? document.getElementById('list-heading');
     };
   }
-  function moveTasks(tasks: TaskDto[], destination: ListDto) {
+  function moveTasks(selected: TaskDto[], destination: ListDto) {
+    const tasks = selected.filter((task) => task.listId !== destination.id);
     const moved: { before: TaskDto; after: TaskDto }[] = [];
     async function undo() {
       let failure: Error | undefined;
@@ -807,8 +831,7 @@ export function TaskList({
                                   start() {
                                     const tasks = moveGroup;
                                     drag.current = {
-                                      accepts: (dest) =>
-                                        tasks.every((r) => !r.parentId && r.listId !== dest.id),
+                                      accepts: (dest) => canMoveToList(tasks, dest),
                                       move: (dest) => moveTasks(tasks, dest),
                                     };
                                     return tasks.length === 1;
@@ -911,7 +934,7 @@ export function TaskList({
                               >
                                 <option value="">{t('org.move')}</option>
                                 {lists
-                                  .filter((l) => moveGroup.every((task) => task.listId !== l.id))
+                                  .filter((l) => canMoveToList(moveGroup, l))
                                   .map((l) => (
                                     <option key={l.id} value={l.id}>
                                       {l.name}
@@ -957,6 +980,14 @@ export function TaskList({
           profile={profile}
           run={run}
           changed={() => {
+            if (menu.bulk || search || completedView) {
+              moveFocus.current = listFocusTarget;
+              if (
+                menu.anchor.trigger === document.activeElement ||
+                document.activeElement === document.body
+              )
+                listFocusTarget()?.focus();
+            } else focusAfterRowMove(menu.rows[0]!.id);
             setMarked([]);
             if (completedView) refreshHistory((n) => n + 1);
             if (search || completedView) select(undefined);
@@ -1010,6 +1041,7 @@ export function TaskList({
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
+          focusChildRef={focusChild}
           onExpired={onExpired}
           profile={profile}
           folders={folders}
