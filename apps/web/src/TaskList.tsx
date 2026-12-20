@@ -1,3 +1,5 @@
+import { Completed } from './Completed';
+import { TaskActions, type TaskMenuState } from './TaskActions';
 import { OrderMenu } from './OrderMenu';
 import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
 import {
@@ -35,7 +37,7 @@ import { Search } from './Search';
 import { Detail } from './Detail';
 import { Notices, type Notice } from './Notices';
 
-import { TaskDrag, useTaskOrder } from './task-order';
+import { canMoveToList, TaskDrag, useTaskOrder } from './task-order';
 
 const mobileQuery = '(max-width: 760px)';
 function subscribeToWidth(update: () => void) {
@@ -47,6 +49,7 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  completedView = false,
   search = false,
   notice: zoneNotice,
   view,
@@ -62,6 +65,7 @@ export function TaskList({
   profile,
 }: {
   profile: Me;
+  completedView?: boolean;
   search?: boolean;
   notice?: ReactNode;
   list: ListDto;
@@ -112,6 +116,7 @@ export function TaskList({
     rows.find((row) => row.id === selected) ??
     (selected === linkedTask?.id ? linkedTask : undefined) ??
     (nested ? { ...nested, subtasks: [] } : undefined);
+  const focusChild = useRef<string>(undefined);
   const activeId = active?.id;
   const mobile = useSyncExternalStore(subscribeToWidth, isMobile);
   const modal = mobile && !!active;
@@ -151,7 +156,7 @@ export function TaskList({
   }
   useEffect(() => {
     let live = true;
-    if (search) return;
+    if (search || completedView) return;
     const request = view
       ? sections(view, sort).then((groups) => {
           if (live) setGroups(groups);
@@ -217,7 +222,19 @@ export function TaskList({
     return () => {
       live = false;
     };
-  }, [search, list.id, onExpired, t, attempt, linked, revision, view, sort, reloadOrganization]);
+  }, [
+    completedView,
+    search,
+    list.id,
+    onExpired,
+    t,
+    attempt,
+    linked,
+    revision,
+    view,
+    sort,
+    reloadOrganization,
+  ]);
   function replace(task: TaskDto) {
     if (task.parentId) {
       const update = (row: TaskDto) =>
@@ -235,7 +252,7 @@ export function TaskList({
       return;
     }
     setLinkedTask((prev) => (prev?.id === task.id ? task : prev));
-    if (search) return;
+    if (search || completedView) return;
     if (view) {
       setRows((current) =>
         current.flatMap((row) => {
@@ -266,7 +283,7 @@ export function TaskList({
     setBusy(true);
     try {
       await action();
-      if (search || view || !mounted.current) invalidate();
+      if (completedView || search || view || !mounted.current) invalidate();
     } catch (e) {
       let error = e;
       if (
@@ -276,7 +293,7 @@ export function TaskList({
       ) {
         try {
           replace(await api.get(id));
-          if (search || view || !mounted.current) invalidate();
+          if (completedView || search || view || !mounted.current) invalidate();
           if (e.kind === 'not_found') {
             if (refreshMissing === 'organization') {
               try {
@@ -337,6 +354,148 @@ export function TaskList({
     [drag],
   );
   const [marked, setMarked] = useState<string[]>([]);
+  const [menu, setMenu] = useState<TaskMenuState>();
+  const [historyGeneration, refreshHistory] = useState(0);
+  const anchorId = useRef<string>(undefined);
+  function openMenu(
+    tasks: (TaskDto | { id: string })[],
+    trigger: HTMLElement,
+    bulk = false,
+    point?: { clientX: number; clientY: number },
+  ) {
+    if (busy || !tasks.length) return;
+    const rect = trigger.getBoundingClientRect();
+    const anchor = { trigger, x: point?.clientX ?? rect.left, y: point?.clientY ?? rect.bottom };
+    if (tasks.every((task): task is TaskDto => 'version' in task)) {
+      setMenu({ rows: tasks, bulk, anchor });
+      return;
+    }
+    void run(async () => {
+      const rows = [];
+      for (const task of tasks) rows.push(await api.get(task.id));
+      setMenu({ rows, bulk, anchor });
+    });
+  }
+  function toggleMarked(id: string) {
+    anchorId.current = id;
+    setMarked((current) =>
+      current.includes(id) ? current.filter((mark) => mark !== id) : [...current, id],
+    );
+  }
+  function clearSelection(e: React.KeyboardEvent<HTMLElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setMarked([]);
+    if (e.currentTarget.hasAttribute('data-selection-bar')) listFocusTarget()?.focus();
+  }
+  function listFocusTarget() {
+    return document.getElementById(search ? 'search-query' : 'list-heading');
+  }
+  function rowEvents(
+    task: TaskDto | { id: string },
+    visible: (TaskDto | { id: string })[],
+  ): React.HTMLAttributes<HTMLElement> {
+    const trigger = (el: HTMLElement) =>
+      el.querySelector<HTMLButtonElement>('[data-task-actions]')!;
+    return {
+      onContextMenu: (e) => {
+        e.preventDefault();
+        openMenu([task], trigger(e.currentTarget), false, e);
+      },
+      onKeyDownCapture: (e) => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          e.preventDefault();
+          openMenu([task], e.target instanceof HTMLElement ? e.target : trigger(e.currentTarget));
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          setMarked(visible.map((r) => r.id));
+        } else if (
+          (e.ctrlKey || e.metaKey) &&
+          e.key === ' ' &&
+          e.target instanceof Element &&
+          e.target.closest('[data-task-title]')
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) toggleMarked(task.id);
+        } else if (e.key === 'Escape' && marked.length) {
+          clearSelection(e);
+        }
+      },
+      onMouseDownCapture: (e) => {
+        if (e.shiftKey && e.target instanceof Element && e.target.closest('[data-task-title]'))
+          e.preventDefault();
+      },
+      onClickCapture: (e) => {
+        if (!(e.target instanceof Element) || !e.target.closest('[data-task-title]')) return;
+        if (e.shiftKey || e.metaKey || e.ctrlKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.shiftKey) {
+            const start = visible.findIndex((r) => r.id === anchorId.current);
+            const end = visible.findIndex((r) => r.id === task.id);
+            setMarked(
+              visible
+                .slice(Math.min(start < 0 ? end : start, end), Math.max(start, end) + 1)
+                .map((r) => r.id),
+            );
+          } else toggleMarked(task.id);
+        } else {
+          anchorId.current = task.id;
+          setMarked([]);
+        }
+      },
+    };
+  }
+  function menuButton(task: Pick<TaskDto, 'id' | 'title'>) {
+    return (
+      <Button
+        data-task-actions
+        variant="ghost"
+        size="icon"
+        aria-label={t('menu.rowActions', { title: task.title })}
+        aria-expanded={!!menu && !menu.bulk && menu.rows[0]?.id === task.id}
+        aria-haspopup="menu"
+        disabled={busy}
+        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
+        onClick={(e) => openMenu([task], e.currentTarget)}
+      >
+        …
+      </Button>
+    );
+  }
+  function selectionBar(visible: (TaskDto | { id: string })[]) {
+    const tasks = visible.filter((task) => marked.includes(task.id));
+    if (!tasks.length) return null;
+    return (
+      <div
+        data-selection-bar
+        className="flex items-center gap-2 rounded border bg-card p-2"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') clearSelection(e);
+        }}
+      >
+        {t('menu.selected', { count: tasks.length })}
+        <Button
+          aria-haspopup="menu"
+          aria-expanded={!!menu?.bulk}
+          disabled={busy}
+          onClick={(e) => openMenu(tasks, e.currentTarget, true)}
+        >
+          {t('menu.bulk')}
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setMarked([]);
+            listFocusTarget()?.focus();
+          }}
+        >
+          {t('menu.clear')}
+        </Button>
+      </div>
+    );
+  }
   function focusAfterRowMove(id: string) {
     const index = visibleRows.findIndex((entry) => entry.id === id);
     const neighbors = [...visibleRows.slice(index + 1), ...visibleRows.slice(0, index).reverse()];
@@ -350,7 +509,8 @@ export function TaskList({
       return document.getElementById('quick-add') ?? document.getElementById('list-heading');
     };
   }
-  function moveTasks(tasks: TaskDto[], destination: ListDto) {
+  function moveTasks(selected: TaskDto[], destination: ListDto) {
+    const tasks = selected.filter((task) => task.listId !== destination.id);
     const moved: { before: TaskDto; after: TaskDto }[] = [];
     async function undo() {
       let failure: Error | undefined;
@@ -387,15 +547,11 @@ export function TaskList({
             replace(after);
           } catch (error) {
             if (error instanceof api.ApiError && error.kind === 'unauthenticated') throw error;
-            if (!moved.length) {
-              invalidate();
-              throw error;
-            }
             failed = true;
-            invalidate();
-            break;
+            if (tasks.length === 1) throw error;
           }
         }
+        if (failed) invalidate();
         setMarked([]);
         notify({
           text: t(failed ? 'order.partial' : 'order.moved', {
@@ -404,7 +560,7 @@ export function TaskList({
           }),
           error: failed,
           duration: 10000,
-          undo: () => void run(undo),
+          ...(moved.length && { undo: () => void run(undo) }),
         });
       },
       tasks[0]?.id,
@@ -544,9 +700,32 @@ export function TaskList({
     });
   }
   function renderList() {
+    if (completedView)
+      return (
+        <Completed
+          key={historyGeneration}
+          notice={zoneNotice}
+          revision={revision}
+          profile={profile}
+          expired={onExpired}
+          rowEvents={rowEvents}
+          menuButton={menuButton}
+          selectionBar={selectionBar}
+          marked={marked}
+          open={(task) => {
+            setLinkedTask(task);
+            linkedId.current = task.id;
+            select(task.id);
+          }}
+        />
+      );
     if (search)
       return (
         <Search
+          rowEvents={rowEvents}
+          menuButton={menuButton}
+          selectionBar={selectionBar}
+          marked={marked}
           profile={profile}
           revision={revision}
           busy={busy}
@@ -565,6 +744,7 @@ export function TaskList({
           {heading}
         </h1>
         {zoneNotice}
+        {selectionBar(visibleRows)}
         <label className="my-3 flex items-center gap-2">
           {t('views.sort')}
           <NativeSelect
@@ -651,8 +831,7 @@ export function TaskList({
                                   start() {
                                     const tasks = moveGroup;
                                     drag.current = {
-                                      accepts: (dest) =>
-                                        tasks.every((r) => !r.parentId && r.listId !== dest.id),
+                                      accepts: (dest) => canMoveToList(tasks, dest),
                                       move: (dest) => moveTasks(tasks, dest),
                                     };
                                     return tasks.length === 1;
@@ -662,8 +841,9 @@ export function TaskList({
                                   },
                                 },
                           )}
+                          {...rowEvents(row, visibleRows)}
                           data-marked={marked.includes(row.id) || undefined}
-                          className="data-[marked]:bg-primary/15 flex items-center gap-3 border-b px-2 has-[button[aria-current]]:bg-primary/10"
+                          className="group data-[marked]:bg-primary/15 flex items-center gap-3 border-b px-2 has-[button[aria-current]]:bg-primary/10"
                           key={row.id}
                         >
                           <Checkbox
@@ -695,18 +875,8 @@ export function TaskList({
                                 ];
                               if (next) document.getElementById('task-' + next.id)?.focus();
                             }}
-                            onClick={(event) => {
-                              if ((event.ctrlKey || event.metaKey) && !row.parentId) {
-                                setMarked((ids) =>
-                                  ids.includes(row.id)
-                                    ? ids.filter((id) => id !== row.id)
-                                    : [...ids, row.id],
-                                );
-                              } else {
-                                setMarked([]);
-                                select(row.id);
-                              }
-                            }}
+                            data-task-title
+                            onClick={() => select(row.id)}
                           >
                             <span>
                               {row.title}
@@ -738,6 +908,7 @@ export function TaskList({
                               </small>
                             )}
                           </Button>
+                          {menuButton(row)}
                           {!row.parentId && (
                             <OrderMenu
                               name={row.title}
@@ -763,7 +934,7 @@ export function TaskList({
                               >
                                 <option value="">{t('org.move')}</option>
                                 {lists
-                                  .filter((l) => moveGroup.every((task) => task.listId !== l.id))
+                                  .filter((l) => canMoveToList(moveGroup, l))
                                   .map((l) => (
                                     <option key={l.id} value={l.id}>
                                       {l.name}
@@ -799,6 +970,39 @@ export function TaskList({
   return (
     <>
       {renderList()}
+      {menu && (
+        <TaskActions
+          state={menu}
+          completedView={completedView}
+          close={() => setMenu(undefined)}
+          lists={lists}
+          tags={tags}
+          profile={profile}
+          run={run}
+          changed={() => {
+            if (menu.bulk || search || completedView) {
+              moveFocus.current = listFocusTarget;
+              if (
+                menu.anchor.trigger === document.activeElement ||
+                document.activeElement === document.body
+              )
+                listFocusTarget()?.focus();
+            } else focusAfterRowMove(menu.rows[0]!.id);
+            setMarked([]);
+            if (completedView) refreshHistory((n) => n + 1);
+            if (search || completedView) select(undefined);
+            if (!search && !completedView && !view) invalidate();
+          }}
+          notify={notify}
+          complete={requestCompletion}
+          addChild={(task) => {
+            linkedId.current = task.id;
+            setLinkedTask(task);
+            select(task.id);
+            focusChild.current = task.id;
+          }}
+        />
+      )}
       <Dialog
         open={!!prompt}
         onOpenChange={(open) => {
@@ -837,6 +1041,7 @@ export function TaskList({
       <Notices notice={notice} host={noticeHost} dismiss={notify} busy={busy} />
       {active && (
         <Detail
+          focusChildRef={focusChild}
           onExpired={onExpired}
           profile={profile}
           folders={folders}

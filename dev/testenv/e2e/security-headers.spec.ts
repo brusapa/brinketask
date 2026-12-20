@@ -650,8 +650,8 @@ test('zero CSP violations and console errors across login, main views, dialogs, 
       await expect(page.getByRole('heading', { name: viewName }).first()).toBeVisible();
     }
     await page.getByRole('button', { name: 'CSP Work' }).click();
-    await expect(page.getByRole('button', { name: /CSP Today Task/ })).toBeVisible();
-    await page.getByRole('button', { name: /CSP Today Task/ }).click();
+    await expect(page.getByRole('button', { name: /^CSP Today Task/ })).toBeVisible();
+    await page.getByRole('button', { name: /^CSP Today Task/ }).click();
     await expect(page.getByRole('button', { name: 'Choose Due date' })).toBeVisible();
     await page.getByRole('button', { name: 'Choose Due date' }).click();
     await page.keyboard.press('Escape');

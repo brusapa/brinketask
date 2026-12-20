@@ -206,7 +206,7 @@
     "destination": "Move {name} to list",
     "manual": "To reorder tasks, open a list and choose Manual order.",
     "moved": "Moved to {name}",
-    "marked": "Selected for move",
+    "marked": "Selected",
     "partial": "Moved {count, plural, one {# task} other {# tasks}} to {name}. The remaining tasks could not be moved."
   },
   "org": {
@@ -346,5 +346,26 @@
     "addItem": "Add checklist item",
     "addChild": "Add subtask",
     "reminders": "{count, plural, one {# reminder} other {# reminders}}"
+  },
+  "menu": {
+    "newList": "New list in folder",
+    "nextWeek": "Next week",
+    "noDate": "No date",
+    "pick": "Pick…",
+    "duplicate": "Duplicate",
+    "copy": "Copy link",
+    "copied": "Task link copied",
+    "completeOpen": "Complete open tasks",
+    "reopenCompleted": "Reopen completed tasks",
+    "reopen": "Reopen",
+    "actions": "Task actions",
+    "rowActions": "Task actions for {title}",
+    "selected": "{count} selected",
+    "bulk": "Selection actions",
+    "clear": "Clear selection",
+    "addTag": "Add {name}",
+    "removeTag": "Remove {name}",
+    "single": "{failed, plural, =0 {{undo, select, true {Change undone.} other {Task updated.}}} other {{undo, select, true {Could not undo the change.} other {Could not update the task.}}}}",
+    "summary": "{success} succeeded, {failed} failed."
   }
 }

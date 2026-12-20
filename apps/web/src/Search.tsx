@@ -14,6 +14,10 @@ import { ApiError } from './api/tasks';
 import { dueLabel } from './view-format';
 
 type Props = {
+  rowEvents?: (task: TaskDto, rows: TaskDto[]) => React.HTMLAttributes<HTMLElement>;
+  menuButton?: (task: TaskDto) => React.ReactNode;
+  selectionBar?: (rows: TaskDto[]) => React.ReactNode;
+  marked?: string[];
   profile: Me;
   revision: number;
   busy: boolean;
@@ -67,6 +71,10 @@ function Results({
   open,
   complete,
   expired,
+  rowEvents,
+  menuButton,
+  selectionBar,
+  marked,
   announce,
 }: Props & { q: string; announce: (message: string) => void }) {
   const { t } = useTranslation();
@@ -157,9 +165,15 @@ function Results({
       {page && page.items.length > 0 && (
         <>
           <h3 className="mt-4 font-medium">{t('search.results')}</h3>
+          {selectionBar?.(page.items)}
           <ul aria-busy={loading}>
             {page.items.map((task) => (
-              <li key={task.id} className="flex items-center gap-3 border-b">
+              <li
+                {...rowEvents?.(task, page.items)}
+                data-marked={marked?.includes(task.id) || undefined}
+                key={task.id}
+                className="group data-[marked]:bg-primary/15 flex items-center gap-3 border-b"
+              >
                 <Checkbox
                   className="size-6 border-muted-foreground"
                   id={'search-complete-' + task.id}
@@ -169,6 +183,8 @@ function Results({
                   onCheckedChange={() => complete(task)}
                 />
                 <Button
+                  data-task-title
+                  aria-description={marked?.includes(task.id) ? t('order.marked') : undefined}
                   id={'search-task-' + task.id}
                   variant="ghost"
                   className="h-auto min-w-0 flex-1 flex-col items-start gap-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
@@ -186,6 +202,7 @@ function Results({
                     {task.parent && <span>{t('views.parent', { title: task.parent.title })}</span>}
                   </small>
                 </Button>
+                {menuButton?.(task)}
               </li>
             ))}
           </ul>

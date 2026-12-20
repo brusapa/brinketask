@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { reorderPlan } from './task-order';
 import { App } from './App';
+import { TaskActions } from './TaskActions';
 import { initI18n } from './i18n';
 import { emptyReport } from './notification-report.test-data';
 import { followSystemColorScheme } from './theme';
@@ -665,7 +666,7 @@ const reminder: TaskDto['reminders'][number] = {
 const basePatch = { version: 1, title: task.title, priority: 0, description: '' };
 async function openEditor(row = dated) {
   const reads = await workspace([row]);
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(task.title) }));
+  fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + task.title) }));
   return reads;
 }
 function changeField(name: string, value: string) {
@@ -2265,7 +2266,7 @@ it.each([
       changeField('Add a task…', 'Plan 02/03/2026');
       expect(screen.getByText('02/03/2026')).toBeVisible();
     }
-    fireEvent.click(screen.getByRole('button', { name: /All day/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^All day/ }));
     expect(
       screen.getByRole('group', {
         name:
@@ -3119,7 +3120,7 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
     const title = screen.getByRole('button', { name: row.title });
     expect(title).not.toHaveAttribute('aria-pressed');
     fireEvent.click(title, { ctrlKey: true });
-    expect(title).toHaveAccessibleDescription('Selected for move');
+    expect(title).toHaveAccessibleDescription('Selected');
   }
   mutations.mockImplementation((path, _method, body) => {
     const row = stored.find((row) => path.endsWith(row.id))!;
@@ -3261,4 +3262,491 @@ it.each([
     ],
   ]);
   expect(input).toHaveValue('');
+});
+
+it('navigates the task menu and restores focus after a submenu', async () => {
+  await workspace();
+  const title = await screen.findByRole('button', { name: task.title });
+  fireEvent.keyDown(title, { key: 'F10', shiftKey: true });
+  const first = screen.getByRole('menuitem', { name: 'Due date' });
+  expect(first).toHaveFocus();
+  fireEvent.keyDown(first, { key: 'End' });
+  expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+  fireEvent.keyDown(first, { key: 'ArrowRight' });
+  expect(screen.getByRole('menuitem', { name: 'Today' })).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+  expect(screen.getByRole('menuitem', { name: 'Tomorrow' })).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(title).toHaveFocus();
+});
+
+it('ranges across visible rows and undoes successful edits around a conflict', async () => {
+  const rows = [
+    task,
+    { ...task, id: eventId, title: 'Outline' },
+    { ...task, id: profileId, title: 'Publish' },
+  ];
+  await workspace(rows);
+  const title = await screen.findByRole('button', { name: task.title });
+  const last = screen.getByRole('button', { name: 'Publish' });
+  fireEvent.click(title, { metaKey: true });
+  expect(fireEvent.mouseDown(last, { shiftKey: true })).toBe(false);
+  expect(fireEvent.click(last, { shiftKey: true })).toBe(false);
+  expect(screen.getByText('3 selected')).toBeVisible();
+  fireEvent.click(last, { ctrlKey: true });
+  expect(screen.getByText('2 selected')).toBeVisible();
+  fireEvent.keyDown(last, { key: 'Escape' });
+  expect(screen.queryByText('2 selected')).toBeNull();
+  fireEvent.keyDown(title, { ctrlKey: true, key: 'a' });
+  mutations.mockImplementation((path, _method, body) => {
+    if (path.endsWith(eventId))
+      return Response.json({ error: 'version_conflict' }, { status: 409 });
+    return Response.json({
+      ...rows.find((r) => path.endsWith(r.id)),
+      priority: body.priority,
+      version: Number(body.version) + 1,
+    });
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Selection actions' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Priority' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'High' }));
+  expect(await screen.findByText(/2 succeeded, 1 failed/)).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await waitFor(() => expect(mutations).toHaveBeenCalledTimes(5));
+  expect(mutations.mock.calls.slice(-2).map((c) => c[2])).toEqual(
+    Array(2).fill({ priority: 0, version: 2 }),
+  );
+});
+
+it.each([
+  ['Today', '2027-03-14'],
+  ['Tomorrow', '2027-03-15'],
+  ['Next week', '2027-03-21'],
+])('sets %s using the injected instant and the profile week start', async (option, dueDate) => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ ...task, dueDate, version: 2 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(
+    <I18nextProvider i18n={await initI18n()}>
+      <TaskActions
+        state={{ rows: [task], anchor: { trigger: document.body, x: 0, y: 0 }, bulk: false }}
+        profile={{ ...profile, timeZone: 'America/New_York', weekStart: 7 }}
+        clock={() => Temporal.Instant.from('2027-03-15T02:00:00Z')}
+        completedView={false}
+        lists={[]}
+        tags={[]}
+        run={(action) => action()}
+        close={vi.fn()}
+        changed={vi.fn()}
+        notify={vi.fn()}
+        addChild={vi.fn()}
+        complete={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  fireEvent.click(menuItem('Due date'));
+  fireEvent.click(menuItem(option));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+  const [path, init] = fetcher.mock.calls[0]!;
+  expect([path, init?.method, JSON.parse(init?.body as string)]).toEqual([
+    taskPath,
+    'PATCH',
+    { dueDate, dateKind: 'allday', version: 1 },
+  ]);
+});
+
+it.each([
+  ['Due date', 'No date'],
+  ['Priority', 'None'],
+  ['Priority', 'Low'],
+  ['Priority', 'Medium'],
+  ['Priority', 'High'],
+  ['Move to list', 'Roadmap'],
+  ['Tags', 'Planning'],
+])('applies %s / %s through the versioned task endpoint', async (section, option) => {
+  await workspace([task], undefined, true);
+  mutations.mockReturnValue(Response.json({ ...task, version: 2 }));
+  fireEvent.contextMenu(await screen.findByRole('button', { name: task.title }));
+  fireEvent.click(screen.getByRole('menuitem', { name: section }));
+  fireEvent.click(
+    screen.getByRole(section === 'Tags' ? 'menuitemcheckbox' : 'menuitem', { name: option }),
+  );
+  await waitFor(() => expect(mutations).toHaveBeenCalledOnce());
+  const patches: Record<string, object> = {
+    'No date': { dateKind: 'none', rrule: null, repeatFrom: null },
+    None: { priority: 0 },
+    Low: { priority: 1 },
+    Medium: { priority: 3 },
+    High: { priority: 5 },
+    Roadmap: { listId: eventId },
+    Planning: { tagIds: [eventId] },
+  };
+  expect(mutations).toHaveBeenCalledWith(taskPath, 'PATCH', { version: 1, ...patches[option] });
+  expect(await screen.findByText('Task updated.')).toBeVisible();
+});
+
+it('opens the calendar and subtask editor, copies a deep link and duplicates the task', async () => {
+  await workspace();
+  const title = await screen.findByRole('button', { name: task.title });
+  const open = () => fireEvent.contextMenu(title);
+  const item = (name: string) => screen.getByRole('menuitem', { name });
+  open();
+  fireEvent.click(item('Due date'));
+  fireEvent.click(item('Pick…'));
+  expect(screen.getByRole('button', { name: 'Next month' })).toBeVisible();
+  clickButton('Cancel');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Task actions for ' + task.title })).toHaveFocus(),
+  );
+  open();
+  fireEvent.click(item('Add subtask'));
+  await waitFor(() => expect(screen.getByLabelText('Add subtask')).toHaveFocus());
+  fireEvent.click(screen.getByRole('button', { name: 'Close details' }));
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  try {
+    open();
+    fireEvent.click(item('Copy link'));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(location.origin + '/tasks/' + taskId),
+    );
+    await screen.findByText('Task link copied');
+  } finally {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  }
+  mutations.mockReturnValue(Response.json({ ...task, id: eventId }));
+  open();
+  fireEvent.click(item('Duplicate'));
+  await waitFor(() => expect(mutations).toHaveBeenCalledOnce());
+  const [path, method, body] = mutations.mock.calls[0]!;
+  expect([path, method]).toEqual([taskPath + '/duplicate', 'POST']);
+  expect(body.id).toMatch(/^[a-f0-9-]{36}$/);
+});
+
+it.each(['Delete', 'Complete', 'Reopen'])('uses the task context menu to %s', async (action) => {
+  await workspace([{ ...task, status: action === 'Reopen' ? 'completed' : 'open' }]);
+  const response =
+    action === 'Delete'
+      ? { id: task.id, version: 2, deletedAt: stamp }
+      : action === 'Complete'
+        ? {
+            task: { ...task, status: 'completed', version: 2 },
+            completion: event,
+            seriesEnded: false,
+          }
+        : { ...task, version: 2 };
+  mutations.mockReturnValue(Response.json(response));
+  fireEvent.keyDown(screen.getByRole('button', { name: task.title }), { key: 'ContextMenu' });
+  fireEvent.click(screen.getByRole('menuitem', { name: action }));
+  expect(mutations.mock.calls).toEqual([
+    [
+      taskPath + (action === 'Delete' ? '' : '/' + action.toLowerCase()),
+      action === 'Delete' ? 'DELETE' : 'POST',
+      { version: 1 },
+    ],
+  ]);
+  if (action !== 'Reopen')
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeVisible();
+});
+
+function selectAllActions(title: HTMLElement) {
+  fireEvent.keyDown(title, { ctrlKey: true, key: 'a' });
+  clickButton('Selection actions');
+}
+
+async function undoMenuAction() {
+  const button = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
+const menuItem = (name: string) => screen.getByRole('menuitem', { name });
+
+it.each([true, false])(
+  'omits the subtask option for recurring tasks when the answer is %s',
+  async (answer) => {
+    const parent = { ...task, subtasks: [{ ...task, id: profileId, parentId: task.id }] };
+    const recurring = { ...other, rrule: 'FREQ=DAILY', repeatFrom: 'due' as const };
+    await workspace([parent, recurring]);
+    selectAllActions(screen.getByRole('button', { name: task.title }));
+    fireEvent.click(menuItem('Complete'));
+    mutations.mockImplementation(() =>
+      Response.json({ task, completion: event, seriesEnded: false }),
+    );
+    clickButton(answer ? 'Yes' : 'No');
+    await screen.findByRole('button', { name: 'Undo' });
+    expect(mutations.mock.calls).toEqual([
+      [taskPath + '/complete', 'POST', { version: 1, completeSubtasks: answer }],
+      ['/api/v1/tasks/' + recurring.id + '/complete', 'POST', { version: 1 }],
+    ]);
+  },
+);
+
+it.each(['Delete', 'Yes', 'No'])(
+  'handles a selected parent and child in Today for %s and reverses the batch',
+  async (answer) => {
+    const child = { ...other, parentId: task.id };
+    const parent = { ...task, subtasks: [child] };
+    await workspace([], undefined, false, (path) =>
+      path === todayPath ? todayRows(parent, child) : undefined,
+    );
+    clickButton('Today');
+    selectAllActions(await screen.findByRole('button', { name: /^Review draft/ }));
+    const childPath = '/api/v1/tasks/' + child.id;
+    mutations.mockImplementation((path, method) => {
+      const row = path.startsWith(childPath) ? child : parent;
+      if (method === 'DELETE') return Response.json({ id: row.id, version: 2, deletedAt: stamp });
+      if (path.endsWith('/restore')) return Response.json(row);
+      const completion = { ...event, id: row.id, taskId: row.id };
+      if (path.endsWith('/undo'))
+        return Response.json({ task: row, reversion: { ...completion, kind: 'reverted' } });
+      return Response.json({ task: row, completion, seriesEnded: false });
+    });
+    fireEvent.click(menuItem(answer === 'Delete' ? 'Delete' : 'Complete'));
+    if (answer !== 'Delete') clickButton(answer);
+    const writes = answer === 'No' ? 2 : 1;
+    await screen.findByText(writes + ' succeeded, 0 failed.');
+    await undoMenuAction();
+    const expected =
+      answer === 'Delete'
+        ? [
+            [taskPath, 'DELETE', { version: 1 }],
+            [taskPath + '/restore', 'POST', { version: 2 }],
+          ]
+        : [
+            ...(answer === 'No'
+              ? [[childPath + '/complete', 'POST', { version: 1, completeSubtasks: false }]]
+              : []),
+            [taskPath + '/complete', 'POST', { version: 1, completeSubtasks: answer === 'Yes' }],
+            [taskPath + '/undo', 'POST', { completionId: parent.id }],
+            ...(answer === 'No' ? [[childPath + '/undo', 'POST', { completionId: child.id }]] : []),
+          ];
+    await waitFor(() => expect(mutations.mock.calls).toEqual(expected));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement();
+  },
+);
+
+async function searchMenuRows(results: TaskDto[], openBackgroundDetail = false) {
+  await workspace([task], undefined, false, (path) =>
+    path === '/api/v1/search?q=draft'
+      ? Response.json({
+          items: results.map((row) => ({
+            ...row,
+            list: { id: listId, name: inbox.name },
+            parent: null,
+          })),
+          nextCursor: null,
+        })
+      : undefined,
+  );
+  if (openBackgroundDetail) clickButton(task.title);
+  clickButton('Search tasks');
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
+  return screen.findByRole('button', { name: new RegExp('^' + results[0]!.title) });
+}
+
+it.each(['Complete open tasks', 'Reopen completed tasks'])(
+  'limits %s to matching Search results and undoes it',
+  async (action) => {
+    const done = { ...other, status: 'completed' as const };
+    const title = await searchMenuRows([task, done]);
+    selectAllActions(title);
+    const reopen = action === 'Reopen completed tasks';
+    const base = reopen ? '/api/v1/tasks/' + done.id : taskPath;
+    mutations.mockImplementation((path) => {
+      if (path.endsWith('/reopen')) return Response.json({ ...done, status: 'open', version: 8 });
+      if (path.endsWith('/undo'))
+        return Response.json({ task, reversion: { ...event, kind: 'reverted' } });
+      return Response.json({ task, completion: event, seriesEnded: false });
+    });
+    fireEvent.click(menuItem(action));
+    await undoMenuAction();
+    await waitFor(() =>
+      expect(mutations.mock.calls).toEqual([
+        [base + (reopen ? '/reopen' : '/complete'), 'POST', { version: 1 }],
+        [
+          base + (reopen ? '/complete' : '/undo'),
+          'POST',
+          reopen ? { version: 8 } : { completionId: event.id },
+        ],
+      ]),
+    );
+  },
+);
+
+it('offers Reopen for completed history and never advances a live series from its history', async () => {
+  const rows = [
+    { ...task, status: 'completed' as const },
+    { ...other, status: 'completed' as const },
+    { ...task, id: profileId, title: 'Daily draft', rrule: 'FREQ=DAILY' },
+  ];
+  await workspace([], undefined, false, (path) => {
+    if (path === '/api/v1/views/completed')
+      return Response.json({
+        items: rows.map((row) => ({
+          completedAt: stamp,
+          completedBy: listId,
+          occurrenceDate: null,
+          occurrenceTime: null,
+          id: row.id,
+          completionId: row.id,
+          taskId: row.id,
+          title: row.title,
+          priority: 0,
+          listId,
+          listName: 'Inbox',
+          listColor: null,
+          parentId: null,
+          parent: null,
+          isRecurring: !!row.rrule,
+          tagIds: [],
+        })),
+        nextCursor: null,
+      });
+    const row = rows.find((row) => path === '/api/v1/tasks/' + row.id);
+    if (row) return Response.json(row);
+  });
+  clickButton('Completed');
+  const daily = await screen.findByRole('button', { name: 'Daily draft' });
+  fireEvent.contextMenu(daily);
+  await screen.findByRole('menu');
+  expect(screen.queryByRole('menuitem', { name: 'Complete' })).toBeNull();
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  for (const row of rows.slice(0, 2))
+    fireEvent.click(screen.getByRole('button', { name: row.title }), { ctrlKey: true });
+  expect(screen.getByRole('button', { name: task.title })).toHaveAccessibleDescription('Selected');
+  clickButton('Selection actions');
+  const reopen = await screen.findByRole('menuitem', { name: 'Reopen' });
+  expect(screen.queryByRole('menuitem', { name: 'Complete' })).toBeNull();
+  mutations.mockImplementation((path) =>
+    path.endsWith('/reopen')
+      ? Response.json({ ...task, version: 7 })
+      : Response.json({ task, completion: event, seriesEnded: false }),
+  );
+  fireEvent.click(reopen);
+  await undoMenuAction();
+  const paths = rows.slice(0, 2).map((row) => '/api/v1/tasks/' + row.id);
+  await waitFor(() =>
+    expect(mutations.mock.calls).toEqual([
+      ...paths.map((path) => [path + '/reopen', 'POST', { version: 1 }]),
+      ...paths.reverse().map((path) => [path + '/complete', 'POST', { version: 7 }]),
+    ]),
+  );
+});
+
+it('keeps global shortcuts inside the task menu and disables Move for an Inbox-only user', async () => {
+  await workspace();
+  const trigger = screen.getByRole('button', { name: 'Task actions for Review draft' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  expect(menuItem('Move to list')).toBeDisabled();
+  const first = menuItem('Due date');
+  for (const key of ['n', 'q', '/']) {
+    fireEvent.keyDown(first, { key });
+    expect(first).toHaveFocus();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }
+  fireEvent.keyDown(first, { key: 'Tab' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  expect(trigger).toHaveFocus();
+});
+
+it('toggles a Search row from the keyboard and clears selection before dismissing Search', async () => {
+  const title = await searchMenuRows([task, other]);
+  title.focus();
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    fireEvent.keyDown(title, { key: ' ', ...modifier });
+    expect(title).toHaveAccessibleDescription('Selected');
+    expect(screen.getByText('1 selected')).toBeVisible();
+    fireEvent.keyDown(title, { key: ' ', ...modifier });
+    expect(title).not.toHaveAttribute('aria-description');
+  }
+  for (const fromBar of [false, true]) {
+    fireEvent.keyDown(title, { key: ' ', ctrlKey: true });
+    const target = fromBar ? screen.getByRole('button', { name: 'Selection actions' }) : title;
+    target.focus();
+    fireEvent.keyDown(target, { key: 'Escape' });
+    expect(screen.queryByText('1 selected')).toBeNull();
+    expect(screen.getByRole('searchbox')).toBeVisible();
+  }
+  fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('focuses Add subtask inside Search with another detail open in the workspace', async () => {
+  const title = await searchMenuRows([other], true);
+  fireEvent.contextMenu(title);
+  fireEvent.click(menuItem('Add subtask'));
+  const search = within(screen.getByRole('dialog', { name: 'Search tasks' }));
+  expect(search.getByLabelText('Add subtask')).toHaveFocus();
+});
+
+it('cancels the bulk completion prompt without changing the selection', async () => {
+  await workspace([{ ...task, subtasks: [{ ...other, parentId: task.id }] }]);
+  selectAllActions(screen.getByRole('button', { name: task.title }));
+  const trigger = screen.getByRole('button', { name: 'Selection actions' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(menuItem('Complete'));
+  clickButton('Cancel');
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.getByText('1 selected')).toBeVisible();
+  expect(mutations).not.toHaveBeenCalled();
+});
+
+it.each(['Delete', 'Move to list', 'Complete'])(
+  'returns focus to the remaining row after %s',
+  async (action) => {
+    let stored = [task, other];
+    await workspace(stored, undefined, true, (path) =>
+      path === '/api/v1/lists/' + listId + '/tasks' ? Response.json({ tasks: stored }) : undefined,
+    );
+    const updated = { ...task, version: 2, listId: eventId };
+    mutations.mockImplementation(() => {
+      stored = [other];
+      return Response.json(
+        action === 'Delete'
+          ? { id: task.id, version: 2, deletedAt: stamp }
+          : action === 'Complete'
+            ? { task: { ...task, status: 'completed' }, completion: event, seriesEnded: false }
+            : updated,
+      );
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Task actions for Review draft' }));
+    fireEvent.click(menuItem(action));
+    if (action === 'Move to list') fireEvent.click(menuItem('Roadmap'));
+    await screen.findByText('1 open task');
+    await waitFor(() =>
+      expect(
+        screen.getByRole(action === 'Complete' ? 'checkbox' : 'button', {
+          name: action === 'Complete' ? 'Complete Second draft' : other.title,
+        }),
+      ).toHaveFocus(),
+    );
+  },
+);
+
+it('moves only tasks outside the drop destination in a mixed Today selection', async () => {
+  const resident = { ...other, listId: eventId };
+  await workspace([], undefined, true, (path) =>
+    path === todayPath ? todayRows(task, resident) : undefined,
+  );
+  clickButton('Today');
+  const title = await screen.findByRole('button', { name: /^Review draft/ });
+  fireEvent.keyDown(title, { ctrlKey: true, key: 'a' });
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(title.closest('li')!, { dataTransfer });
+  const dest = screen.getByRole('button', { name: 'Roadmap' });
+  fireEvent.dragOver(dest, { dataTransfer });
+  expect(dest.parentElement).toHaveClass('ring-2');
+  mutations.mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }));
+  fireEvent.drop(dest, { dataTransfer });
+  await screen.findByRole('button', { name: 'Undo' });
+  expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { listId: eventId, version: 1 }]]);
 });

@@ -96,7 +96,7 @@ test('quick add chips with fixed clock, search across title/description/checklis
     await quickAdd.fill(unknownTitle);
     await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(0);
     await quickAdd.press('Enter');
-    await expect(page.getByRole('button', { name: unknownTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: unknownTitle, exact: true })).toBeVisible();
 
     const inboxTasks = await apiGetJson<{ tasks: TaskRow[] }>(
       page,
@@ -110,7 +110,7 @@ test('quick add chips with fixed clock, search across title/description/checklis
     const secondTitle = uniqueLabel('NavSecond');
     await quickAdd.fill(secondTitle);
     await quickAdd.press('Enter');
-    await expect(page.getByRole('button', { name: secondTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + secondTitle) })).toBeVisible();
     const inboxTasks2 = await apiGetJson<{ tasks: TaskRow[] }>(
       page,
       `/api/v1/lists/${inboxId}/tasks`,
@@ -167,7 +167,7 @@ test('quick add chips with fixed clock, search across title/description/checklis
     // Match by title.
     await searchInput.fill(searchTargetTitle);
     await expect(
-      searchDialog.getByRole('button', { name: new RegExp(searchTargetTitle) }),
+      searchDialog.getByRole('button', { name: new RegExp('^' + searchTargetTitle) }),
     ).toBeVisible();
     await expect(searchDialog.getByText(targetListName)).toBeVisible();
     await expect(searchDialog.getByText('20/06/2026')).toBeVisible();
@@ -175,12 +175,14 @@ test('quick add chips with fixed clock, search across title/description/checklis
     // Match by description.
     await searchInput.fill(descToken);
     await expect(
-      searchDialog.getByRole('button', { name: new RegExp(searchTargetTitle) }),
+      searchDialog.getByRole('button', { name: new RegExp('^' + searchTargetTitle) }),
     ).toBeVisible();
 
     // Match by checklist item.
     await searchInput.fill(checkToken);
-    const resultBtn = searchDialog.getByRole('button', { name: new RegExp(searchTargetTitle) });
+    const resultBtn = searchDialog.getByRole('button', {
+      name: new RegExp('^' + searchTargetTitle),
+    });
     await expect(resultBtn).toBeVisible();
 
     // Opening result shows Detail inside Search; first Esc closes Detail, second Esc closes Search.

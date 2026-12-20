@@ -47,6 +47,7 @@ const domains: Record<string, readonly string[]> = {
   'shell.${v}': ['system', 'light', 'dark'],
   'push.${permission}': ['granted', 'denied', 'default'],
   'priority.p${row.priority}': ['1', '3', '5'],
+  'priority.p${priority}': ['0', '1', '3', '5'],
   'priority.p${p}': ['0', '1', '3', '5'],
   'priority.p${token.value}': ['1', '3', '5'],
   'quickAdd.${token.type}': ['tag', 'list', 'priority', 'date'],
@@ -156,4 +157,18 @@ it('matches catalog entries to production references and parses every ICU messag
     }),
   );
   expect([...new Set(keys)].sort()).toEqual(catalog.sort());
+});
+
+it.each([
+  [0, false, 'Task updated.'],
+  [0, true, 'Change undone.'],
+  [1, false, 'Could not update the task.'],
+  [1, true, 'Could not undo the change.'],
+])('formats the single-task outcome with failed=%s and undo=%s', (failed, undo, expected) => {
+  expect(
+    new IntlMessageFormat(en.menu.single, 'en').format({
+      failed: Number(failed),
+      undo: String(undo),
+    }),
+  ).toBe(expected);
 });

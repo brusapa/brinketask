@@ -175,7 +175,7 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     const quickAdd = page.getByLabel('Add a task…');
     await quickAdd.fill(taskTitle);
     await quickAdd.press('Enter');
-    await expect(page.getByRole('button', { name: taskTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + taskTitle) })).toBeVisible();
 
     const inboxTasks = await apiGetJson<{ tasks: { id: string; title: string }[] }>(
       page,
@@ -185,7 +185,7 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     expect(createdTask).toBeDefined();
     cleanup.trackTask(createdTask!.id);
 
-    await page.getByRole('button', { name: taskTitle }).click();
+    await page.getByRole('button', { name: new RegExp('^' + taskTitle) }).click();
     const detail = page.getByRole('complementary', { name: 'Task details' });
     await detail.getByLabel(tagWorkRenamed, { exact: true }).click();
     await detail.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -194,17 +194,17 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     // Tag view shows the tagged task.
     await page.getByRole('button', { name: tagWorkRenamed, exact: true }).click();
     await expect(page.getByRole('heading', { name: tagWorkRenamed })).toBeVisible();
-    await expect(page.getByRole('button', { name: new RegExp(taskTitle) })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + taskTitle) })).toBeVisible();
 
     // Move task from Inbox to listAlpha via detail panel.
     await page.getByRole('button', { name: 'Inbox', exact: true }).click();
-    await page.getByRole('button', { name: taskTitle }).click();
+    await page.getByRole('button', { name: new RegExp('^' + taskTitle) }).click();
     await detail.getByLabel('Move to list').selectOption({ label: listAlpha });
     await detail.getByRole('button', { name: 'Move', exact: true }).click();
-    await expect(page.getByRole('button', { name: taskTitle })).toBeHidden();
+    await expect(page.getByRole('button', { name: new RegExp('^' + taskTitle) })).toBeHidden();
 
     await page.getByRole('button', { name: listAlpha, exact: true }).click();
-    await expect(page.getByRole('button', { name: taskTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + taskTitle) })).toBeVisible();
 
     // --- Delete folder A -> its lists stay without a folder ---
     await page.getByLabel(`Options for ${folderA}`).click();
@@ -227,7 +227,7 @@ test('folder, list and tag CRUD, reorder (buttons + drag), move task and Inbox p
     await page.getByRole('button', { name: listBetaRenamed, exact: true }).click();
     await page.getByLabel('Add a task…').fill(listTaskTitle);
     await page.getByLabel('Add a task…').press('Enter');
-    await expect(page.getByRole('button', { name: listTaskTitle })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp('^' + listTaskTitle) })).toBeVisible();
     const betaTasks = await apiGetJson<{ tasks: { id: string; title: string }[] }>(
       page,
       `/api/v1/lists/${rowListBeta!.id}/tasks`,

@@ -89,9 +89,20 @@ try {
         );
       }
       await load();
-      const row = page.getByRole('button', { name: /Review draft/ });
+      const row = page.getByRole('button', { name: /^Review draft/ });
       await expect(row).toBeVisible();
       await audit('Inbox');
+      await row.click({ button: 'right' });
+      await expect(page.getByRole('menu')).toBeVisible();
+      await audit('Task context menu');
+      if (process.env.MENU_SCREENSHOTS && width === 1280)
+        await page.screenshot({
+          path: join(
+            import.meta.dirname,
+            '../../../design/shots/impl/context-menu-' + theme + '.png',
+          ),
+        });
+      await page.keyboard.press('Escape');
       const orderOptions = page.getByLabel('Options for Review draft', { exact: true });
       await orderOptions.click();
       await expect(button('Move down')).toBeVisible();
@@ -109,7 +120,7 @@ try {
         ),
       );
       await page.keyboard.press('ArrowDown');
-      await expect(page.getByRole('button', { name: /Second draft/ })).toBeFocused();
+      await expect(page.getByRole('button', { name: /^Second draft/ })).toBeFocused();
       await page.keyboard.press('ArrowUp');
       await expect(row).toBeFocused();
       if (width === 390) {
@@ -197,6 +208,11 @@ try {
       const match = page.getByRole('dialog').getByRole('button', { name: /Review draft Roadmap/ });
       await expect(match).toBeVisible();
       await audit('Search results');
+      await match.press('Shift+F10');
+      await expect(page.getByRole('menuitem', { name: 'Due date' })).toBeFocused();
+      await audit('Search result context menu');
+      await page.keyboard.press('Escape');
+      await expect(match).toBeFocused();
       if (process.env.SEARCH_SCREENSHOTS && (width !== 390 || theme === 'light')) {
         const name = width === 390 ? 'mobile' : 'desktop-' + theme;
         await page.screenshot({

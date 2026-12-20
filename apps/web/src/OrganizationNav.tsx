@@ -29,7 +29,13 @@ import type { SmartView } from './api/views';
 const resources = { folders, lists: projects, tags };
 type Kind = keyof typeof resources;
 type Row = FolderDto | ListDto | TagDto;
-type Editor = { kind: Kind; row?: Row; deleting?: boolean; trigger: HTMLElement };
+type Editor = {
+  folderId?: string;
+  kind: Kind;
+  row?: Row;
+  deleting?: boolean;
+  trigger: HTMLElement;
+};
 const palette = {
   blue: '#2563eb',
   green: '#15803d',
@@ -236,6 +242,12 @@ export function OrganizationNav({
       details.open = false;
       open({ kind, row, deleting, trigger: details.querySelector('summary')! });
     }
+    function openOptions(el: HTMLElement) {
+      const details = el.querySelector('details');
+      if (!details) return;
+      details.open = true;
+      details.querySelector('button')?.focus();
+    }
     const label = (
       <>
         {inbox ? (
@@ -258,6 +270,17 @@ export function OrganizationNav({
           'flex items-center rounded ' +
           (target === row.id ? 'bg-primary/20 ring-2 ring-primary' : '')
         }
+        onContextMenu={(e) => {
+          if (inbox) return;
+          e.preventDefault();
+          openOptions(e.currentTarget);
+        }}
+        onKeyDown={(e) => {
+          if (!inbox && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) {
+            e.preventDefault();
+            openOptions(e.currentTarget);
+          }
+        }}
         draggable={!inbox && kind !== 'tags' && !busy}
         onDragStart={(e) => {
           setDrag(row.id);
@@ -332,6 +355,22 @@ export function OrganizationNav({
             className="relative"
             name="organization-options"
             onKeyDown={(e) => {
+              if (e.currentTarget.open && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+                const buttons = Array.from(
+                  e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
+                );
+                const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                const next =
+                  e.key === 'Home'
+                    ? 0
+                    : e.key === 'End'
+                      ? buttons.length - 1
+                      : (index + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) %
+                        buttons.length;
+                e.preventDefault();
+                buttons[next]?.focus();
+                return;
+              }
               if (e.key !== 'Escape' || !e.currentTarget.open) return;
               e.preventDefault();
               e.currentTarget.open = false;
@@ -363,6 +402,23 @@ export function OrganizationNav({
               >
                 {t('org.delete')}
               </Button>
+              {kind === 'folders' && (
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={(e) => {
+                    const details = e.currentTarget.closest('details')!;
+                    details.open = false;
+                    open({
+                      kind: 'lists',
+                      folderId: row.id,
+                      trigger: details.querySelector('summary')!,
+                    });
+                  }}
+                >
+                  {t('menu.newList')}
+                </Button>
+              )}
               {kind !== 'tags' &&
                 ([-1, 1] as const).map((delta) => (
                   <Button
@@ -517,7 +573,9 @@ export function OrganizationNav({
                       <NativeSelect
                         aria-label={t('org.folder')}
                         name="folder"
-                        defaultValue={row && 'folderId' in row ? (row.folderId ?? '') : ''}
+                        defaultValue={
+                          row && 'folderId' in row ? (row.folderId ?? '') : (editor.folderId ?? '')
+                        }
                       >
                         <option value="">{t('org.noFolder')}</option>
                         {org.folders.map((f) => (

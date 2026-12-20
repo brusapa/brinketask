@@ -115,8 +115,34 @@ test('reorders with the pointer, moves to Inbox, restores position and focuses Q
       expect((await persisted()).tasks.map(({ id, sortKey }) => ({ id, sortKey }))).toEqual(
         ordered.tasks.map(({ id, sortKey }) => ({ id, sortKey })),
       );
+      await button(titles[0]!).click({ button: 'right' });
+      await expect(page.getByRole('menuitem', { name: 'Copy link' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      for (const action of ['Move to list', 'Complete', 'Delete']) {
+        await button(titles[0]!).click({ modifiers: ['Control'] });
+        await button(titles[1]!).click({ modifiers: ['Shift'] });
+        await button('Selection actions').click();
+        await page.getByRole('menuitem', { name: action, exact: true }).click();
+        if (action === 'Move to list') await page.getByRole('menuitem', { name: 'Inbox' }).click();
+        if (action === 'Complete') await button('No').click();
+        await expect(rows).toHaveCount(0);
+        await button('Undo').click();
+        await expect(rows).toHaveCount(2);
+      }
+      await button(titles[1]!).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+      await expect(button(titles[1]!)).toHaveCount(2);
+      await button(titles[1]!).last().press('Shift+F10');
+      await page.getByRole('menuitem', { name: 'Complete', exact: true }).click();
+      await expect(button(titles[1]!)).toHaveCount(1);
+      await button('Completed').click();
+      await button(titles[1]!).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Reopen' }).click();
+      await expect(button(titles[1]!)).toHaveCount(0);
+      await button('Reading').click();
+      await expect(button(titles[1]!)).toHaveCount(2);
       if (process.env.TASK_ORDER_SCREENSHOTS) {
-        await page.getByLabel('Options for Check references').click();
+        await page.getByLabel('Options for Check references').first().click();
         await expect(button('Move down')).toBeVisible();
         for (const theme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme: theme });

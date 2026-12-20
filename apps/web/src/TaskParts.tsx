@@ -34,6 +34,7 @@ function InlineText({
   busy: boolean;
   save: (text: string, clear: () => void) => void;
 }) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState(value ?? '');
   const [editing, edit] = useState(false);
   const rename = useRef<HTMLButtonElement>(null);
@@ -62,6 +63,7 @@ function InlineText({
     );
   return (
     <Input
+      data-add-child={label === t('parts.addChild') || undefined}
       aria-label={label}
       placeholder={label}
       value={draft}

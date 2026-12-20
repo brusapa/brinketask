@@ -368,3 +368,61 @@ it('clears the previous reload failure while retrying', async () => {
     ...reads,
   ]);
 });
+
+it.each(['Reading', 'Projects'])(
+  'opens %s options by pointer and keyboard and navigates its actions',
+  async (name) => {
+    await mount();
+    const row = button(name);
+    const summary = screen.getByLabelText('Options for ' + name);
+    const details = summary.closest('details')!;
+    const item = (name: string) => within(details).getByRole('button', { name });
+    for (const invoke of [
+      () => fireEvent.contextMenu(row),
+      () => fireEvent.keyDown(row, { key: 'F10', shiftKey: true }),
+      () => fireEvent.keyDown(row, { key: 'ContextMenu' }),
+    ]) {
+      row.focus();
+      invoke();
+      expect(details.open).toBe(true);
+      expect(item('Edit')).toHaveFocus();
+      fireEvent.keyDown(item('Edit'), { key: 'ArrowDown' });
+      expect(item('Delete')).toHaveFocus();
+      fireEvent.keyDown(item('Delete'), { key: 'End' });
+      expect(item('Move down')).toHaveFocus();
+      fireEvent.keyDown(item('Move down'), { key: 'Home' });
+      expect(item('Edit')).toHaveFocus();
+      fireEvent.keyDown(item('Edit'), { key: 'ArrowUp' });
+      expect(item('Move down')).toHaveFocus();
+      fireEvent.keyDown(item('Move down'), { key: 'Escape' });
+      expect(details.open).toBe(false);
+      expect(summary).toHaveFocus();
+    }
+  },
+);
+it('creates a list in the folder whose context menu opened the dialog', async () => {
+  await mount();
+  fireEvent.contextMenu(button('Archive'));
+  fireEvent.click(
+    within(screen.getByLabelText('Options for Archive').closest('details')!).getByRole('button', {
+      name: 'New list in folder',
+    }),
+  );
+  const dialog = within(screen.getByRole('dialog', { name: 'Create list' }));
+  expect(dialog.getByLabelText('Folder', { exact: true })).toHaveValue(id(5));
+  fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Notes' } });
+  fetcher.mockResolvedValueOnce(Response.json({ ...org.lists[1], name: 'Notes', folderId: id(5) }));
+  reload();
+  fireEvent.click(dialog.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls()[0]).toEqual([
+    '/api/v1/lists',
+    'POST',
+    {
+      id: expect.stringMatching(/^019b76da-a800-7/) as unknown,
+      name: 'Notes',
+      folderId: id(5),
+      color: null,
+    },
+  ]);
+});

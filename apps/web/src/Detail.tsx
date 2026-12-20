@@ -8,7 +8,15 @@ import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { Sheet, SheetTitle, SheetContent } from '@/components/ui/sheet';
-import { useCallback, useId, useLayoutEffect, useRef, useState, type RefCallback } from 'react';
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefCallback,
+  type RefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import type {
@@ -73,6 +81,7 @@ function MoveToList({
 }
 
 export function Detail({
+  focusChildRef,
   task,
   changeParts,
   openPart,
@@ -94,6 +103,7 @@ export function Detail({
   remove,
 }: {
   task: TaskDto;
+  focusChildRef: RefObject<string | undefined>;
   changeParts: PartsEdit;
   openPart: (id: string) => void;
   parentTitle: string | undefined;
@@ -155,6 +165,19 @@ export function Detail({
   useLayoutEffect(() => {
     heading.current?.focus();
   }, [task.id]);
+  function focusChildInput() {
+    if (focusChildRef.current !== task.id) return false;
+    const field = heading.current
+      ?.closest('.detail')
+      ?.querySelector<HTMLInputElement>('[data-add-child]');
+    if (!field) return false;
+    field.focus();
+    focusChildRef.current = undefined;
+    return true;
+  }
+  useLayoutEffect(() => {
+    focusChildInput();
+  });
   const Heading = mobile ? SheetTitle : 'h2';
   const content = (
     <>
@@ -314,7 +337,8 @@ export function Detail({
           }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            heading.current?.focus();
+            if (!focusChildInput() && !document.activeElement?.hasAttribute('data-add-child'))
+              heading.current?.focus();
           }}
           onCloseAutoFocus={(event) => event.preventDefault()}
         >
