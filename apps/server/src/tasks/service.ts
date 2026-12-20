@@ -1843,15 +1843,101 @@ export async function reopenTask(
 }
 
 /**
+ * Narrowly scoped test-only hooks for deterministic concurrency and retry-recovery tests on
+ * `duplicateTask`. Production callers never pass this argument.
+ */
+export interface DuplicateTaskTestHooks {
+  /**
+   * Invoked inside the write transaction immediately after locking `tags FOR SHARE` and before
+   * locking the source task tree (receives the 0-based retry attempt index).
+   */
+  afterTagLock?: (attempt: number) => Promise<void> | void;
+  /**
+   * When true, skips the pre-write retry lookup so a retry for an existing task ID deterministically
+   * hits the `tasks_pkey` unique-violation recovery path.
+   */
+  skipPreWriteRetryLookup?: boolean;
+}
+
+async function resolveExistingDuplicate(
+  db: Db,
+  userId: string,
+  sourceTaskId: string,
+  taskId: string,
+  createFingerprint: string,
+  options: { readonly missingBehavior: 'return-null' | 'not-found' },
+): Promise<{ task: TaskDto; created: boolean } | null> {
+  return db.transaction(
+    async (tx) => {
+      // Authorize active source write access FIRST in this snapshot before resolving client IDs,
+      // so foreign, nonexistent, or soft-deleted sources return 404 (or 403 for viewer) rather
+      // than leaking 409 id_conflict or returning 200 after source deletion.
+      const [sourceRow] = await tx
+        .select({ id: tasks.id, listId: tasks.listId, parentId: tasks.parentId })
+        .from(tasks)
+        .where(
+          and(eq(tasks.id, sourceTaskId), isNull(tasks.deletedAt), visibleTaskCondition(userId)),
+        )
+        .limit(1);
+      if (!sourceRow) {
+        throw notFound();
+      }
+      await assertListMembership(tx, userId, sourceRow.listId, true);
+      if (sourceRow.parentId !== null) {
+        const [parentRow] = await tx
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.id, sourceRow.parentId),
+              isNull(tasks.deletedAt),
+              visibleTaskCondition(userId),
+            ),
+          )
+          .limit(1);
+        if (!parentRow) {
+          throw notFound();
+        }
+      }
+
+      const [existing] = await tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), visibleTaskCondition(userId)))
+        .limit(1);
+      if (!existing) {
+        if (options.missingBehavior === 'not-found') {
+          // Exists in DB (tasks_pkey) but belongs to a list the caller cannot see.
+          throw notFound();
+        }
+        return null;
+      }
+      if (
+        existing.deletedAt === null &&
+        existing.createFingerprint !== null &&
+        existing.createFingerprint === createFingerprint
+      ) {
+        const [hydrated] = await hydrateTasks(tx, userId, [existing]);
+        return { task: hydrated!, created: false };
+      }
+      throw conflict('id_conflict');
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+}
+
+/**
  * Atomically duplicates a task or subtask into the same list (and same parent for subtasks),
- * placed right after the original via fractional indexing.
+ * placed right after the original via fractional indexing (or immediately after the tied group
+ * when pre-existing siblings already share the source's `sort_key`).
  *
  * - Copies title (or applies optional `title`), description, priority, active tags, date fields,
  *   recurrence (restarting `seriesStart = dueDate`, `occurrenceCount = 0`), unchecked checklist items,
  *   reminders (materializing pending `reminder_jobs` only for strictly future fire times), and — for
  *   top-level tasks — all non-deleted subtasks (including completed ones), each recreated as `open`
  *   with its tags, unchecked checklist items, and reminders (+ future-only pending `reminder_jobs`).
- * - Idempotent on retry when a client UUIDv7 `id` is supplied (same semantics as `POST /tasks`).
+ * - Authorizes active source write access before resolving client UUIDv7 idempotency retries (both
+ *   pre-write and on `tasks_pkey` unique-violation recovery).
  */
 export async function duplicateTask(
   db: Db,
@@ -1859,20 +1945,26 @@ export async function duplicateTask(
   sourceTaskId: string,
   input: DuplicateTaskInput,
   now: Temporal.Instant,
+  testHooks?: DuplicateTaskTestHooks,
 ): Promise<{ task: TaskDto; created: boolean }> {
   const createFingerprint = computeDuplicateTaskFingerprint(sourceTaskId, input);
 
-  if (input.id !== undefined) {
-    const resolved = await resolveExistingCreate(db, userId, input.id, createFingerprint, {
-      missingBehavior: 'return-null',
-    });
+  if (input.id !== undefined && !testHooks?.skipPreWriteRetryLookup) {
+    const resolved = await resolveExistingDuplicate(
+      db,
+      userId,
+      sourceTaskId,
+      input.id,
+      createFingerprint,
+      { missingBehavior: 'return-null' },
+    );
     if (resolved) {
       return resolved;
     }
   }
 
   const attempt = async (): Promise<{ task: TaskDto; created: boolean }> => {
-    for (let retry = 0; retry < 2; retry += 1) {
+    for (let retry = 0; retry < 4; retry += 1) {
       const outcome = await db.transaction(async (tx) => {
         const [sourceMeta] = await tx
           .select({ listId: tasks.listId, parentId: tasks.parentId })
@@ -1910,6 +2002,10 @@ export async function duplicateTask(
           .for('share');
         const lockedTagIds = new Set(lockedTagRows.map((r) => r.id));
 
+        if (testHooks?.afterTagLock) {
+          await testHooks.afterTagLock(retry);
+        }
+
         if (sourceMeta.parentId !== null) {
           await lockMemberTask(tx, userId, sourceMeta.parentId, { lockMode: 'share' });
         }
@@ -1938,6 +2034,9 @@ export async function duplicateTask(
         });
 
         // Place right after the original among non-deleted siblings in the same list/parent.
+        // Searches for the first sibling with a strictly greater `sort_key`; when pre-existing
+        // siblings already share `source.sortKey`, the copy lands immediately after the tied
+        // group (before the next strictly greater key) without re-keying existing siblings.
         const [nextSibling] = await tx
           .select({ sortKey: tasks.sortKey })
           .from(tasks)
@@ -1968,8 +2067,13 @@ export async function duplicateTask(
             .where(and(inArray(reminders.taskId, sourceIds), isNull(reminders.deletedAt)))
             .orderBy(asc(reminders.createdAt), asc(reminders.id)),
           tx
-            .select({ taskId: taskTags.taskId, tagId: taskTags.tagId })
+            .select({
+              taskId: taskTags.taskId,
+              tagId: taskTags.tagId,
+              activeForOwner: sql<boolean>`(${tags.ownerId} = ${listInfo.ownerId}::uuid AND ${tags.deletedAt} IS NULL)`,
+            })
             .from(taskTags)
+            .innerJoin(tags, eq(tags.id, taskTags.tagId))
             .where(inArray(taskTags.taskId, sourceIds))
             .orderBy(asc(taskTags.tagId)),
         ]);
@@ -1992,7 +2096,13 @@ export async function duplicateTask(
 
         const tagIdsBySource = new Map<string, string[]>();
         for (const row of sourceTaskTags) {
-          if (!lockedTagIds.has(row.tagId)) continue;
+          if (!row.activeForOwner) continue;
+          if (!lockedTagIds.has(row.tagId)) {
+            // A concurrent edit attached an active owner-scoped tag after `tags FOR SHARE` and
+            // before locking the source tree. Retry the transaction so all attached active tags
+            // are locked BEFORE tasks, preserving the global `tags -> tasks` lock order.
+            return null;
+          }
           const arr = tagIdsBySource.get(row.taskId) ?? [];
           if (arr.length < MAX_TAGS_PER_TASK) {
             arr.push(row.tagId);
@@ -2140,9 +2250,14 @@ export async function duplicateTask(
       databaseErrorCode(error) === '23505' &&
       databaseErrorConstraint(error) === 'tasks_pkey'
     ) {
-      const resolved = await resolveExistingCreate(db, userId, input.id, createFingerprint, {
-        missingBehavior: 'not-found',
-      });
+      const resolved = await resolveExistingDuplicate(
+        db,
+        userId,
+        sourceTaskId,
+        input.id,
+        createFingerprint,
+        { missingBehavior: 'not-found' },
+      );
       return resolved!;
     }
     throw error;
