@@ -74,6 +74,7 @@ stdenv.mkDerivation (finalAttrs: {
   passthru = { inherit nodejs pnpm; };
 
   meta = {
+    license = lib.licenses.agpl3Plus;
     description = "Self-hosted task manager with lists, reminders and recurring tasks";
     homepage = "https://github.com/brusapa/brinketask";
     mainProgram = "brinketask";

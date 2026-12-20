@@ -190,7 +190,7 @@ inspect_oci_image() {
   assert_eq "[$engine] label title" "BrinkeTask" "$(jq -r '.[0].Config.Labels["org.opencontainers.image.title"]' <<<"$info")"
   assert_eq "[$engine] label source" "https://github.com/brusapa/brinketask" "$(jq -r '.[0].Config.Labels["org.opencontainers.image.source"]' <<<"$info")"
   assert_eq "[$engine] label version" "$expected_version" "$(jq -r '.[0].Config.Labels["org.opencontainers.image.version"]' <<<"$info")"
-  assert_eq "[$engine] license label omitted" "null" "$(jq -r '.[0].Config.Labels["org.opencontainers.image.licenses"] // "null"' <<<"$info")"
+  assert_eq "[$engine] label licenses" "AGPL-3.0-or-later" "$(jq -r '.[0].Config.Labels["org.opencontainers.image.licenses"] // "null"' <<<"$info")"
   assert_eq "[$engine] built-in shell-less healthcheck" '["CMD","/bin/brinketask","--healthcheck"]' \
     "$(jq -c '.[0].Config.Healthcheck.Test // .[0].Healthcheck.Test' <<<"$info")"
 
