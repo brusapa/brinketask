@@ -125,6 +125,18 @@ Or with **OpenSSL** (on hosts without Node.js):
 )
 ```
 
+Both commands print two `KEY=value` lines. Use the values **without** the `KEY=` prefix:
+
+- the public key goes into `push.vapidPublicKey` (NixOS), `VAPID_PUBLIC_KEY` in `.env` (Compose), or
+  `BRINKETASK_VAPID_PUBLIC_KEY` (Quadlet);
+- the private key goes into a secret file that contains **only the key** (one line, no
+  `BRINKETASK_VAPID_PRIVATE_KEY=` prefix). Pasting the whole `KEY=value` line makes startup fail
+  with `BRINKETASK_VAPID_PRIVATE_KEY: must be an unpadded base64url-encoded 32-byte P-256 private
+  key` and the container restarts in a loop.
+
+On a NixOS host without Node.js, run the commands in a temporary shell:
+`nix shell nixpkgs#nodejs` (Node.js variant) or `nix shell nixpkgs#openssl` (OpenSSL variant).
+
 > **Warning — never lose or casually rotate your VAPID keys:** Rotating or losing the VAPID key
 > pair invalidates **every** existing browser push subscription. Every subscribed device will stop
 > receiving reminders until the user opens BrinkeTask and re-subscribes. Back up both keys with
@@ -314,6 +326,32 @@ package (no container) under a dynamic, unprivileged systemd user (`DynamicUser=
 `PrivateUsers=true`, `ProtectSystem=strict`, `NoNewPrivileges=true`, empty capability bounding set,
 and syscall filtering).
 
+### Before you start: keys and secret files
+
+Do these steps before the first `nixos-rebuild switch`: the service refuses to start when a
+secret file listed in the configuration does not exist.
+
+1. Generate the VAPID key pair (see [Web Push](#2-web-push-vapid-and-reminder-scheduler)); keep the
+   public key for `push.vapidPublicKey` below.
+2. Create the OIDC client in Pocket ID (see [Pocket ID](#1-pocket-id-oidc-login)) and have its
+   client secret ready.
+3. Put the OIDC client secret and the VAPID private key (values only) into root-owned `0400` files
+   **outside `/nix/store`**. With sops-nix or agenix, declare them as secrets (as in the example
+   below). Without a secrets manager, use a persistent directory — not `/run`, which is a tmpfs
+   that is empty after every reboot — and point the options at it instead of
+   `/run/secrets/brinketask/...`:
+
+   ```sh
+   sudo install -d -m 0700 /var/lib/brinketask-secrets
+   printf '%s\n' '<your-oidc-client-secret>' | sudo tee /var/lib/brinketask-secrets/oidc_client_secret > /dev/null
+   printf '%s\n' '<your-vapid-private-key>' | sudo tee /var/lib/brinketask-secrets/vapid_private_key > /dev/null
+   sudo chmod 0400 /var/lib/brinketask-secrets/*
+   ```
+
+4. Make sure your NixOS configuration sets `security.acme.acceptTerms = true;` and a contact
+   address (`security.acme.defaults.email`) if you use `enableACME` as in the example. Without them
+   the evaluation fails with *"You must accept the CA's terms of service"*.
+
 ### Complete example with `database.createLocally`, sops-nix (`LoadCredential`), and nginx
 
 Secret files (`push.vapidPrivateKeyFile`, `settings.BRINKETASK_OIDC_CLIENT_SECRET_FILE`,
@@ -327,7 +365,8 @@ file permissions:
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     sops-nix.url = "github:Mic92/sops-nix";
-    # Pin to a release tag (recommended) or track main:
+    # Pin to a release tag (recommended) or track main. Until the first release tag exists,
+    # use "github:brusapa/brinketask" (main):
     brinketask.url = "github:brusapa/brinketask/v0.1.0";
   };
 
@@ -343,6 +382,12 @@ file permissions:
           # agenix works the same way via config.age.secrets.<name>.path).
           sops.secrets."brinketask/oidc_client_secret" = { };
           sops.secrets."brinketask/vapid_private_key" = { };
+
+          # Required by `enableACME` below (use your own address):
+          security.acme = {
+            acceptTerms = true;
+            defaults.email = "admin@example.com";
+          };
 
           services.brinketask = {
             enable = true;
@@ -372,6 +417,7 @@ file permissions:
             };
 
             push = {
+              # Replace with the public key printed by the generator command (value only):
               vapidPublicKey = "<your-base64url-vapid-public-key>";
               vapidSubject = "mailto:admin@example.com";
               # Also loaded via systemd LoadCredential from a root-owned 0400 file.
@@ -401,6 +447,13 @@ file permissions:
 }
 ```
 
+> **PostgreSQL version:** `database.createLocally` enables `services.postgresql` with the default
+> package for your `system.stateVersion` (PostgreSQL 18 from `26.11`, PostgreSQL 17 for
+> `25.11`, …). PostgreSQL 18 is the tested target. On a host with an older `stateVersion`, set
+> `services.postgresql.package = pkgs.postgresql_18;` only on a **new** database: switching the
+> major version of an existing cluster needs a dump and restore (or `pg_upgrade`); do not change
+> `system.stateVersion` just for this.
+>
 > **Note on `nixpkgs.follows`:** By default, the BrinkeTask package builds with the flake's own
 > pinned `nixos-26.11` nixpkgs (the tested combination). Setting
 > `brinketask.inputs.nixpkgs.follows = "nixpkgs"` also works on NixOS 26.11, but may fail if your
@@ -533,8 +586,18 @@ Pin the verified digest in `.env` (for `compose.yaml`) or in your Quadlet unit:
 BRINKETASK_IMAGE=ghcr.io/brusapa/brinketask:v0.1.0@sha256:<verified-digest>
 ```
 
-You can also build the image directly from source with Nix (`nix build .#image && docker load < result`,
-or `podman load < result`, producing local tag `brinketask:dev`).
+You can also build the image directly from source with Nix, for example before the first release tag
+exists or to test a change:
+
+```sh
+nix build .#image
+docker load < result      # local tag: brinketask:dev
+# Or with Podman (the loaded tag is localhost/brinketask:dev):
+podman load < result
+```
+
+Then set `BRINKETASK_IMAGE=brinketask:dev` in `.env` (Podman resolves the unqualified name to the
+local `localhost/brinketask:dev` image).
 
 ### Docker Compose / Podman Compose (`compose.yaml`)
 
@@ -542,6 +605,20 @@ or `podman load < result`, producing local tag `brinketask:dev`).
 healthchecks on both services (explicit `pg_isready` on `db`, built-in `/bin/brinketask --healthcheck`
 on `app`), read-only root filesystem, dropped capabilities, and **file-based secrets only** — no
 secrets appear in `compose.yaml` or `.env`.
+
+#### Prerequisites
+
+- **Docker:** Docker Engine plus the Compose v2 plugin (`docker compose version` must work). On
+  Debian and Ubuntu the distribution package `docker.io` does **not** include it; install
+  `docker-compose-v2` (Debian/Ubuntu), `docker-compose-plugin` (Docker's own repository), or the
+  standalone `docker-compose` binary as a CLI plugin.
+- **Podman:** `podman compose` delegates to an installed provider: `docker-compose` (needs the
+  Podman API socket: `systemctl --user enable --now podman.socket`) if present, otherwise
+  `podman-compose`. Both work with `compose.yaml`; the examples below behave identically.
+  Set `PODMAN_COMPOSE_PROVIDER=podman-compose` to force one.
+- `openssl` (for the password) and either Node.js or OpenSSL to generate VAPID keys.
+- Host port `8080` free, or set `BRINKETASK_HOST_PORT` in `.env` to another port and use it in the
+  `curl` checks below.
 
 #### Fresh install (new database volume)
 
@@ -560,7 +637,8 @@ instead so you do not regenerate the PostgreSQL password.
    printf '%s\n' "$pw" > secrets/postgres_password
    printf 'postgres://brinketask:%s@db:5432/brinketask\n' "$pw" > secrets/database_url
 
-   # Paste your Pocket ID client secret and generated VAPID private key:
+   # Paste your Pocket ID client secret and the generated VAPID private key. The VAPID file must
+   # contain only the key value, without the `BRINKETASK_VAPID_PRIVATE_KEY=` prefix:
    printf '%s\n' '<your-oidc-client-secret>' > secrets/oidc_client_secret
    printf '%s\n' '<your-vapid-private-key>'  > secrets/vapid_private_key
 
@@ -575,7 +653,11 @@ instead so you do not regenerate the PostgreSQL password.
 2. **Create `.env`** next to `compose.yaml` with non-secret settings only:
 
    ```dotenv
+   # Until the first release is published, load a local build instead (see "Verifying the image
+   # digest" above): BRINKETASK_IMAGE=brinketask:dev
    BRINKETASK_IMAGE=ghcr.io/brusapa/brinketask:v0.1.0
+   # Optional: publish on another loopback port if 8080 is taken.
+   # BRINKETASK_HOST_PORT=8080
    PUBLIC_URL=https://tasks.example.com
    OIDC_ISSUER=https://id.example.com
    OIDC_CLIENT_ID=brinketask
@@ -595,6 +677,21 @@ instead so you do not regenerate the PostgreSQL password.
    curl --fail http://127.0.0.1:8080/healthz
    curl --fail http://127.0.0.1:8080/api/v1/meta
    ```
+
+   `db` becomes healthy first; `app` then applies the database migrations on startup (look for
+   `database migrations up to date` in `docker compose logs app`; `/healthz` reports
+   `database` and `scheduler` as `ok` once it is running). Both checks above should print JSON and
+   `curl --fail` must exit `0`.
+
+   If `app` restarts in a loop, read `docker compose logs app`: `Invalid configuration` lists the
+   offending variable (typically a malformed VAPID key file), and `CONNECT_TIMEOUT db:5432` means
+   the container cannot reach `db` — see the firewall note below.
+
+   > **Host firewall:** a host ruleset with a default-drop `forward` policy (for example a
+   > hand-written `nftables` `inet filter` table) also filters traffic between containers on the
+   > same Docker bridge once `br_netfilter` is loaded, and `app` then cannot connect to `db`.
+   > Allow the Compose bridge (`docker network inspect brinketask_default` shows its subnet and
+   > `br-…` interface) in the `forward` chain; published ports on `127.0.0.1` are not affected.
 
    BrinkeTask binds only `127.0.0.1:8080` on the host; put Caddy or nginx in front of it, then
    inspect the Compose network gateway (e.g.
@@ -791,25 +888,171 @@ volume, migrate to file secrets **without** regenerating credentials:
 
 ### Backups
 
-Back up **all three** of the following (encrypted, off-host):
+#### What to back up
 
-1. **PostgreSQL database** — holds all tasks, lists, folders, tags, recurrence history, push
-   subscriptions, and notification delivery logs.
-2. **VAPID key pair** (`BRINKETASK_VAPID_PUBLIC_KEY` and the VAPID private key file) — **losing the
-   VAPID keys invalidates every existing push subscription** across all browsers and phones.
-3. **Secrets and credentials** — OIDC client secret, PostgreSQL password / `DATABASE_URL`, and your
-   sops-nix / agenix decryption key.
+A database dump alone is **not** a complete backup. Keep all of the following, encrypted and
+off-host:
+
+| What | Where it lives | Why |
+| --- | --- | --- |
+| **PostgreSQL database** | NixOS: local PostgreSQL (`/var/lib/postgresql`); Compose: volume `db-data` | Tasks, lists, folders, tags, recurrence history, sessions, push subscriptions, delivery log. |
+| **VAPID key pair** (public key **and** private key file) | NixOS: `push.vapidPublicKey` + `push.vapidPrivateKeyFile`; Compose: `.env` `VAPID_PUBLIC_KEY` + `secrets/vapid_private_key` | Every browser push subscription stored in the database is bound to this key pair. A restored database with a *new* key pair keeps all subscription rows, but the push services reject every send, so **no device receives reminders until its user opens BrinkeTask and re-subscribes**. The keys are never regenerated by the server, so a lost key cannot be recovered from the dump. |
+| **OIDC client secret** | NixOS: `BRINKETASK_OIDC_CLIENT_SECRET_FILE`; Compose: `secrets/oidc_client_secret` | Without it nobody can sign in until you regenerate the secret in Pocket ID. Also record the client ID, issuer, allowed group, and public URL. |
+| **Secret and environment files** | NixOS: sops-nix / agenix files or `environmentFile`, plus the decryption key; Compose: `secrets/` (including `postgres_password` and `database_url`) and `.env` | They are not in the dump and not in git. On Compose the PostgreSQL password is also needed to start `db` on a restored volume. |
+| **Your deployment configuration** | NixOS configuration repository; Compose: `compose.yaml` and `.env` | Needed to bring the same release back up. |
+
+Never put the secret and key files into the same unencrypted archive or repository as the dumps.
+
+#### Manual dump
 
 Create a consistent PostgreSQL dump (`-Fc` custom format, compressed):
 
 ```sh
 # NixOS (local PostgreSQL):
-sudo -u postgres pg_dump -Fc --no-owner --no-acl brinketask > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
-
-# Docker Compose (or replace `docker` with `podman`):
-docker compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketask \
-  > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
+(umask 077; sudo -u postgres pg_dump -Fc --no-owner --no-acl brinketask > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump")
 ```
+
+```sh
+# Docker Compose (or replace `docker` with `podman`); run in the directory with compose.yaml:
+(umask 077; docker compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketask \
+  > "brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump")
+```
+
+#### Automated backups
+
+**NixOS.** `services.postgresqlBackup` runs `pg_dump` from a systemd timer as the `postgres` user.
+It writes one plain-SQL file per database, **overwriting** the previous run (only the current
+`brinketask.sql.gz` and the previous `brinketask.prev.sql.gz` are kept), so the example below also
+copies every fresh dump off the host under a timestamped name as soon as the dump service
+succeeds (`OnSuccess=`). Dumps are plain SQL created with `pg_dump -C`: they contain `CREATE
+DATABASE` and are restored with `psql`, not `pg_restore` (see [Restore](#restore)).
+
+One-time setup of the off-host copy: create a dedicated SSH key on the BrinkeTask host, then add
+the printed public key to `~backup/.ssh/authorized_keys` of an unprivileged `backup` user on the
+backup host and note that host's SSH host key (`ssh-keyscan -t ed25519 backup.example.com`):
+
+```sh
+sudo install -d -m 0700 /var/lib/brinketask-offsite
+sudo ssh-keygen -t ed25519 -N "" -C brinketask-offsite -f /var/lib/brinketask-offsite/id_ed25519
+sudo cat /var/lib/brinketask-offsite/id_ed25519.pub
+```
+
+```nix
+{ pkgs, ... }:
+{
+  services.postgresqlBackup = {
+    enable = true;
+    databases = [ "brinketask" ];
+    compression = "gzip"; # "none" | "gzip" | "zstd" (then use `zstdcat` when restoring)
+    compressionLevel = 9;
+    startAt = "*-*-* 03:30:00"; # systemd calendar expression, local time
+    location = "/var/backup/postgresql"; # mode 0700, owned by postgres
+  };
+
+  # Copy each new dump to another machine (push over SSH, timestamped so nothing is overwritten).
+  systemd.services."postgresqlBackup-brinketask".unitConfig.OnSuccess = [
+    "brinketask-offsite-copy.service"
+  ];
+  systemd.services.brinketask-offsite-copy = {
+    description = "Copy the BrinkeTask database dump to the backup host";
+    path = [
+      pkgs.rsync
+      pkgs.openssh
+    ];
+    serviceConfig.Type = "oneshot"; # runs as root so it can read the 0700 backup directory
+    script = ''
+      stamp=$(date -u +%Y%m%dT%H%M%SZ)
+      rsync -e "ssh -i /var/lib/brinketask-offsite/id_ed25519" \
+        /var/backup/postgresql/brinketask.sql.gz \
+        "backup@backup.example.com:brinketask-$stamp.sql.gz"
+    '';
+  };
+  programs.ssh.knownHosts."backup.example.com".publicKey = "ssh-ed25519 <host-public-key-of-the-backup-host>";
+}
+```
+
+Prune old copies on the backup host (for example `find <dir> -name 'brinketask-*.sql.gz' -mtime +30
+-delete` from cron or a timer there); the BrinkeTask host never needs delete rights. Also copy the
+VAPID keys and secret files (table above) once, and again whenever they change; they are not part
+of the dump.
+
+**Docker / Podman Compose.** The Compose stack has no scheduler for backups; use a systemd timer on
+the host. Save this script as `/usr/local/bin/brinketask-backup.sh` (mode `0755`):
+
+```sh
+#!/usr/bin/env bash
+# Dump the BrinkeTask database from the Compose `db` service and prune old dumps.
+set -euo pipefail
+umask 077
+cd "${BRINKETASK_COMPOSE_DIR:?set BRINKETASK_COMPOSE_DIR to the directory containing compose.yaml}"
+backup_dir="${BRINKETASK_BACKUP_DIR:?set BRINKETASK_BACKUP_DIR}"
+keep_days="${BRINKETASK_BACKUP_KEEP_DAYS:-14}"
+compose="${BRINKETASK_COMPOSE:-docker compose}" # or: podman compose
+
+mkdir -p "$backup_dir"
+out="$backup_dir/brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
+trap 'rm -f "$out.tmp"' EXIT # never leave a partial dump behind
+$compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketask > "$out.tmp"
+# Verify the whole archive before publishing it under its final name.
+$compose exec -T db pg_restore --file=- < "$out.tmp" > /dev/null
+mv "$out.tmp" "$out"
+find "$backup_dir" -maxdepth 1 -name 'brinketask-*.dump' -mtime "+$keep_days" -delete
+```
+
+Docker (system units, `/etc/systemd/system/brinketask-backup.service` and `.timer`):
+
+```ini
+[Unit]
+Description=BrinkeTask PostgreSQL backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=BRINKETASK_COMPOSE_DIR=/srv/brinketask
+Environment=BRINKETASK_BACKUP_DIR=/var/backups/brinketask
+ExecStart=/usr/local/bin/brinketask-backup.sh
+```
+
+```ini
+[Unit]
+Description=Daily BrinkeTask PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now brinketask-backup.timer
+sudo systemctl start brinketask-backup.service   # run once now to prove it works
+ls -l /var/backups/brinketask/
+```
+
+Rootless Podman (user units in `~/.config/systemd/user/`, same two files but with
+`Environment="BRINKETASK_COMPOSE=podman compose"`, `BRINKETASK_COMPOSE_DIR=%h/brinketask`,
+`BRINKETASK_BACKUP_DIR=%h/brinketask-backups`, `ExecStart=%h/.local/bin/brinketask-backup.sh`
+(install the script there, mode `0755`), and without the `After=`/`Requires=` lines):
+
+```sh
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now brinketask-backup.timer
+systemctl --user start brinketask-backup.service
+```
+
+Dumps written by the system unit are owned by `root` (mode `0600`): run the restore below as `root`
+(`sudo bash`) or copy the dump you need to a file your user can read. Copy `/var/backups/brinketask/`
+(or `~/brinketask-backups/`) off the host with your usual tool
+(`rsync`, `restic`, `borg`, `rclone`), together with the secret and key files from the table above.
+A backup that only exists on the same disk as the database does not protect against disk loss.
+
+#### Restore
 
 Restore into a **fresh** database owned by the application role (`brinketask`). Each procedure
 below runs inside a fail-fast `bash` block (`set -euo pipefail`) that **stops the application
@@ -845,6 +1088,32 @@ sudo -u postgres psql -d brinketask -v ON_ERROR_STOP=1 \
 EOF
 ```
 
+For a dump written by `services.postgresqlBackup` (plain SQL, created with `-C`) use `psql`
+instead of `pg_restore`. The dump re-creates the database and its owner itself, so only drop the
+old database first. The `postgres` user must be able to read the file (the backup directory is
+readable by it; if you copy a dump back from the backup host, put it somewhere `postgres` can
+read, such as `/var/backup/postgresql/`):
+
+```sh
+# NixOS, dump from services.postgresqlBackup:
+bash <<'EOF'
+set -euo pipefail
+DUMP="/var/backup/postgresql/brinketask.sql.gz"
+# Stop the application first so any subsequent preflight or restore failure leaves it stopped:
+sudo systemctl stop brinketask.service
+# Verify the whole gzip stream BEFORE dropping the database:
+sudo -u postgres gzip -t "$DUMP"
+
+sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE IF EXISTS brinketask;"
+# The dump contains CREATE DATABASE ... and ALTER DATABASE ... OWNER TO brinketask itself:
+sudo -u postgres zcat "$DUMP" | sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 -q
+# Verify ownership and readability as the non-superuser application role:
+sudo -u postgres psql -d brinketask -v ON_ERROR_STOP=1 \
+  -c "SET ROLE brinketask; SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
+EOF
+```
+
 ```sh
 # Docker Compose (or replace `docker` with `podman`; for Podman Quadlet, use
 # `systemctl --user stop brinketask.service` and replace `docker compose exec -T db` with
@@ -859,16 +1128,18 @@ docker compose stop app
 test -r "$DUMP"
 docker compose exec -T db pg_restore --file=- < "$DUMP" > /dev/null
 
+# `< /dev/null` is essential: `exec -T` would otherwise read the rest of this script from stdin,
+# so the restore below would silently never run (while the block still exits 0).
 docker compose exec -T db psql -U brinketask -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS brinketask;" \
-  -c "CREATE DATABASE brinketask OWNER brinketask;"
+  -c "CREATE DATABASE brinketask OWNER brinketask;" < /dev/null
 docker compose exec -T db pg_restore -U brinketask -d brinketask \
   --no-owner --no-acl --role=brinketask --exit-on-error \
   < "$DUMP"
 # Verify ownership and readability (if using an external DB with a separate admin role,
 # prepend `SET ROLE <app_role>;` just like the NixOS check above):
 docker compose exec -T db psql -U brinketask -d brinketask -v ON_ERROR_STOP=1 \
-  -c "SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
+  -c "SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;" < /dev/null
 EOF
 ```
 
@@ -979,8 +1250,10 @@ Follow this checklist top to bottom on a new production deployment:
    browser/phone you use, click **Send test notification**, and verify the push arrives with the
    tab closed. Create a test task due in 2 minutes, test a **Snooze** or **Complete** action from
    the notification, and confirm the delivery appears in the **Notification report**.
-10. **Enable backups & monitoring:** Schedule automated `pg_dump` backups (plus encrypted backups of
-    your VAPID keys and secrets) and point your uptime monitor at
+10. **Enable backups & monitoring:** Set up [Automated backups](#automated-backups) (NixOS
+    `services.postgresqlBackup` or the Compose systemd timer), copy them off the host, store your
+    VAPID keys and secrets as described in [What to back up](#what-to-back-up), run one
+    [restore](#restore) rehearsal on a scratch host, and point your uptime monitor at
     `https://tasks.example.com/healthz`.
 
 ---
@@ -997,6 +1270,13 @@ Follow this checklist top to bottom on a new production deployment:
   - `checks.<system>.nixos-login`: boots a NixOS 26.11 VM running both `services.pocket-id` (v2.19.3)
     and `services.brinketask`, driving the full Authorization Code + PKCE login for a group member,
     403 denial for a non-member, logout with `Origin` check, and journal leak scanning.
+  - `checks.<system>.nixos-guide`: deployment-guide rehearsal. Boots the NixOS example of this guide
+    (`database.createLocally`, `0400` secret files via `LoadCredential`, nginx; only ACME, the
+    identity provider and sops-nix are replaced by test stand-ins) with a VAPID key pair generated
+    by the guide's own Node.js command, runs the OpenSSL variant, and then executes the guide's
+    **backup and restore commands extracted from this file** (custom-format dump + restore,
+    `services.postgresqlBackup` dump + off-host copy to a second VM + plain SQL restore). A reworded
+    or removed command fails the build.
   - `checks.<system>.module-eval`: evaluation-only assertions verifying secret rejection and
     `LoadCredential` wiring.
 - **Docker and Podman Compose smoke test (`dev/compose-smoke.sh`):**
