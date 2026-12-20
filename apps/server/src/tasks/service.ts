@@ -166,7 +166,7 @@ function toCompletionDto(row: CompletionRow): CompletionDto {
   return {
     id: row.id,
     taskId: row.taskId,
-    kind: row.kind as 'completed' | 'skipped' | 'reverted',
+    kind: row.kind as CompletionDto['kind'],
     occurrenceDate: row.occurrenceDate,
     occurrenceTime: row.occurrenceTime,
     completedAt: formatDbTimestampIso(row.completedAt),
@@ -1748,6 +1748,9 @@ export async function reopenTask(
       throw conflict('not_completed');
     }
 
+    // Assumes one transaction never inserts two completion rows for the same task.
+    // Compare `completed_at` inside PostgreSQL against the locked `tasks` row so microsecond
+    // precision is preserved (avoiding JS `Date` millisecond truncation).
     const [currentCompletion] =
       task.completedAt !== null
         ? await tx
@@ -1758,10 +1761,11 @@ export async function reopenTask(
               snapshot: taskCompletions.snapshot,
             })
             .from(taskCompletions)
+            .innerJoin(tasks, eq(tasks.id, taskCompletions.taskId))
             .where(
               and(
                 eq(taskCompletions.taskId, task.id),
-                eq(taskCompletions.completedAt, task.completedAt),
+                eq(taskCompletions.completedAt, tasks.completedAt),
                 isCurrentCompletionSql({ id: taskCompletions.id, kind: taskCompletions.kind }),
               ),
             )
@@ -1857,6 +1861,11 @@ export interface DuplicateTaskTestHooks {
    * hits the `tasks_pkey` unique-violation recovery path.
    */
   skipPreWriteRetryLookup?: boolean;
+  /**
+   * Invoked after `tasks_pkey` unique violation rolls back the write transaction and before
+   * `resolveExistingDuplicate` runs, allowing deterministic tests of source changes before recovery.
+   */
+  beforeUniqueViolationRecovery?: () => Promise<void> | void;
 }
 
 async function resolveExistingDuplicate(
@@ -2250,6 +2259,9 @@ export async function duplicateTask(
       databaseErrorCode(error) === '23505' &&
       databaseErrorConstraint(error) === 'tasks_pkey'
     ) {
+      if (testHooks?.beforeUniqueViolationRecovery) {
+        await testHooks.beforeUniqueViolationRecovery();
+      }
       const resolved = await resolveExistingDuplicate(
         db,
         userId,
@@ -3174,6 +3186,7 @@ export async function undoTaskCompletion(
     const [completionRow] = await tx
       .select({
         completion: taskCompletions,
+        completedAtIso: sql<string>`to_char(${taskCompletions.completedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         isCurrent: sql<boolean>`(${isCurrentCompletionSql({
           id: taskCompletions.id,
           kind: taskCompletions.kind,
@@ -3183,13 +3196,13 @@ export async function undoTaskCompletion(
       .where(and(eq(taskCompletions.id, input.completionId), eq(taskCompletions.taskId, task.id)))
       .limit(1);
     if (!completionRow) throw notFound();
-    const { completion, isCurrent } = completionRow;
+    const { completion, completedAtIso, isCurrent } = completionRow;
 
     if (!isCurrent) {
       throw conflict('cannot_undo');
     }
 
-    if (!isWithinUndoWindow(now, dbTimestampToInstant(completion.completedAt))) {
+    if (!isWithinUndoWindow(now, Temporal.Instant.from(completedAtIso))) {
       throw conflict('cannot_undo');
     }
 
