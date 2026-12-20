@@ -92,6 +92,11 @@ try {
       const row = page.getByRole('button', { name: /Review draft/ });
       await expect(row).toBeVisible();
       await audit('Inbox');
+      const orderOptions = page.getByLabel('Options for Review draft', { exact: true });
+      await orderOptions.click();
+      await expect(button('Move down')).toBeVisible();
+      await audit('Task order options');
+      await orderOptions.press('Escape');
       await page.getByRole('checkbox', { name: 'Complete Review draft' }).focus();
       await page.keyboard.press('Tab');
       await expect(row).toBeFocused();

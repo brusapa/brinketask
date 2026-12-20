@@ -9,6 +9,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
+import { reorderPlan } from './task-order';
 import { App } from './App';
 import { initI18n } from './i18n';
 import { emptyReport } from './notification-report.test-data';
@@ -2837,4 +2838,134 @@ it.each([
   const retry = mutations.mock.calls[1]![2].id;
   if (status === 409) expect(retry).not.toBe(first);
   else expect(retry).toBe(first);
+});
+
+it('reorders by keyboard at both ends and restores the previous order after a failed write', async () => {
+  const other = { ...task, id: eventId, title: 'Second', sortKey: 'a1' };
+  await workspace([task, other]);
+  mutations.mockImplementationOnce((_path, _method, body) =>
+    Response.json({ ...other, ...body, version: 2 }),
+  );
+  const row = screen.getByRole('button', { name: 'Second' });
+  fireEvent.keyDown(row, { key: 'ArrowUp', altKey: true });
+  await waitFor(() =>
+    expect(mutations).toHaveBeenCalledWith('/api/v1/tasks/' + eventId, 'PATCH', {
+      version: other.version,
+      sortKey: 'Zz',
+    }),
+  );
+  await waitFor(() => expect(document.querySelector('li button[id^="task-"]')).toBe(row));
+  await waitFor(() => expect(screen.getByLabelText('Add a task…')).not.toHaveAttribute('readonly'));
+  mutations.mockImplementationOnce(() => Response.error());
+  fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true });
+
+  await waitFor(() =>
+    expect(mutations).toHaveBeenLastCalledWith('/api/v1/tasks/' + eventId, 'PATCH', {
+      version: 2,
+      sortKey: 'a1',
+    }),
+  );
+  await waitFor(() => expect(document.querySelector('li button[id^="task-"]')).toBe(row));
+});
+
+it('moves a selection only to another list and restores both original keys with Undo', async () => {
+  const other = { ...task, id: profileId, title: 'Second', sortKey: 'a5' };
+  await workspace([task, other], undefined, true);
+  const row = screen.getByRole('button', { name: task.title });
+  fireEvent.click(row, { ctrlKey: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Second' }), { ctrlKey: true });
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(row.closest('li')!, { dataTransfer });
+  const target = screen.getByRole('button', { name: 'Roadmap' });
+  expect(fireEvent.dragOver(screen.getByRole('button', { name: 'Inbox' }), { dataTransfer })).toBe(
+    true,
+  );
+  expect(fireEvent.dragOver(target, { dataTransfer })).toBe(false);
+  mutations.mockImplementation((path, _method, body) =>
+    Response.json({
+      ...(path.endsWith(taskId) ? task : other),
+      ...body,
+      version: Number(body.version) + 1,
+    }),
+  );
+  fireEvent.drop(target, { dataTransfer });
+  await screen.findByText('Moved to Roadmap');
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+  await screen.findByRole('button', { name: 'Second' });
+  expect(mutations.mock.calls.map((call) => call[2])).toEqual([
+    { version: task.version, listId: eventId },
+    { version: other.version, listId: eventId },
+    { version: task.version + 1, listId, sortKey: task.sortKey },
+    { version: other.version + 1, listId, sortKey: other.sortKey },
+  ]);
+});
+
+it.each(['n', 'q'])('focuses Quick Add with %s and respects editors and dialogs', async (key) => {
+  await workspace();
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.keyDown(document.body, { key });
+  expect(input).toHaveFocus();
+  for (const tag of ['input', 'textarea', 'div']) {
+    const editor = document.body.appendChild(document.createElement(tag));
+    editor.tabIndex = 0;
+    if (tag === 'div') editor.setAttribute('contenteditable', 'true');
+    editor.focus();
+    fireEvent.keyDown(editor, { key });
+    expect(editor).toHaveFocus();
+    editor.remove();
+  }
+  const dialog = document.body.appendChild(document.createElement('div'));
+  dialog.setAttribute('role', 'dialog');
+  fireEvent.keyDown(document.body, { key });
+  expect(input).not.toHaveFocus();
+  dialog.remove();
+});
+
+it('reorders children only within their parent and rejects a child dragged to a sidebar list', async () => {
+  const first = { ...other, parentId: task.id };
+  const second = { ...first, id: eventId, title: 'Another child', sortKey: 'a1' };
+  const parent = { ...task, subtasks: [first, second] };
+  const updated = { ...second, sortKey: 'Zz', version: 2 };
+  await workspace([parent], () => Response.json({ ...parent, subtasks: [updated, first] }), true);
+  clickButton(task.title);
+  const rename = screen.getByRole('button', { name: 'Rename Another child' });
+  const dataTransfer = { setData: vi.fn() };
+  fireEvent.dragStart(rename, { dataTransfer });
+  expect(
+    fireEvent.dragOver(screen.getByRole('button', { name: 'Roadmap' }), { dataTransfer }),
+  ).toBe(true);
+  fireEvent.dragEnd(rename);
+  mutations.mockReturnValueOnce(Response.json(updated));
+  fireEvent.keyDown(rename, { key: 'ArrowUp', altKey: true });
+  await screen.findByText('Moved Another child to position 1');
+  expect(mutations.mock.calls).toEqual([
+    ['/api/v1/tasks/' + second.id, 'PATCH', { version: second.version, sortKey: 'Zz' }],
+  ]);
+});
+
+it('reloads a conflicted row and keeps the authoritative order', async () => {
+  const fresh = { ...task, title: 'Changed elsewhere', sortKey: 'a3', version: 2 };
+  const reads = await workspace([task, { ...other, sortKey: 'a1' }], () => Response.json(fresh));
+  mutations.mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }));
+  fireEvent.keyDown(screen.getByRole('button', { name: task.title }), {
+    key: 'ArrowDown',
+    altKey: true,
+  });
+  await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
+  expect(reads.at(-1)).toBe(taskPath);
+  expect(
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+  ).toEqual([other.title, fresh.title]);
+});
+
+it('makes space between tied neighbors without changing their order', () => {
+  const rows = [
+    { id: 'one', sortKey: 'a0' },
+    { id: 'two', sortKey: 'a0' },
+    { id: 'three', sortKey: 'a1' },
+  ];
+  expect(reorderPlan(rows, 2, 1)).toEqual([
+    { row: rows[0], sortKey: 'Zy' },
+    { row: rows[2], sortKey: 'Zz' },
+  ]);
 });
