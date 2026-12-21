@@ -5,6 +5,12 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
+  CalendarDays,
+  CalendarClock,
+  CalendarRange,
+  CircleCheck,
+  Folder,
+  Tag,
   FolderPlus,
   Inbox,
   List,
@@ -14,6 +20,7 @@ import {
 import {
   generateKeyBetween,
   orgNameSchema,
+  type CountsResponse,
   type FolderDto,
   type ListDto,
   type TagDto,
@@ -62,6 +69,7 @@ function useReorderFocus(org: Organization) {
 
 export function OrganizationNav({
   org,
+  counts,
   changed,
   selectView,
   reload,
@@ -71,6 +79,7 @@ export function OrganizationNav({
   select,
 }: {
   org: Organization;
+  counts?: CountsResponse | undefined;
   selectView: (view: SmartView) => void;
   reload: () => Promise<void>;
   tasksChanged: () => void;
@@ -235,6 +244,11 @@ export function OrganizationNav({
   function item(kind: Kind, row: Row, siblings: (ListDto | FolderDto)[] = []) {
     const list = 'kind' in row ? row : undefined;
     const inbox = list?.kind === 'inbox';
+    const count = inbox
+      ? counts?.smart.inbox
+      : kind !== 'folders'
+        ? counts?.[kind][row.id]
+        : undefined;
     const folded = collapsed.includes(row.id);
     const index = siblings.findIndex((item) => item.id === row.id);
     function action(deleting: boolean, button: HTMLElement) {
@@ -252,15 +266,24 @@ export function OrganizationNav({
       <>
         {inbox ? (
           <Inbox />
-        ) : 'color' in row && row.color ? (
+        ) : kind === 'tags' ? (
+          <Tag style={{ color: 'color' in row ? (row.color ?? undefined) : undefined }} />
+        ) : kind === 'folders' ? (
+          <Folder />
+        ) : 'color' in row ? (
           <span
             className="size-3 shrink-0 rounded-full border"
-            style={{ backgroundColor: row.color }}
+            style={{ backgroundColor: row.color ?? 'var(--muted-foreground)' }}
           />
         ) : list ? (
           <List />
         ) : null}
         <span className="truncate">{row.name}</span>
+        {count !== undefined && (
+          <small aria-hidden="true" className="ml-auto tabular-nums">
+            {count}
+          </small>
+        )}
       </>
     );
     return (
@@ -330,6 +353,7 @@ export function OrganizationNav({
           <Button
             variant="ghost"
             className="min-w-0 flex-1 justify-start aria-[current=page]:bg-primary/10"
+            aria-description={count === undefined ? undefined : t('shell.count', { count })}
             aria-current={
               active === (kind === 'tags' ? 'tag/' + row.id : row.id) ? 'page' : undefined
             }
@@ -461,10 +485,29 @@ export function OrganizationNav({
           <Button
             variant="ghost"
             className="w-full justify-start aria-[current=page]:bg-primary/10"
+            aria-description={
+              view !== 'completed' && counts
+                ? t('shell.count', { count: counts.smart[view] })
+                : undefined
+            }
             aria-current={active === view ? 'page' : undefined}
             onClick={() => selectView(view)}
           >
+            {view === 'today' ? (
+              <CalendarDays />
+            ) : view === 'tomorrow' ? (
+              <CalendarClock />
+            ) : view === 'next7' ? (
+              <CalendarRange />
+            ) : (
+              <CircleCheck />
+            )}
             {t(`views.${view}`)}
+            {counts && view !== 'completed' && (
+              <small aria-hidden="true" className="ml-auto tabular-nums">
+                {counts?.smart[view]}
+              </small>
+            )}
           </Button>
         </div>
       ))}

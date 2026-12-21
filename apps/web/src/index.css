@@ -23,7 +23,8 @@
   --muted-foreground: oklch(0.5 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
+  --warning: oklch(0.55 0.16 55);
+  --destructive: oklch(0.52 0.21 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.55 0.2 260);
@@ -45,6 +46,7 @@
   --muted-foreground: oklch(0.708 0 0);
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
+  --warning: oklch(0.77 0.16 55);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
@@ -70,6 +72,7 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-warning: var(--warning);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
@@ -101,20 +104,28 @@
   .sidebar {
     @apply flex w-60 shrink-0 flex-col border-r bg-muted px-4 py-6;
   }
+  @media (min-width: 761px) {
+    .sidebar {
+      @apply sticky top-0 h-svh;
+    }
+    .sidebar nav {
+      @apply min-h-0 flex-1 overflow-y-auto;
+    }
+  }
   .sidebar .brand {
-    @apply mb-12 flex items-center gap-2 text-xl font-semibold tracking-tight;
+    @apply mb-5 flex items-center gap-2 text-xl font-semibold tracking-tight;
   }
   .sidebar svg {
     @apply size-4 text-primary;
   }
   .sidebar footer {
-    @apply mt-auto grid gap-3 pt-8;
+    @apply mt-auto grid grid-cols-[minmax(0,1fr)] gap-3 border-t pt-4;
   }
   .sidebar footer label {
     @apply flex items-center gap-2;
   }
   .task-list {
-    @apply min-w-0 flex-1 py-10;
+    @apply min-w-0 flex-1 py-6;
     padding-inline: clamp(1rem, 3vw, 3rem);
   }
   .task-list h2 {

@@ -13,6 +13,7 @@ import { reorderPlan } from './task-order';
 import { App } from './App';
 import { TaskActions } from './TaskActions';
 import { initI18n } from './i18n';
+import { relativeDue } from './view-format';
 import { emptyReport } from './notification-report.test-data';
 import { followSystemColorScheme } from './theme';
 import * as push from './push';
@@ -105,6 +106,15 @@ async function workspace(
         path,
         options.method,
         JSON.parse(options.body as string) as Record<string, unknown>,
+      );
+    if (path === '/api/v1/counts')
+      return (
+        readOverride?.(path) ??
+        Response.json({
+          smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
+          lists: {},
+          tags: {},
+        })
       );
     reads.push(path);
     const override = readOverride?.(path);
@@ -637,7 +647,7 @@ it('persists a manual theme across initialization', async () => {
     removeEventListener: vi.fn(),
   }));
   await workspace();
-  fireEvent.change(screen.getByLabelText('Appearance'), { target: { value: 'dark' } });
+  clickButton('Dark');
   document.documentElement.classList.remove('dark');
   const stop = followSystemColorScheme();
   expect(document.documentElement).toHaveClass('dark');
@@ -1489,14 +1499,14 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     const start = reads.length;
     const go = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
     go('Today');
-    const overdue = await screen.findByRole('heading', { name: 'Overdue' });
+    const overdue = await screen.findByRole('heading', { name: /^Overdue/ });
     expect(within(overdue.closest('section')!).getByText('Subtask of Project draft')).toBeVisible();
-    expect(screen.getAllByRole('heading', { name: 'Today' })).toHaveLength(2);
+    expect(screen.getAllByRole('heading', { name: /^Today/ })).toHaveLength(2);
     expect(screen.getByLabelText('Sort by')).toHaveValue('date');
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
     await screen.findByText('Subtask of Project draft');
     go('Next 7 Days');
-    await screen.findByRole('heading', { name: 'Friday, 02/01/2026' });
+    await screen.findByRole('heading', { name: /^Friday, 02\/01\/2026/ });
     expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
     expect(within(screen.getByRole('main')).getAllByRole('status')).toHaveLength(1);
     go('Tomorrow');
@@ -1967,9 +1977,9 @@ it('formats pinned and floating times and all-day dates for the profile in Today
       return todayRows(pinned, floating, { ...dated, title: 'All day', id: eventId });
   });
   clickButton('Today');
-  expect(await screen.findByText('02/01/2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
-  expect(screen.getByText('01/01/2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
-  expect(screen.getByText('01/01/2026')).toHaveAttribute('datetime', '2026-01-01');
+  expect(await screen.findByText('Tomorrow, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
+  expect(screen.getByText('Today, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
+  expect(screen.getByText('Today', { selector: 'time' })).toHaveAttribute('datetime', '2026-01-01');
 });
 
 it('opens search with slash outside editing fields and restores focus on Escape', async () => {
@@ -2030,7 +2040,7 @@ it('refreshes search after completing and undoing a result', async () => {
       current = { ...task, version: 3 };
       return Response.json({ task: current, reversion: { ...event, kind: 'reverted' } });
     });
-  fireEvent.click(screen.getByRole('button', { name: 'Search tasks' }));
+  fireEvent.click(screen.getByRole('textbox', { name: 'Search tasks' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Complete Review draft' }));
   expect(await screen.findByRole('checkbox', { checked: true })).toBeDisabled();
@@ -2078,7 +2088,9 @@ it.each([400, 409])('restores preferences after a rejected save (%i)', async (st
   expect(reads.filter((p) => p === '/api/v1/me')).toHaveLength(status === 409 ? 2 : 1);
   if (status === 409) {
     mutations.mockReturnValueOnce(Response.json({ ...latest, theme: 'dark', version: 4 }));
-    changeField('Appearance', 'dark');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Appearance' }), {
+      target: { value: 'dark' },
+    });
     await waitFor(() => expect(card).toHaveAttribute('aria-busy', 'false'));
     expect(mutations.mock.calls[1]).toEqual(['/api/v1/me', 'PATCH', { version: 3, theme: 'dark' }]);
   }
@@ -2972,7 +2984,9 @@ it('reloads a conflicted row and keeps the authoritative order', async () => {
   await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
   expect(reads.at(-1)).toBe(taskPath);
   expect(
-    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) =>
+      el.getAttribute('aria-label'),
+    ),
   ).toEqual([other.title, fresh.title]);
 });
 
@@ -2989,10 +3003,10 @@ it('makes space between tied neighbors without changing their order', () => {
 });
 
 async function openRowOptions(title: string) {
-  const summary = screen.getByLabelText('Options for ' + title);
+  const summary = screen.getByLabelText('Task actions for ' + title);
   fireEvent.click(summary);
-  const menu = within(summary.closest('details')!);
-  await menu.findByRole('button', { name: 'Move down' });
+  const menu = within(screen.getByRole('menu'));
+  await menu.findByRole('menuitem', { name: 'Move down' });
   return { menu, summary };
 }
 
@@ -3006,7 +3020,7 @@ it('keeps focus on row options after Move down and Move up', async () => {
     ['Move up', 1],
   ] as const) {
     const { menu, summary } = await openRowOptions(task.title);
-    fireEvent.click(menu.getByRole('button', { name: action }));
+    fireEvent.click(menu.getByRole('menuitem', { name: action }));
     await screen.findByText('Moved ' + task.title + ' to position ' + position);
     expect(document.querySelectorAll('li button[id^="task-"]')[position - 1]).toHaveTextContent(
       task.title,
@@ -3033,7 +3047,11 @@ it.each(['next', 'previous', 'empty', 'smart'])(
     }
     mutations.mockReturnValueOnce(Response.json(moved));
     const { summary, menu } = await openRowOptions(task.title);
-    fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+    fireEvent.click(
+      menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+        menu.getByRole('menuitem', { name: 'Move to list' }),
+    );
+    fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
     await screen.findByText('Moved to Roadmap');
     const target =
       mode === 'smart'
@@ -3101,7 +3119,9 @@ it('drags the task in the second Today section and omits unavailable subtask opt
   fireEvent.dragStart(row, { dataTransfer });
   expect(dataTransfer.setData.mock.calls).toEqual([['text/plain', other.id]]);
   expect(screen.getByLabelText('Complete Child')).toBeVisible();
-  expect(screen.queryByLabelText('Options for Child')).toBeNull();
+  expect(screen.getByLabelText('Task actions for Child')).toBeVisible();
+  fireEvent.click(within(row).getByRole('button', { name: new RegExp('^' + other.title) }));
+  expect(row.querySelectorAll('[aria-haspopup=menu],summary')).toHaveLength(1);
 });
 
 it.each([1, 2])('undoes only the %i successful writes in a partial batch move', async (count) => {
@@ -3120,7 +3140,7 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
     const title = screen.getByRole('button', { name: row.title });
     expect(title).not.toHaveAttribute('aria-pressed');
     fireEvent.click(title, { ctrlKey: true });
-    expect(title).toHaveAccessibleDescription('Selected');
+    expect(title).toHaveAccessibleDescription('Inbox Selected');
   }
   mutations.mockImplementation((path, _method, body) => {
     const row = stored.find((row) => path.endsWith(row.id))!;
@@ -3136,7 +3156,11 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
     return Response.json(updated);
   });
   const { menu } = await openRowOptions(task.title);
-  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(
+    menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+      menu.getByRole('menuitem', { name: 'Move to list' }),
+  );
+  fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
   await screen.findByText(
     'Moved ' +
       count +
@@ -3159,7 +3183,9 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
       ]),
   ]);
   expect(
-    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) =>
+      el.getAttribute('aria-label'),
+    ),
   ).toEqual(rows.map((row) => row.title));
 });
 
@@ -3178,7 +3204,11 @@ it('reloads after an Undo conflict and still restores the other moved task', asy
     .mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }))
     .mockReturnValueOnce(Response.json(restored));
   const { menu } = await openRowOptions(task.title);
-  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(
+    menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+      menu.getByRole('menuitem', { name: 'Move to list' }),
+  );
+  fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
   await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
   expect(reads.slice(5)).toEqual([path]);
@@ -3199,7 +3229,11 @@ it('stops a batch move when the session expires', async () => {
     .mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }))
     .mockReturnValueOnce(Response.json({ error: 'unauthenticated' }, { status: 401 }));
   const { menu } = await openRowOptions(task.title);
-  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(
+    menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+      menu.getByRole('menuitem', { name: 'Move to list' }),
+  );
+  fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
   await screen.findByRole('link', { name: 'Sign in' });
   expect(mutations.mock.calls).toEqual([
     [taskPath, 'PATCH', { version: 1, listId: eventId }],
@@ -3386,7 +3420,9 @@ it.each([
     Planning: { tagIds: [eventId] },
   };
   expect(mutations).toHaveBeenCalledWith(taskPath, 'PATCH', { version: 1, ...patches[option] });
-  expect(await screen.findByText('Task updated.')).toBeVisible();
+  expect(
+    await screen.findByText(section === 'Move to list' ? 'Moved to Roadmap' : 'Task updated.'),
+  ).toBeVisible();
 });
 
 it('opens the calendar and subtask editor, copies a deep link and duplicates the task', async () => {
@@ -3545,7 +3581,7 @@ async function searchMenuRows(results: TaskDto[], openBackgroundDetail = false) 
       : undefined,
   );
   if (openBackgroundDetail) clickButton(task.title);
-  clickButton('Search tasks');
+  fireEvent.click(screen.getByRole('textbox', { name: 'Search tasks' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
   return screen.findByRole('button', { name: new RegExp('^' + results[0]!.title) });
 }
@@ -3749,4 +3785,232 @@ it('moves only tasks outside the drop destination in a mixed Today selection', a
   fireEvent.drop(dest, { dataTransfer });
   await screen.findByRole('button', { name: 'Undo' });
   expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { listId: eventId, version: 1 }]]);
+});
+
+it('collapses the overdue section and moves its tasks to the profile day with Undo', async () => {
+  const late = { ...dated, dueDate: '2025-12-30', parent: null };
+  await workspace([], undefined, false, (path) =>
+    path === todayPath ? Response.json({ overdue: [late], today: [] }) : undefined,
+  );
+  clickButton('Today');
+  const toggle = await screen.findByRole('button', { name: /^Overdue/ });
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByLabelText('Complete ' + late.title)).not.toBeVisible();
+  fireEvent.click(toggle);
+  mutations
+    .mockReturnValueOnce(Response.json({ ...late, dueDate: '2026-01-01', version: 2 }))
+    .mockReturnValueOnce(Response.json({ ...late, version: 3 }));
+  clickButton('Move to Today');
+  const undo = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  fireEvent.click(undo);
+  await waitFor(() =>
+    expect(mutations.mock.calls).toEqual([
+      [
+        taskPath,
+        'PATCH',
+        { version: 1, dueDate: '2026-01-01', dateKind: 'allday', dueTime: null, timeZone: null },
+      ],
+      [
+        taskPath,
+        'PATCH',
+        { version: 2, dueDate: '2025-12-30', dateKind: 'allday', dueTime: null, timeZone: null },
+      ],
+    ]),
+  );
+});
+
+it('displays loaded navigation counts and refreshes them after adding an Inbox task', async () => {
+  const counts = vi.fn(() => {
+    const inboxCount = 1 + mutations.mock.calls.length;
+    return Response.json({
+      smart: { today: 2, tomorrow: 0, next7: 3, inbox: inboxCount },
+      lists: { [listId]: inboxCount, [eventId]: 4 },
+      tags: { [eventId]: 5 },
+    });
+  });
+  await workspace([task], undefined, true, (path) =>
+    path === '/api/v1/counts' ? counts() : undefined,
+  );
+  const nav = within(screen.getByRole('navigation', { name: 'My lists' }));
+  for (const [name, count] of [
+    ['Today', 2],
+    ['Tomorrow', 0],
+    ['Next 7 Days', 3],
+    ['Inbox', 1],
+    ['Roadmap', 4],
+    ['Planning', 5],
+  ] as const) {
+    const button = nav.getByRole('button', { name });
+    expect(within(button).getByText(String(count))).toBeVisible();
+    expect(button).toHaveAccessibleDescription(count === 1 ? '1 open task' : count + ' open tasks');
+  }
+  for (const name of ['Completed', 'Projects']) {
+    const button = nav.getByRole('button', { name });
+    expect(button).toHaveTextContent(new RegExp('^' + name + '$'));
+    expect(button).not.toHaveAccessibleDescription();
+  }
+  expect(counts).toHaveBeenCalledTimes(1);
+  mutations.mockReturnValueOnce(Response.json(other));
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.change(input, { target: { value: other.title } });
+  fireEvent.submit(input.closest('form')!);
+  await screen.findByRole('button', { name: other.title });
+  await waitFor(() =>
+    expect(nav.getByRole('button', { name: 'Inbox' })).toHaveAccessibleDescription('2 open tasks'),
+  );
+  expect(counts).toHaveBeenCalledTimes(2);
+});
+
+it('keeps one Appearance control in Settings and skips saving the current theme', async () => {
+  await workspace();
+  clickButton('System');
+  expect(mutations).not.toHaveBeenCalled();
+  clickButton('Settings');
+  expect(screen.queryByRole('group', { name: 'Appearance' })).toBeNull();
+  expect(screen.getByRole('combobox', { name: 'Appearance' })).toBeVisible();
+});
+
+it('describes the schedule and metadata of a dated Inbox row even while marked', async () => {
+  await workspace([{ ...repeating, reminders: [reminder] }]);
+  const button = screen.getByRole('button', { name: task.title });
+  expect(button).toHaveAccessibleDescription('Inbox Recurrence Reminders Today');
+  fireEvent.click(button, { ctrlKey: true });
+  expect(button).toHaveAccessibleDescription('Inbox Recurrence Reminders Today Selected');
+});
+
+it('moves prior profile days to all-day Today, skips elapsed times today and restores focus and schedules', async () => {
+  const now = Temporal.Instant.from('2026-01-02T12:00Z');
+  vi.mocked(Temporal.Now.instant).mockReturnValue(now);
+  // Jan 1 in Los Angeles is already Jan 2 in Madrid. Moving this row would be a no-op.
+  const elapsed = {
+    ...other,
+    parent: null,
+    dateKind: 'datetime',
+    dueDate: '2026-01-01',
+    dueTime: '23:30:00',
+    timeZone: 'America/Los_Angeles',
+    dueAt: '2026-01-02T07:30:00Z',
+  };
+  const late = {
+    ...elapsed,
+    id: taskId,
+    title: task.title,
+    dueDate: '2025-12-31',
+    dueAt: '2026-01-01T07:30:00Z',
+    reminders: [{ ...reminder, kind: 'offset', offsetMinutes: 10, daysBefore: null, atTime: null }],
+  };
+  const floating = {
+    ...late,
+    id: eventId,
+    title: 'Floating',
+    dueDate: '2026-01-01',
+    dueTime: '09:30:00',
+    dueAt: null,
+    timeZone: null,
+    reminders: [],
+  };
+  const moved = { dateKind: 'allday', dueDate: '2026-01-02', timeZone: null, dueTime: null };
+  let saved = false;
+  await workspace([], undefined, false, (path) => {
+    if (path === '/api/v1/me') return madridProfile();
+    if (path === todayPath)
+      return Response.json({
+        overdue: saved ? [elapsed] : [elapsed, late, floating],
+        today: saved
+          ? [late, floating].map((row) => ({ ...row, ...moved, dueAt: null, reminders: [] }))
+          : [],
+      });
+  });
+  mutations.mockImplementation((path, _method, body) => {
+    saved = body.version === 1;
+    const row = path.endsWith(taskId) ? late : floating;
+    return Response.json({
+      ...row,
+      ...(saved ? { ...moved, dueAt: null, reminders: [] } : {}),
+      version: saved ? 2 : 3,
+    });
+  });
+  clickButton('Today');
+  const move = await screen.findByRole('button', { name: 'Move to Today' });
+  move.focus();
+  fireEvent.click(move);
+  await waitFor(() => expect(move).not.toBeInTheDocument());
+  expect(screen.getByRole('heading', { name: 'Today', level: 1 })).toHaveFocus();
+  expect(screen.getAllByText('Today', { selector: 'time' })).toHaveLength(2);
+  expect(mutations.mock.calls).toEqual([
+    [
+      taskPath,
+      'PATCH',
+      { ...moved, version: 1, reminders: [{ kind: 'allday', daysBefore: 0, atTime: '08:20:00' }] },
+    ],
+    ['/api/v1/tasks/' + eventId, 'PATCH', { ...moved, version: 1 }],
+  ]);
+  clickButton('Undo');
+  await screen.findByRole('button', { name: 'Move to Today' });
+  expect(mutations.mock.calls.slice(2)).toEqual([
+    [
+      '/api/v1/tasks/' + eventId,
+      'PATCH',
+      {
+        version: 2,
+        dateKind: 'datetime',
+        dueDate: floating.dueDate,
+        dueTime: floating.dueTime,
+        timeZone: null,
+      },
+    ],
+    [
+      taskPath,
+      'PATCH',
+      {
+        version: 2,
+        dateKind: 'datetime',
+        dueDate: late.dueDate,
+        dueTime: late.dueTime,
+        timeZone: late.timeZone,
+        reminders: [{ kind: 'offset', offsetMinutes: 10 }],
+      },
+    ],
+  ]);
+});
+
+it('formats relative due labels and overdue flags in the profile zone', async () => {
+  const { t } = await initI18n();
+  const now = Temporal.Instant.from('2026-01-02T12:00Z');
+  for (const [dueDate, label, overdue] of [
+    ['2025-12-31', '31/12/2025', true],
+    ['2026-01-01', 'Yesterday', true],
+    ['2026-01-02', 'Today', false],
+    ['2026-01-03', 'Tomorrow', false],
+    ['2026-01-05', 'Mon', false],
+    ['2026-01-10', '10/01/2026', false],
+  ] as const) {
+    expect(relativeDue({ ...dated, dueDate }, profile, t, now)).toEqual({ label, overdue });
+  }
+  expect(
+    relativeDue(
+      {
+        ...dated,
+        dateKind: 'datetime',
+        dueTime: '23:30:00',
+        timeZone: 'America/Los_Angeles',
+        dueAt: '2026-01-02T07:30:00Z',
+      },
+      profile,
+      t,
+      now,
+    ),
+  ).toEqual({ label: 'Today, 07:30', overdue: true });
+});
+
+it('refreshes the heading and due label after local midnight while the list stays open', async () => {
+  await workspace([dated]);
+  const button = screen.getByRole('button', { name: task.title });
+  expect(button).toHaveAccessibleDescription('Inbox Today');
+  vi.mocked(Temporal.Now.instant).mockReturnValue(Temporal.Instant.from('2026-01-02T00:00Z'));
+  fireEvent(document, new Event('visibilitychange'));
+  expect(screen.getByText('Friday, 02/01/2026')).toBeVisible();
+  expect(button).toHaveAccessibleDescription('Inbox Yesterday');
 });

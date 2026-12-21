@@ -1,6 +1,7 @@
 import { Completed } from './Completed';
+import { moveToToday, runTaskBatch } from './task-batch';
 import { TaskActions, type TaskMenuState } from './TaskActions';
-import { OrderMenu } from './OrderMenu';
+
 import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
 import {
   useContext,
@@ -12,8 +13,9 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ClockAlert } from 'lucide-react';
+import { Bell, ChevronRight, Ellipsis, Repeat2 } from 'lucide-react';
 import {
+  classifyTaskForSmartList,
   sortTasksForView,
   type FolderDto,
   type ListDto,
@@ -31,7 +33,7 @@ import { TaskComposer } from './QuickAdd';
 import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { sections, type OpenView } from './api/views';
-import { dateLabel, dueLabel } from './view-format';
+import { dateLabel, dayHeading, dueLabel, relativeDue } from './view-format';
 import type { SnoozedFirings } from './Snooze';
 import { Search } from './Search';
 import { Detail } from './Detail';
@@ -49,8 +51,11 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 
 export function TaskList({
   list,
+  countsChanged,
+  clock = Temporal.Now.instant,
   completedView = false,
   search = false,
+  initialQuery,
   notice: zoneNotice,
   view,
   heading,
@@ -64,9 +69,12 @@ export function TaskList({
   onExpired,
   profile,
 }: {
+  clock?: () => Temporal.Instant;
+  countsChanged?: () => void;
   profile: Me;
   completedView?: boolean;
   search?: boolean;
+  initialQuery?: string;
   notice?: ReactNode;
   list: ListDto;
   view: OpenView | undefined;
@@ -81,6 +89,20 @@ export function TaskList({
   onExpired: () => void;
 }) {
   const { t } = useTranslation();
+  const [folded, setFolded] = useState<string[]>([]);
+  const [now, setNow] = useState(clock);
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') setNow(clock());
+    };
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [clock]);
+  const today = now.toZonedDateTimeISO(profile.timeZone).toPlainDate();
   const sortKey = 'brinketask.sort.' + profile.id + '.' + (view ?? list.id);
   const [sort, setSort] = useState<TaskSortMode>(() => {
     const saved = readBrowserPreference(sortKey);
@@ -283,6 +305,7 @@ export function TaskList({
     setBusy(true);
     try {
       await action();
+      countsChanged?.();
       if (completedView || search || view || !mounted.current) invalidate();
     } catch (e) {
       let error = e;
@@ -310,6 +333,7 @@ export function TaskList({
         }
       }
       if (error instanceof api.ApiError && error.kind === 'not_found' && id) {
+        countsChanged?.();
         if (search || view) invalidate();
         const pruneChild = (row: TaskDto) =>
           row.subtasks.some((child) => child.id === id)
@@ -457,10 +481,10 @@ export function TaskList({
         aria-expanded={!!menu && !menu.bulk && menu.rows[0]?.id === task.id}
         aria-haspopup="menu"
         disabled={busy}
-        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
+        className="shrink-0 text-muted-foreground"
         onClick={(e) => openMenu([task], e.currentTarget)}
       >
-        …
+        <Ellipsis />
       </Button>
     );
   }
@@ -501,7 +525,10 @@ export function TaskList({
     const neighbors = [...visibleRows.slice(index + 1), ...visibleRows.slice(0, index).reverse()];
     moveFocus.current = () => {
       const current = document.getElementById('task-' + id);
-      if (current) return current.closest('li')!.querySelector('summary') ?? current;
+      if (current)
+        return (
+          current.closest('li')!.querySelector<HTMLButtonElement>('[data-task-actions]') ?? current
+        );
       for (const neighbor of neighbors) {
         const button = document.getElementById('task-' + neighbor.id);
         if (button) return button;
@@ -693,16 +720,11 @@ export function TaskList({
       });
     }, task.id);
   }
-  function dayHeading(date: Temporal.PlainDate) {
-    return t('views.weekdayDate', {
-      weekday: date.toLocaleString(profile.locale, { weekday: 'long' }),
-      date: dateLabel(date, profile.dateFormat),
-    });
-  }
   function renderList() {
     if (completedView)
       return (
         <Completed
+          today={today}
           key={historyGeneration}
           notice={zoneNotice}
           revision={revision}
@@ -722,6 +744,7 @@ export function TaskList({
     if (search)
       return (
         <Search
+          initialQuery={initialQuery}
           rowEvents={rowEvents}
           menuButton={menuButton}
           selectionBar={selectionBar}
@@ -740,34 +763,41 @@ export function TaskList({
       );
     return (
       <main ref={main} className="task-list">
-        <h1 id="list-heading" tabIndex={-1}>
-          {heading}
-        </h1>
+        <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 id="list-heading" tabIndex={-1}>
+              {heading}
+            </h1>
+            <p className="text-sm text-muted-foreground">{dayHeading(today, profile, t)}</p>
+          </div>
+          <label className="my-3 flex items-center gap-2">
+            {t('views.sort')}
+            <NativeSelect
+              size="sm"
+              value={sort}
+              onChange={(event) => {
+                const value = event.target.value as TaskSortMode;
+                writeBrowserPreference(sortKey, value);
+                setSort(value);
+                setLoadedRevision(undefined);
+                setLoadFailed(false);
+              }}
+            >
+              {(['manual', 'date', 'priority'] as const)
+                .filter((mode) => !view || mode !== 'manual')
+                .map((mode) => (
+                  <option key={mode} value={mode}>
+                    {t(`views.${mode}`)}
+                  </option>
+                ))}
+            </NativeSelect>
+          </label>
+        </header>
         {zoneNotice}
         {selectionBar(visibleRows)}
-        <label className="my-3 flex items-center gap-2">
-          {t('views.sort')}
-          <NativeSelect
-            value={sort}
-            onChange={(event) => {
-              const value = event.target.value as TaskSortMode;
-              writeBrowserPreference(sortKey, value);
-              setSort(value);
-              setLoadedRevision(undefined);
-              setLoadFailed(false);
-            }}
-          >
-            {(['manual', 'date', 'priority'] as const)
-              .filter((mode) => !view || mode !== 'manual')
-              .map((mode) => (
-                <option key={mode} value={mode}>
-                  {t(`views.${mode}`)}
-                </option>
-              ))}
-          </NativeSelect>
-        </label>
         {!manual && <p className="text-sm text-muted-foreground">{t('order.manual')}</p>}
         <TaskComposer
+          clock={clock}
           listId={(view && lists.find((l) => l.kind === 'inbox')?.id) || list.id}
           lists={lists}
           tags={tags}
@@ -797,28 +827,88 @@ export function TaskList({
                     (entry) => visibleRows.find((row) => row.id === entry.id) ?? [],
                   )
                 : group.tasks;
+              const movable =
+                group.heading === 'overdue'
+                  ? tasks.filter((task) => {
+                      const { civilDay } = classifyTaskForSmartList(task, profile.timeZone, now);
+                      return civilDay && Temporal.PlainDate.compare(civilDay, today) < 0;
+                    })
+                  : [];
               return (
                 <section key={group.heading} className="mb-5">
-                  <h2
-                    className={
-                      group.heading === 'overdue'
-                        ? 'flex items-center gap-2 text-destructive'
-                        : undefined
-                    }
-                  >
-                    {group.heading === 'overdue' && <ClockAlert aria-hidden="true" size={16} />}
-                    {group.heading === 'today' || group.heading === 'overdue'
-                      ? t(`views.${group.heading}`)
-                      : group.heading
-                        ? dayHeading(Temporal.PlainDate.from(group.heading))
-                        : t('shell.count', { count: tasks.length })}
-                  </h2>
-                  <ul aria-busy={refreshing}>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="mb-0">
+                      <button
+                        type="button"
+                        className={
+                          'flex min-h-8 items-center gap-2 font-semibold ' +
+                          (group.heading === 'overdue' ? 'text-destructive' : '')
+                        }
+                        aria-expanded={!folded.includes(group.heading)}
+                        onClick={() =>
+                          setFolded((previous) =>
+                            previous.includes(group.heading)
+                              ? previous.filter((key) => key !== group.heading)
+                              : [...previous, group.heading],
+                          )
+                        }
+                      >
+                        <ChevronRight
+                          className={
+                            'size-4 ' + (folded.includes(group.heading) ? '' : 'rotate-90')
+                          }
+                        />
+                        {group.heading === 'today' || group.heading === 'overdue'
+                          ? t(`views.${group.heading}`)
+                          : group.heading
+                            ? dayHeading(Temporal.PlainDate.from(group.heading), profile, t)
+                            : t('shell.count', { count: tasks.length })}
+                        {group.heading === 'today' && (
+                          <span>· {dateLabel(today, profile.dateFormat)}</span>
+                        )}
+                        {group.heading && (
+                          <small className="rounded-full bg-muted px-2 text-muted-foreground">
+                            {tasks.length}
+                          </small>
+                        )}
+                      </button>
+                    </h2>
+                    {movable.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-primary"
+                        disabled={busy}
+                        onClick={(event) => {
+                          const trigger = event.currentTarget;
+                          runTaskBatch(moveToToday(today, profile.timeZone), movable, {
+                            run,
+                            changed: () => {
+                              moveFocus.current = listFocusTarget;
+                              if (
+                                document.activeElement === trigger ||
+                                document.activeElement === document.body
+                              )
+                                listFocusTarget()?.focus();
+                              setMarked([]);
+                            },
+                            notify,
+                            t,
+                          });
+                        }}
+                      >
+                        {t('visual.moveToday')}
+                      </Button>
+                    )}
+                  </div>
+                  <ul hidden={folded.includes(group.heading)} aria-busy={refreshing}>
                     {tasks.map((row, index) => {
                       const source = lists.find((list) => list.id === row.listId);
                       const moveGroup = marked.includes(row.id)
                         ? visibleRows.filter((r) => marked.includes(r.id))
                         : [row];
+                      const due = relativeDue(row, profile, t, now);
+                      const hasDue = !!(row.rrule || row.reminders.length || row.dueDate);
                       const parent = 'parent' in row ? (row as ViewTaskDto).parent : null;
                       return (
                         <li
@@ -847,7 +937,15 @@ export function TaskList({
                           key={row.id}
                         >
                           <Checkbox
-                            className="size-6 border-muted-foreground"
+                            className={
+                              'size-6 shrink-0 ' +
+                              {
+                                0: 'border-muted-foreground',
+                                1: 'border-primary',
+                                3: 'border-warning',
+                                5: 'border-destructive',
+                              }[row.priority]
+                            }
                             id={'complete-' + row.id}
                             checked={false}
                             aria-label={t('shell.complete', { title: row.title })}
@@ -858,96 +956,128 @@ export function TaskList({
                           />
                           <Button
                             variant="ghost"
-                            className="h-auto min-w-0 flex-1 justify-between px-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
+                            className="h-auto min-w-0 flex-1 justify-between max-sm:flex-col max-sm:items-start px-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
                             id={'task-' + row.id}
-                            aria-description={
-                              marked.includes(row.id) ? t('order.marked') : undefined
-                            }
+                            aria-describedby={[
+                              'task-meta-' + row.id,
+                              hasDue && 'task-due-' + row.id,
+                              marked.includes(row.id) && 'task-marked-' + row.id,
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
                             aria-current={selected === row.id ? true : undefined}
                             onKeyDown={(event) => {
                               const delta =
                                 event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
                               if (!delta || event.altKey) return;
                               event.preventDefault();
-                              const next =
-                                visibleRows[
-                                  visibleRows.findIndex((task) => task.id === row.id) + delta
-                                ];
-                              if (next) document.getElementById('task-' + next.id)?.focus();
+                              const buttons = Array.from(
+                                main.current?.querySelectorAll<HTMLButtonElement>(
+                                  'ul:not([hidden]) [data-task-title]',
+                                ) ?? [],
+                              );
+                              buttons[buttons.indexOf(event.currentTarget) + delta]?.focus();
                             }}
+                            aria-label={row.title}
                             data-task-title
                             onClick={() => select(row.id)}
                           >
                             <span>
-                              {row.title}
-                              {view && (
-                                <small className="block text-muted-foreground">
-                                  <span
-                                    className="mr-1 inline-block size-2 rounded-full border"
-                                    style={{ backgroundColor: source?.color ?? undefined }}
+                              <span>{row.title}</span>
+                              <small
+                                id={'task-meta-' + row.id}
+                                className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground"
+                              >
+                                <span>
+                                  <i
+                                    className="mr-1 inline-block size-2 rounded-full"
+                                    style={{
+                                      backgroundColor: source?.color ?? 'var(--muted-foreground)',
+                                    }}
                                   />
                                   {source?.name}
-                                  {parent && (
-                                    <span className="block">
-                                      {t('views.parent', { title: parent.title })}
-                                    </span>
-                                  )}
-                                </small>
-                              )}
-                            </span>
-                            {row.dueDate && (
-                              <small className="shrink-0 text-muted-foreground">
-                                <time
-                                  dateTime={
-                                    row.dueAt ??
-                                    (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
-                                  }
-                                >
-                                  {dueLabel(row, profile, t)}
-                                </time>
+                                </span>
+                                {!!row.subtasks.length && (
+                                  <span>
+                                    <span aria-hidden="true">↳ </span>
+                                    <span className="sr-only">{t('detail.subtasks')} </span>
+                                    {
+                                      row.subtasks.filter((child) => child.status === 'completed')
+                                        .length
+                                    }
+                                    /{row.subtasks.length}
+                                  </span>
+                                )}
+                                {!!row.checklist.length && (
+                                  <span>
+                                    <span aria-hidden="true">☑ </span>
+                                    <span className="sr-only">{t('detail.checklist')} </span>
+                                    {row.checklist.filter((item) => item.checked).length}/
+                                    {row.checklist.length}
+                                  </span>
+                                )}
+                                {row.tagIds.map((id) => {
+                                  const tag = tags.find((tag) => tag.id === id);
+                                  return (
+                                    tag && (
+                                      <span key={id} className="rounded bg-muted px-1.5">
+                                        # {tag.name}
+                                      </span>
+                                    )
+                                  );
+                                })}
+                                {parent && (
+                                  <span>
+                                    <span aria-hidden="true">↳ </span>
+                                    <span>{t('views.parent', { title: parent.title })}</span>
+                                  </span>
+                                )}
                               </small>
+                            </span>
+                            {hasDue && (
+                              <small
+                                id={'task-due-' + row.id}
+                                className="flex items-center gap-1 text-muted-foreground"
+                              >
+                                {row.rrule && (
+                                  <>
+                                    <Repeat2 aria-hidden="true" />
+                                    <span className="sr-only">{t('detail.recurrence')}</span>{' '}
+                                  </>
+                                )}
+                                {!!row.reminders.length && (
+                                  <>
+                                    <Bell aria-hidden="true" />
+                                    <span className="sr-only">{t('detail.reminders')}</span>{' '}
+                                  </>
+                                )}
+                                {row.dueDate && (
+                                  <time
+                                    className={due.overdue ? 'text-destructive' : undefined}
+                                    dateTime={
+                                      row.dueAt ??
+                                      (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
+                                    }
+                                  >
+                                    {due.label}
+                                  </time>
+                                )}
+                              </small>
+                            )}
+                            {marked.includes(row.id) && (
+                              <span hidden id={'task-marked-' + row.id}>
+                                {t('order.marked')}
+                              </span>
                             )}
                           </Button>
                           {menuButton(row)}
-                          {!row.parentId && (
-                            <OrderMenu
-                              name={row.title}
-                              index={index}
-                              count={tasks.length}
-                              enabled={manual && !busy}
-                              move={order.move}
-                            >
-                              <NativeSelect
-                                aria-label={t('order.destination', { name: row.title })}
-                                disabled={busy}
-                                value=""
-                                onChange={(event) => {
-                                  const dest = lists.find((l) => l.id === event.target.value);
-                                  if (dest) {
-                                    const menu = event.currentTarget.closest('details')!;
-                                    menu.open = false;
-                                    menu.querySelector('summary')?.focus();
-                                    focusAfterRowMove(row.id);
-                                    moveTasks(moveGroup, dest);
-                                  }
-                                }}
-                              >
-                                <option value="">{t('org.move')}</option>
-                                {lists
-                                  .filter((l) => canMoveToList(moveGroup, l))
-                                  .map((l) => (
-                                    <option key={l.id} value={l.id}>
-                                      {l.name}
-                                    </option>
-                                  ))}
-                              </NativeSelect>
-                            </OrderMenu>
-                          )}
                         </li>
                       );
                     })}
                   </ul>
-                  {view && !tasks.length && <p>{t('views.nothing')}</p>}
+                  {view && !folded.includes(group.heading) && !tasks.length && (
+                    <p>{t('views.nothing')}</p>
+                  )}
                 </section>
               );
             })}
@@ -972,6 +1102,24 @@ export function TaskList({
       {renderList()}
       {menu && (
         <TaskActions
+          clock={clock}
+          orderOptions={
+            !menu.bulk && !search && !completedView && !menu.rows[0]!.parentId
+              ? {
+                  manual,
+                  index: visibleRows.findIndex((row) => row.id === menu.rows[0]!.id),
+                  count: visibleRows.length,
+                  group: marked.includes(menu.rows[0]!.id)
+                    ? visibleRows.filter((row) => marked.includes(row.id))
+                    : menu.rows,
+                  reorder: (from, to) => order.move(from, to, menu.anchor.trigger),
+                  move: (group, dest) => {
+                    focusAfterRowMove(menu.rows[0]!.id);
+                    moveTasks(group, dest);
+                  },
+                }
+              : undefined
+          }
           state={menu}
           completedView={completedView}
           close={() => setMenu(undefined)}

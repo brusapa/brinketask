@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { preview } from 'vite';
 import { join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
-import { auditResponse } from '../src/audit-fixture.test-data.ts';
+import { auditInstant, auditResponse } from '../src/audit-fixture.test-data.ts';
 
 const dist = join(import.meta.dirname, '../dist');
 
@@ -26,9 +26,14 @@ try {
       const page = await browser.newPage({
         viewport: { width, height: 900 },
         colorScheme: theme,
-        timezoneId: 'Europe/Paris',
+        timezoneId: 'Europe/Madrid',
         serviceWorkers: 'block',
       });
+      await page.clock.setFixedTime(auditInstant);
+      await page.addInitScript((instant) => {
+        if (globalThis.Temporal)
+          globalThis.Temporal.Now.instant = () => globalThis.Temporal.Instant.from(instant);
+      }, auditInstant);
       let state = 'ready';
       await page.route('**/*', async (route) => {
         const path = new URL(route.request().url()).pathname;
@@ -103,11 +108,11 @@ try {
           ),
         });
       await page.keyboard.press('Escape');
-      const orderOptions = page.getByLabel('Options for Review draft', { exact: true });
+      const orderOptions = page.getByLabel('Task actions for Review draft', { exact: true });
       await orderOptions.click();
-      await expect(button('Move down')).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: 'Move down' })).toBeVisible();
       await audit('Task order options');
-      await orderOptions.press('Escape');
+      await page.keyboard.press('Escape');
       await page.getByRole('checkbox', { name: 'Complete Review draft' }).focus();
       await page.keyboard.press('Tab');
       await expect(row).toBeFocused();
@@ -133,7 +138,7 @@ try {
       const parts = page.locator('.detail');
       const itemOptions = parts.getByLabel('Options for Send notes');
       await expect(parts.getByRole('checkbox', { name: 'Review outline' })).toBeVisible();
-      await expect(parts.locator('time')).toHaveAttribute('datetime', '2027-02-09T09:30:00');
+      await expect(parts.locator('time')).toHaveAttribute('datetime', '2026-01-02T14:30:00');
       if (process.env.PARTS_SCREENSHOTS && width === 1280)
         await parts.screenshot({
           path: join(
@@ -156,7 +161,7 @@ try {
       await button('Add reminder').click();
       // The recurrence fieldset leaves the least width for the seven day columns.
       await page.setViewportSize({ width: width === 390 ? 320 : 761, height: 900 });
-      await page.getByRole('combobox', { name: /^Repeat\b/ }).selectOption('daily');
+      await page.getByRole('combobox', { name: /^Repeat\b(?! from)/ }).selectOption('daily');
       await page.getByRole('combobox', { name: /^Ends\b/ }).selectOption('until');
       const calendar = button('Choose End date');
       await calendar.click();
@@ -205,7 +210,7 @@ try {
       const search = page.getByRole('searchbox');
       await expect(search).toBeFocused();
       await search.fill('draft');
-      const match = page.getByRole('dialog').getByRole('button', { name: /Review draft Roadmap/ });
+      const match = page.getByRole('dialog').getByRole('button', { name: /Review draft Inbox/ });
       await expect(match).toBeVisible();
       await audit('Search results');
       await match.press('Shift+F10');
@@ -252,14 +257,40 @@ try {
         await page.keyboard.press('Escape');
         await expect(options).toBeFocused();
       }
-      const appearance = page.getByLabel('Appearance');
+      const searchField = page.getByRole('textbox', { name: 'Search tasks' });
+      assert.equal(
+        await searchField.evaluate((el) => getComputedStyle(el).textAlign === 'center'),
+        false,
+      );
+      const settings = button('Settings');
+      assert.ok(
+        await settings.evaluate(
+          (el) => el.querySelector('svg') && el.parentElement.querySelector('small'),
+        ),
+      );
+      if (width === 1280) {
+        const edges = await settings.evaluate((gear) => {
+          const footer = gear.closest('footer');
+          const right = (el) => el.getBoundingClientRect().right;
+          return {
+            sidebar: right(footer.closest('.sidebar')),
+            controls: [footer, ...footer.querySelectorAll('button')].map(right),
+          };
+        });
+        for (const edge of edges.controls)
+          assert.ok(
+            edge <= edges.sidebar,
+            `Footer edge ${edge} exceeds sidebar edge ${edges.sidebar}`,
+          );
+      }
+      const appearance = page.getByRole('group', { name: 'Appearance' });
       const opposite = theme === 'dark' ? 'light' : 'dark';
-      await appearance.selectOption(opposite);
+      await appearance.getByRole('button', { name: opposite, exact: false }).click();
       assert.equal(
         await page.locator('html').evaluate((el) => el.classList.contains('dark')),
         opposite === 'dark',
       );
-      await appearance.selectOption('system');
+      await appearance.getByRole('button', { name: 'System' }).click();
       assert.equal(
         await page.locator('html').evaluate((el) => el.classList.contains('dark')),
         theme === 'dark',
@@ -267,21 +298,59 @@ try {
       for (const [view, marker] of [
         ['Today', 'Overdue'],
         ['Tomorrow', 'Tomorrow draft'],
-        ['Next 7 Days', 'Thursday, 01/01/2026'],
-        ['Completed', 'Finished draft'],
-        ['Roadmap', 'Review draft'],
+        ['Next 7 Days', 'Friday, 02/01/2026'],
+        ['Completed', 'Proofread draft'],
+        ['Roadmap', 'No open tasks in this list.'],
         ['Planning', 'Planning'],
         ['Settings', 'Subscribed devices'],
       ]) {
         await nav();
         await button(view).click();
         await expect(
-          view === 'Next 7 Days'
-            ? page.getByRole('heading', { name: marker })
+          view === 'Next 7 Days' || view === 'Today'
+            ? page.getByRole('heading', { name: new RegExp(marker) })
             : view === 'Tomorrow'
               ? page.getByRole('checkbox', { name: 'Complete ' + marker })
               : page.getByRole('main').getByText(marker, { exact: true }),
         ).toBeVisible();
+        if (view === 'Today') {
+          const rows = page.locator('.task-list li');
+          await expect(rows).toHaveCount(3);
+          await expect(
+            rows.getByRole('button', { name: 'Review outline', exact: true }),
+          ).toHaveAccessibleDescription(/Reminders Today, 14:30/);
+          const columns = await rows.evaluateAll((items) =>
+            items.map((item) => {
+              const actions = item.querySelectorAll('[aria-haspopup=menu],summary');
+              const date = item.querySelector('time').getBoundingClientRect();
+              return {
+                buttons: actions.length,
+                menu: actions[0].getBoundingClientRect().right,
+                date: date.right,
+              };
+            }),
+          );
+          for (const column of columns) {
+            assert.equal(column.buttons, 1);
+            assert.equal(column.menu, columns[0].menu);
+            if (width === 1280) assert.equal(column.date, columns[0].date);
+          }
+          if (process.env.LISTS_SCREENSHOTS && (width === 1280 || theme === 'light')) {
+            if (width === 1280) {
+              await row.click();
+              await expect(parts.getByLabel('Title', { exact: true })).toHaveValue('Review draft');
+            }
+            await page.screenshot({
+              path: join(
+                import.meta.dirname,
+                '../../../design/shots/impl/lists-after-' +
+                  (width === 1280 ? theme : 'mobile') +
+                  '.png',
+              ),
+            });
+            if (width === 1280) await page.keyboard.press('Escape');
+          }
+        }
         if (view === 'Planning') await expect(row).toBeVisible();
         await audit(view);
         if (view === 'Settings' && width === 1280 && process.env.PREFS_SCREENSHOTS)

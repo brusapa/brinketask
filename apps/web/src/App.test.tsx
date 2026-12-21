@@ -66,7 +66,8 @@ describe('App', () => {
 
     await renderApp();
 
-    expect(await screen.findByText('Signed in as Alice Test')).toBeInTheDocument();
+    expect(await screen.findByText('Alice Test')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByRole('link', { name: 'Sign in' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
@@ -78,13 +79,13 @@ describe('App', () => {
   it('falls back to the email when there is no display name', async () => {
     mockSignedIn({ ...alice, displayName: null });
     await renderApp();
-    expect(await screen.findByText('Signed in as alice@example.com')).toBeInTheDocument();
+    expect(await screen.findByText('alice@example.com')).toBeInTheDocument();
   });
 
   it('accepts a server-returned timeZone string without browser ICU re-validation', async () => {
     mockSignedIn({ ...alice, timeZone: 'Future/New_Zone' });
     await renderApp();
-    expect(await screen.findByText('Signed in as Alice Test')).toBeInTheDocument();
+    expect(await screen.findByText('Alice Test')).toBeInTheDocument();
   });
 
   it('shows an error when the server is unreachable', async () => {

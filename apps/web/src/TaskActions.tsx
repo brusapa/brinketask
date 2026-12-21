@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Flag } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { ListDto, Me, TagDto, TaskDto, UpdateTaskInput } from '@brinketask/core';
+import type { ListDto, Me, TagDto, TaskDto } from '@brinketask/core';
 import { canMoveToList } from './task-order';
 import { ActionMenu, type MenuAnchor, type MenuItem } from './ActionMenu';
 import { CalendarField } from './CalendarField';
@@ -11,38 +11,12 @@ import { Button } from './components/ui/button';
 import type { Notice } from './Notices';
 import * as api from './api/tasks';
 
-type Undo = () => Promise<unknown>;
-type Operation = (row: TaskDto) => Promise<Undo>;
-type Patch = Omit<UpdateTaskInput, 'version'>;
-
-async function collectBatch<T>(work: (() => Promise<T>)[]) {
-  const values: T[] = [];
-  let failed = 0;
-  let conflict = false;
-  // Serialize parent/child mutations and keep processing independent conflicts.
-  for (const apply of work) {
-    try {
-      values.push(await apply());
-    } catch (error) {
-      if (error instanceof api.ApiError && error.kind === 'unauthenticated') throw error;
-      conflict ||= error instanceof api.ApiError && error.kind === 'version_conflict';
-      failed++;
-    }
-  }
-  return { values, failed, conflict };
-}
-
-function edit(make: (row: TaskDto) => [Patch, Patch]): Operation {
-  return async (row) => {
-    const [change, restore] = make(row);
-    const saved = await api.patch(row.id, { ...change, version: row.version });
-    return () => api.patch(row.id, { ...restore, version: saved.version });
-  };
-}
+import { edit, setDueDay, runTaskBatch, type Operation } from './task-batch';
 
 export type TaskMenuState = { rows: TaskDto[]; anchor: MenuAnchor; bulk: boolean };
 export function TaskActions({
   state,
+  orderOptions,
   completedView,
   clock = Temporal.Now.instant,
   close,
@@ -55,6 +29,16 @@ export function TaskActions({
   addChild,
   complete,
 }: {
+  orderOptions?:
+    | {
+        manual: boolean;
+        index: number;
+        count: number;
+        group: TaskDto[];
+        reorder: (from: number, to: number) => void;
+        move: (group: TaskDto[], dest: ListDto) => void;
+      }
+    | undefined;
   state: TaskMenuState;
   completedView: boolean;
   clock?: () => Temporal.Instant;
@@ -77,42 +61,12 @@ export function TaskActions({
   const completedRows = rows.filter((task) => task.status === 'completed');
   function batch(operation: Operation, targets = rows) {
     close();
-    void run(async () => {
-      const result = await collectBatch(targets.map((task) => () => operation(task)));
-      changed();
-      const summary = (success: number, failed: number, conflict: boolean, undo = false) =>
-        t(rows.length === 1 ? 'menu.single' : 'menu.summary', {
-          success,
-          failed,
-          undo: String(undo),
-        }) + (conflict ? ' ' + t('errors.version_conflict') : '');
-      notify({
-        text: summary(result.values.length, result.failed, result.conflict),
-        error: !!result.failed,
-        duration: 10000,
-        ...(result.values.length && {
-          undo: () =>
-            void run(async () => {
-              const undone = await collectBatch(result.values.slice().reverse());
-              changed();
-              notify({
-                text: summary(undone.values.length, undone.failed, undone.conflict, true),
-                error: !!undone.failed,
-                duration: 5000,
-              });
-            }),
-        }),
-      });
-    });
+    runTaskBatch(operation, targets, { run, changed, notify, t }, rows.length);
   }
   function date(value: string | null) {
+    if (value) return batch(setDueDay(value));
     batch(
       edit((task) => {
-        if (value)
-          return [
-            { dueDate: value, dateKind: task.dateKind === 'none' ? 'allday' : task.dateKind },
-            { dueDate: task.dueDate, dateKind: task.dateKind },
-          ];
         return [
           { dateKind: 'none', rrule: null, repeatFrom: null },
           {
@@ -155,6 +109,29 @@ export function TaskActions({
     days: (firstWeekday(profile.weekStart) - today.dayOfWeek + 7) % 7 || 7,
   });
   const selectedIds = new Set(rows.map((task) => task.id));
+  const rowOptions: MenuItem[] = orderOptions
+    ? [
+        ...[-1, 1].map((delta) => ({
+          label: t(delta < 0 ? 'org.up' : 'org.down'),
+          disabled:
+            !orderOptions.manual ||
+            orderOptions.index + delta < 0 ||
+            orderOptions.index + delta >= orderOptions.count,
+          action: () => orderOptions.reorder(orderOptions.index, orderOptions.index + delta),
+        })),
+        {
+          key: 'move',
+          label: t(orderOptions.group.length > 1 ? 'visual.moveMarked' : 'org.move'),
+          disabled: !lists.some((dest) => canMoveToList(orderOptions.group, dest)),
+          children: lists
+            .filter((dest) => canMoveToList(orderOptions.group, dest))
+            .map((dest) => ({
+              label: dest.name,
+              action: () => orderOptions.move(orderOptions.group, dest),
+            })),
+        },
+      ]
+    : [];
   const items: MenuItem[] = [
     {
       key: 'date',
@@ -193,20 +170,28 @@ export function TaskActions({
         action: () => batch(edit((task) => [{ priority }, { priority: task.priority }])),
       })),
     },
-    {
-      key: 'move',
-      label: t('org.move'),
-      disabled: !lists.some((list) => canMoveToList(rows, list)),
-      children: lists.map((list) => ({
-        label: list.name,
-        disabled: !canMoveToList(rows, list),
-        action: () =>
-          batch(
-            edit((task) => [{ listId: list.id }, { listId: task.listId, sortKey: task.sortKey }]),
-            rows.filter((task) => task.listId !== list.id),
-          ),
-      })),
-    },
+    ...(!rowOptions.length
+      ? [
+          {
+            key: 'move',
+            label: t('org.move'),
+            disabled: !lists.some((list) => canMoveToList(rows, list)),
+            children: lists.map((list) => ({
+              label: list.name,
+              disabled: !canMoveToList(rows, list),
+              action: () =>
+                batch(
+                  edit((task) => [
+                    { listId: list.id },
+                    { listId: task.listId, sortKey: task.sortKey },
+                  ]),
+                  rows.filter((task) => task.listId !== list.id),
+                ),
+            })),
+          },
+        ]
+      : []),
+    ...rowOptions,
     {
       key: 'tags',
       label: t('org.tags'),

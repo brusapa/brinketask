@@ -142,8 +142,8 @@ test('reorders with the pointer, moves to Inbox, restores position and focuses Q
       await button('Reading').click();
       await expect(button(titles[1]!)).toHaveCount(2);
       if (process.env.TASK_ORDER_SCREENSHOTS) {
-        await page.getByLabel('Options for Check references').first().click();
-        await expect(button('Move down')).toBeVisible();
+        await page.getByLabel('Task actions for Check references').first().click();
+        await expect(page.getByRole('menuitem', { name: 'Move down' })).toBeVisible();
         for (const theme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme: theme });
           await expect
