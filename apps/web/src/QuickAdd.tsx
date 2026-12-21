@@ -139,10 +139,14 @@ export function QuickAdd({
       <div className="mt-2 flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span>{t('visual.supports')}</span>
         <span className="flex flex-wrap gap-x-2 max-sm:hidden">
-          {(['new', 'search', 'select', 'reorder'] as const).map((action) => (
-            <span key={action}>
-              <kbd className="rounded border bg-muted px-1">{t(`shortcutKeys.${action}`)}</kbd>{' '}
-              {t(`shortcutLabels.${action}`)}
+          {[
+            [t('shortcutKeys.new'), t('shortcutLabels.new')],
+            [t('shortcutKeys.search'), t('shortcutLabels.search')],
+            [t('shortcutKeys.select'), t('shortcutLabels.select')],
+            [t('shortcutKeys.reorder'), t('shortcutLabels.reorder')],
+          ].map(([key, label]) => (
+            <span key={key}>
+              <kbd className="rounded border bg-muted px-1">{key}</kbd> {label}
             </span>
           ))}
         </span>
