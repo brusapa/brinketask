@@ -5,10 +5,11 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { initI18n } from './i18n';
-import { auditResponse } from './audit-fixture.test-data';
+import { auditInstant, auditResponse } from './audit-fixture.test-data';
 import { reportFixture } from './notification-report.test-data';
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.documentElement.classList.remove('dark');
   history.replaceState(null, '', '/');
@@ -31,9 +32,9 @@ for (const theme of ['light', 'dark']) {
     ['Search tasks', 'Proofread draft'],
     ['Today', 'Overdue'],
     ['Tomorrow', 'Tomorrow draft'],
-    ['Next 7 Days', 'Thursday, 01/01/2026'],
-    ['Completed', 'Finished draft'],
-    ['Roadmap', 'Review draft'],
+    ['Next 7 Days', 'Friday, 02/01/2026'],
+    ['Completed', 'Proofread draft'],
+    ['Roadmap', 'No open tasks in this list.'],
     ['Planning', 'Planning'],
     ['Settings', 'Notifications'],
     ['detail', 'Add reminder'],
@@ -46,6 +47,7 @@ for (const theme of ['light', 'dark']) {
   ])(
     `${theme} %s`,
     async (view, marker) => {
+      vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.from(auditInstant));
       const detail = view === 'detail' || view === 'mobile detail';
       vi.stubGlobal('matchMedia', (query: string) => ({
         matches:
