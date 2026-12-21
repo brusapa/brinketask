@@ -40,6 +40,7 @@ let
         nativeBuildInputs = [ python3 ];
       }
       ''
+        python3 -I ${./extract-guide-blocks.py} --self-test
         python3 -I ${./extract-guide-blocks.py} ${../../docs/deployment.md} $out
       '';
 
