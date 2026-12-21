@@ -4,6 +4,7 @@ import {
   compareTasksForSort,
   completedItemResponseSchema,
   completedViewResponseSchema,
+  countsResponseSchema,
   getNext7DaysDates,
   getProfileToday,
   isCivilDayInNext7Days,
@@ -683,5 +684,67 @@ describe('smart-list Zod schemas', () => {
       items: [completedItem],
       nextCursor: 'abc',
     });
+  });
+
+  it('validates countsResponseSchema and rejects negative, non-integer, non-UUID, or extra fields', () => {
+    const listId = '01950000-0000-7000-8000-000000000010';
+    const tagId = '01950000-0000-7000-8000-000000000020';
+    const valid = {
+      smart: { today: 3, tomorrow: 1, next7: 5, inbox: 2 },
+      lists: { [listId]: 2 },
+      tags: { [tagId]: 0 },
+    };
+    expect(countsResponseSchema.parse(valid)).toEqual(valid);
+    expect(
+      countsResponseSchema.parse({
+        smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
+        lists: {},
+        tags: {},
+      }),
+    ).toEqual({
+      smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
+      lists: {},
+      tags: {},
+    });
+
+    const extraTop = countsResponseSchema.safeParse({ ...valid, extra: 1 });
+    expect(extraTop.success).toBe(false);
+    if (!extraTop.success) {
+      expect(extraTop.error.issues[0]?.message).toBe('unknown_field');
+    }
+
+    const extraSmart = countsResponseSchema.safeParse({
+      ...valid,
+      smart: { ...valid.smart, completed: 4 },
+    });
+    expect(extraSmart.success).toBe(false);
+    if (!extraSmart.success) {
+      expect(extraSmart.error.issues[0]?.message).toBe('unknown_field');
+    }
+
+    expect(
+      countsResponseSchema.safeParse({
+        ...valid,
+        smart: { ...valid.smart, today: -1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      countsResponseSchema.safeParse({
+        ...valid,
+        lists: { [listId]: 1.5 },
+      }).success,
+    ).toBe(false);
+    expect(
+      countsResponseSchema.safeParse({
+        ...valid,
+        lists: { 'not-a-uuid': 1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      countsResponseSchema.safeParse({
+        ...valid,
+        tags: { 'not-a-uuid': 0 },
+      }).success,
+    ).toBe(false);
   });
 });

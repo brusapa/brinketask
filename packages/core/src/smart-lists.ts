@@ -387,3 +387,26 @@ export const completedViewResponseSchema = z.strictObject(
   { error: strictObjectError('invalid_completed_view') },
 );
 export type CompletedViewResponse = z.infer<typeof completedViewResponseSchema>;
+
+const nonNegativeCountSchema = z.number().int().min(0);
+
+export const smartCountsSchema = z.strictObject(
+  {
+    today: nonNegativeCountSchema,
+    tomorrow: nonNegativeCountSchema,
+    next7: nonNegativeCountSchema,
+    inbox: nonNegativeCountSchema,
+  },
+  { error: strictObjectError('invalid_smart_counts') },
+);
+export type SmartCountsDto = z.infer<typeof smartCountsSchema>;
+
+export const countsResponseSchema = z.strictObject(
+  {
+    smart: smartCountsSchema,
+    lists: z.record(z.uuid(), nonNegativeCountSchema),
+    tags: z.record(z.uuid(), nonNegativeCountSchema),
+  },
+  { error: strictObjectError('invalid_counts_response') },
+);
+export type CountsResponse = z.infer<typeof countsResponseSchema>;
