@@ -1,4 +1,4 @@
-import type { TaskDto, UpdateTaskInput } from '@brinketask/core';
+import { computeReminderFireAt, type TaskDto, type UpdateTaskInput } from '@brinketask/core';
 import type { Notice } from './Notices';
 import * as api from './api/tasks';
 type Undo = () => Promise<unknown>;
@@ -80,4 +80,55 @@ export function setDueDay(value: string) {
     { dueDate: value, dateKind: task.dateKind === 'none' ? 'allday' : task.dateKind },
     { dueDate: task.dueDate, dateKind: task.dateKind },
   ]);
+}
+
+export function moveToToday(today: Temporal.PlainDate, profileZone: string) {
+  return edit((task) => {
+    const change: Patch = {
+      dateKind: 'allday',
+      dueDate: today.toString(),
+      dueTime: null,
+      timeZone: null,
+    };
+    const restore: Patch = {
+      dateKind: task.dateKind,
+      dueDate: task.dueDate,
+      dueTime: task.dueTime,
+      timeZone: task.timeZone,
+    };
+    if (task.dateKind === 'datetime' && task.reminders.length) {
+      // All-day tasks require wall-clock reminders. Keep each reminder's local time
+      // and number of civil days before the due day, including for pinned tasks.
+      const occurrence = {
+        dateKind: 'datetime' as const,
+        dueDate: Temporal.PlainDate.from(task.dueDate!),
+        dueTime: Temporal.PlainTime.from(task.dueTime!),
+        timeZone: task.timeZone,
+      };
+      const context = { userTimeZone: profileZone };
+      const dueDay = computeReminderFireAt(
+        occurrence,
+        { kind: 'offset', offsetMinutes: 0 },
+        context,
+      )
+        .toZonedDateTimeISO(profileZone)
+        .toPlainDate();
+      const offsets = task.reminders.map((r) => ({
+        kind: 'offset' as const,
+        offsetMinutes: r.offsetMinutes!,
+      }));
+      change.reminders = offsets.map((offset) => {
+        const local = computeReminderFireAt(occurrence, offset, context).toZonedDateTimeISO(
+          profileZone,
+        );
+        return {
+          kind: 'allday',
+          daysBefore: local.toPlainDate().until(dueDay).days,
+          atTime: local.toPlainTime().toString(),
+        };
+      });
+      restore.reminders = offsets;
+    }
+    return [change, restore];
+  });
 }

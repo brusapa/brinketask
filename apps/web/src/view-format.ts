@@ -11,6 +11,12 @@ export function dateLabel(date: Temporal.PlainDate, format: string) {
   if (format === 'yyyy-MM-dd') return date.toString();
   return format === 'MM/dd/yyyy' ? [month, day, year].join('/') : [day, month, year].join('/');
 }
+export function dayHeading(date: Temporal.PlainDate, profile: Me, t: TFunction) {
+  return t('views.weekdayDate', {
+    weekday: date.toLocaleString(profile.locale, { weekday: 'long' }),
+    date: dateLabel(date, profile.dateFormat),
+  });
+}
 export function timeLabel(time: Temporal.PlainTime, profile: Me) {
   return time.toLocaleString(profile.locale, {
     hour: '2-digit',

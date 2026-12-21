@@ -1,5 +1,5 @@
 import { Completed } from './Completed';
-import { setDueDay, runTaskBatch } from './task-batch';
+import { moveToToday, runTaskBatch } from './task-batch';
 import { TaskActions, type TaskMenuState } from './TaskActions';
 
 import { readBrowserPreference, writeBrowserPreference } from './browser-preferences';
@@ -15,6 +15,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { Bell, ChevronRight, Ellipsis, Repeat2 } from 'lucide-react';
 import {
+  classifyTaskForSmartList,
   sortTasksForView,
   type FolderDto,
   type ListDto,
@@ -32,7 +33,7 @@ import { TaskComposer } from './QuickAdd';
 import { NativeSelect } from '@/components/ui/native-select';
 import * as api from './api/tasks';
 import { sections, type OpenView } from './api/views';
-import { dateLabel, dueLabel, relativeDue } from './view-format';
+import { dateLabel, dayHeading, dueLabel, relativeDue } from './view-format';
 import type { SnoozedFirings } from './Snooze';
 import { Search } from './Search';
 import { Detail } from './Detail';
@@ -51,6 +52,7 @@ const isMobile = () => window.matchMedia(mobileQuery).matches;
 export function TaskList({
   list,
   countsChanged,
+  clock = Temporal.Now.instant,
   completedView = false,
   search = false,
   initialQuery,
@@ -67,6 +69,7 @@ export function TaskList({
   onExpired,
   profile,
 }: {
+  clock?: () => Temporal.Instant;
   countsChanged?: () => void;
   profile: Me;
   completedView?: boolean;
@@ -87,7 +90,18 @@ export function TaskList({
 }) {
   const { t } = useTranslation();
   const [folded, setFolded] = useState<string[]>([]);
-  const now = Temporal.Now.instant();
+  const [now, setNow] = useState(clock);
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') setNow(clock());
+    };
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [clock]);
   const today = now.toZonedDateTimeISO(profile.timeZone).toPlainDate();
   const sortKey = 'brinketask.sort.' + profile.id + '.' + (view ?? list.id);
   const [sort, setSort] = useState<TaskSortMode>(() => {
@@ -706,16 +720,11 @@ export function TaskList({
       });
     }, task.id);
   }
-  function dayHeading(date: Temporal.PlainDate) {
-    return t('views.weekdayDate', {
-      weekday: date.toLocaleString(profile.locale, { weekday: 'long' }),
-      date: dateLabel(date, profile.dateFormat),
-    });
-  }
   function renderList() {
     if (completedView)
       return (
         <Completed
+          today={today}
           key={historyGeneration}
           notice={zoneNotice}
           revision={revision}
@@ -759,7 +768,7 @@ export function TaskList({
             <h1 id="list-heading" tabIndex={-1}>
               {heading}
             </h1>
-            <p className="text-sm text-muted-foreground">{dayHeading(today)}</p>
+            <p className="text-sm text-muted-foreground">{dayHeading(today, profile, t)}</p>
           </div>
           <label className="my-3 flex items-center gap-2">
             {t('views.sort')}
@@ -788,6 +797,7 @@ export function TaskList({
         {selectionBar(visibleRows)}
         {!manual && <p className="text-sm text-muted-foreground">{t('order.manual')}</p>}
         <TaskComposer
+          clock={clock}
           listId={(view && lists.find((l) => l.kind === 'inbox')?.id) || list.id}
           lists={lists}
           tags={tags}
@@ -817,6 +827,13 @@ export function TaskList({
                     (entry) => visibleRows.find((row) => row.id === entry.id) ?? [],
                   )
                 : group.tasks;
+              const movable =
+                group.heading === 'overdue'
+                  ? tasks.filter((task) => {
+                      const { civilDay } = classifyTaskForSmartList(task, profile.timeZone, now);
+                      return civilDay && Temporal.PlainDate.compare(civilDay, today) < 0;
+                    })
+                  : [];
               return (
                 <section key={group.heading} className="mb-5">
                   <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
@@ -844,7 +861,7 @@ export function TaskList({
                         {group.heading === 'today' || group.heading === 'overdue'
                           ? t(`views.${group.heading}`)
                           : group.heading
-                            ? dayHeading(Temporal.PlainDate.from(group.heading))
+                            ? dayHeading(Temporal.PlainDate.from(group.heading), profile, t)
                             : t('shell.count', { count: tasks.length })}
                         {group.heading === 'today' && (
                           <span>· {dateLabel(today, profile.dateFormat)}</span>
@@ -856,19 +873,29 @@ export function TaskList({
                         )}
                       </button>
                     </h2>
-                    {group.heading === 'overdue' && tasks.length > 0 && (
+                    {movable.length > 0 && (
                       <Button
                         size="sm"
                         variant="ghost"
-                        disabled={busy || refreshing}
-                        onClick={() =>
-                          runTaskBatch(setDueDay(today.toString()), tasks, {
+                        className="text-primary"
+                        disabled={busy}
+                        onClick={(event) => {
+                          const trigger = event.currentTarget;
+                          runTaskBatch(moveToToday(today, profile.timeZone), movable, {
                             run,
-                            changed: () => setMarked([]),
+                            changed: () => {
+                              moveFocus.current = listFocusTarget;
+                              if (
+                                document.activeElement === trigger ||
+                                document.activeElement === document.body
+                              )
+                                listFocusTarget()?.focus();
+                              setMarked([]);
+                            },
                             notify,
                             t,
-                          })
-                        }
+                          });
+                        }}
                       >
                         {t('visual.moveToday')}
                       </Button>
@@ -881,6 +908,7 @@ export function TaskList({
                         ? visibleRows.filter((r) => marked.includes(r.id))
                         : [row];
                       const due = relativeDue(row, profile, t, now);
+                      const hasDue = !!(row.rrule || row.reminders.length || row.dueDate);
                       const parent = 'parent' in row ? (row as ViewTaskDto).parent : null;
                       return (
                         <li
@@ -914,7 +942,7 @@ export function TaskList({
                               {
                                 0: 'border-muted-foreground',
                                 1: 'border-primary',
-                                3: 'border-orange-600',
+                                3: 'border-warning',
                                 5: 'border-destructive',
                               }[row.priority]
                             }
@@ -930,12 +958,13 @@ export function TaskList({
                             variant="ghost"
                             className="h-auto min-w-0 flex-1 justify-between max-sm:flex-col max-sm:items-start px-1 py-3 text-left whitespace-normal [overflow-wrap:anywhere]"
                             id={'task-' + row.id}
-                            aria-describedby={
-                              !view && !marked.includes(row.id) ? 'task-meta-' + row.id : undefined
-                            }
-                            aria-description={
-                              marked.includes(row.id) ? t('order.marked') : undefined
-                            }
+                            aria-describedby={[
+                              'task-meta-' + row.id,
+                              hasDue && 'task-due-' + row.id,
+                              marked.includes(row.id) && 'task-marked-' + row.id,
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
                             aria-current={selected === row.id ? true : undefined}
                             onKeyDown={(event) => {
                               const delta =
@@ -949,7 +978,7 @@ export function TaskList({
                               );
                               buttons[buttons.indexOf(event.currentTarget) + delta]?.focus();
                             }}
-                            aria-label={view ? undefined : row.title}
+                            aria-label={row.title}
                             data-task-title
                             onClick={() => select(row.id)}
                           >
@@ -969,8 +998,9 @@ export function TaskList({
                                   {source?.name}
                                 </span>
                                 {!!row.subtasks.length && (
-                                  <span title={t('detail.subtasks')}>
-                                    ↳{' '}
+                                  <span>
+                                    <span aria-hidden="true">↳ </span>
+                                    <span className="sr-only">{t('detail.subtasks')} </span>
                                     {
                                       row.subtasks.filter((child) => child.status === 'completed')
                                         .length
@@ -979,8 +1009,10 @@ export function TaskList({
                                   </span>
                                 )}
                                 {!!row.checklist.length && (
-                                  <span title={t('detail.checklist')}>
-                                    ☑ {row.checklist.filter((item) => item.checked).length}/
+                                  <span>
+                                    <span aria-hidden="true">☑ </span>
+                                    <span className="sr-only">{t('detail.checklist')} </span>
+                                    {row.checklist.filter((item) => item.checked).length}/
                                     {row.checklist.length}
                                   </span>
                                 )}
@@ -1002,37 +1034,41 @@ export function TaskList({
                                 )}
                               </small>
                             </span>
-                            <small
-                              className={
-                                'flex items-center gap-1 ' +
-                                (due.overdue ? 'text-destructive' : 'text-muted-foreground')
-                              }
-                            >
-                              {row.rrule && (
-                                <Repeat2
-                                  role="img"
-                                  aria-hidden={false}
-                                  aria-label={t('detail.recurrence')}
-                                />
-                              )}
-                              {!!row.reminders.length && (
-                                <Bell
-                                  role="img"
-                                  aria-hidden={false}
-                                  aria-label={t('detail.reminders')}
-                                />
-                              )}
-                              {row.dueDate && (
-                                <time
-                                  dateTime={
-                                    row.dueAt ??
-                                    (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
-                                  }
-                                >
-                                  {due.label}
-                                </time>
-                              )}
-                            </small>
+                            {hasDue && (
+                              <small
+                                id={'task-due-' + row.id}
+                                className="flex items-center gap-1 text-muted-foreground"
+                              >
+                                {row.rrule && (
+                                  <>
+                                    <Repeat2 aria-hidden="true" />
+                                    <span className="sr-only">{t('detail.recurrence')}</span>{' '}
+                                  </>
+                                )}
+                                {!!row.reminders.length && (
+                                  <>
+                                    <Bell aria-hidden="true" />
+                                    <span className="sr-only">{t('detail.reminders')}</span>{' '}
+                                  </>
+                                )}
+                                {row.dueDate && (
+                                  <time
+                                    className={due.overdue ? 'text-destructive' : undefined}
+                                    dateTime={
+                                      row.dueAt ??
+                                      (row.dueTime ? row.dueDate + 'T' + row.dueTime : row.dueDate)
+                                    }
+                                  >
+                                    {due.label}
+                                  </time>
+                                )}
+                              </small>
+                            )}
+                            {marked.includes(row.id) && (
+                              <span hidden id={'task-marked-' + row.id}>
+                                {t('order.marked')}
+                              </span>
+                            )}
                           </Button>
                           {menuButton(row)}
                         </li>
@@ -1066,6 +1102,7 @@ export function TaskList({
       {renderList()}
       {menu && (
         <TaskActions
+          clock={clock}
           orderOptions={
             !menu.bulk && !search && !completedView && !menu.rows[0]!.parentId
               ? {

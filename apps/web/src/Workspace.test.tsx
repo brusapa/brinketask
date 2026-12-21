@@ -13,6 +13,7 @@ import { reorderPlan } from './task-order';
 import { App } from './App';
 import { TaskActions } from './TaskActions';
 import { initI18n } from './i18n';
+import { relativeDue } from './view-format';
 import { emptyReport } from './notification-report.test-data';
 import { followSystemColorScheme } from './theme';
 import * as push from './push';
@@ -3139,7 +3140,7 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
     const title = screen.getByRole('button', { name: row.title });
     expect(title).not.toHaveAttribute('aria-pressed');
     fireEvent.click(title, { ctrlKey: true });
-    expect(title).toHaveAccessibleDescription('Selected');
+    expect(title).toHaveAccessibleDescription('Inbox Selected');
   }
   mutations.mockImplementation((path, _method, body) => {
     const row = stored.find((row) => path.endsWith(row.id))!;
@@ -3806,8 +3807,16 @@ it('collapses the overdue section and moves its tasks to the profile day with Un
   fireEvent.click(undo);
   await waitFor(() =>
     expect(mutations.mock.calls).toEqual([
-      [taskPath, 'PATCH', { version: 1, dueDate: '2026-01-01', dateKind: 'allday' }],
-      [taskPath, 'PATCH', { version: 2, dueDate: '2025-12-30', dateKind: 'allday' }],
+      [
+        taskPath,
+        'PATCH',
+        { version: 1, dueDate: '2026-01-01', dateKind: 'allday', dueTime: null, timeZone: null },
+      ],
+      [
+        taskPath,
+        'PATCH',
+        { version: 2, dueDate: '2025-12-30', dateKind: 'allday', dueTime: null, timeZone: null },
+      ],
     ]),
   );
 });
@@ -3861,4 +3870,147 @@ it('keeps one Appearance control in Settings and skips saving the current theme'
   clickButton('Settings');
   expect(screen.queryByRole('group', { name: 'Appearance' })).toBeNull();
   expect(screen.getByRole('combobox', { name: 'Appearance' })).toBeVisible();
+});
+
+it('describes the schedule and metadata of a dated Inbox row even while marked', async () => {
+  await workspace([{ ...repeating, reminders: [reminder] }]);
+  const button = screen.getByRole('button', { name: task.title });
+  expect(button).toHaveAccessibleDescription('Inbox Recurrence Reminders Today');
+  fireEvent.click(button, { ctrlKey: true });
+  expect(button).toHaveAccessibleDescription('Inbox Recurrence Reminders Today Selected');
+});
+
+it('moves prior profile days to all-day Today, skips elapsed times today and restores focus and schedules', async () => {
+  const now = Temporal.Instant.from('2026-01-02T12:00Z');
+  vi.mocked(Temporal.Now.instant).mockReturnValue(now);
+  // Jan 1 in Los Angeles is already Jan 2 in Madrid. Moving this row would be a no-op.
+  const elapsed = {
+    ...other,
+    parent: null,
+    dateKind: 'datetime',
+    dueDate: '2026-01-01',
+    dueTime: '23:30:00',
+    timeZone: 'America/Los_Angeles',
+    dueAt: '2026-01-02T07:30:00Z',
+  };
+  const late = {
+    ...elapsed,
+    id: taskId,
+    title: task.title,
+    dueDate: '2025-12-31',
+    dueAt: '2026-01-01T07:30:00Z',
+    reminders: [{ ...reminder, kind: 'offset', offsetMinutes: 10, daysBefore: null, atTime: null }],
+  };
+  const floating = {
+    ...late,
+    id: eventId,
+    title: 'Floating',
+    dueDate: '2026-01-01',
+    dueTime: '09:30:00',
+    dueAt: null,
+    timeZone: null,
+    reminders: [],
+  };
+  const moved = { dateKind: 'allday', dueDate: '2026-01-02', timeZone: null, dueTime: null };
+  let saved = false;
+  await workspace([], undefined, false, (path) => {
+    if (path === '/api/v1/me') return madridProfile();
+    if (path === todayPath)
+      return Response.json({
+        overdue: saved ? [elapsed] : [elapsed, late, floating],
+        today: saved
+          ? [late, floating].map((row) => ({ ...row, ...moved, dueAt: null, reminders: [] }))
+          : [],
+      });
+  });
+  mutations.mockImplementation((path, _method, body) => {
+    saved = body.version === 1;
+    const row = path.endsWith(taskId) ? late : floating;
+    return Response.json({
+      ...row,
+      ...(saved ? { ...moved, dueAt: null, reminders: [] } : {}),
+      version: saved ? 2 : 3,
+    });
+  });
+  clickButton('Today');
+  const move = await screen.findByRole('button', { name: 'Move to Today' });
+  move.focus();
+  fireEvent.click(move);
+  await waitFor(() => expect(move).not.toBeInTheDocument());
+  expect(screen.getByRole('heading', { name: 'Today', level: 1 })).toHaveFocus();
+  expect(screen.getAllByText('Today', { selector: 'time' })).toHaveLength(2);
+  expect(mutations.mock.calls).toEqual([
+    [
+      taskPath,
+      'PATCH',
+      { ...moved, version: 1, reminders: [{ kind: 'allday', daysBefore: 0, atTime: '08:20:00' }] },
+    ],
+    ['/api/v1/tasks/' + eventId, 'PATCH', { ...moved, version: 1 }],
+  ]);
+  clickButton('Undo');
+  await screen.findByRole('button', { name: 'Move to Today' });
+  expect(mutations.mock.calls.slice(2)).toEqual([
+    [
+      '/api/v1/tasks/' + eventId,
+      'PATCH',
+      {
+        version: 2,
+        dateKind: 'datetime',
+        dueDate: floating.dueDate,
+        dueTime: floating.dueTime,
+        timeZone: null,
+      },
+    ],
+    [
+      taskPath,
+      'PATCH',
+      {
+        version: 2,
+        dateKind: 'datetime',
+        dueDate: late.dueDate,
+        dueTime: late.dueTime,
+        timeZone: late.timeZone,
+        reminders: [{ kind: 'offset', offsetMinutes: 10 }],
+      },
+    ],
+  ]);
+});
+
+it('formats relative due labels and overdue flags in the profile zone', async () => {
+  const { t } = await initI18n();
+  const now = Temporal.Instant.from('2026-01-02T12:00Z');
+  for (const [dueDate, label, overdue] of [
+    ['2025-12-31', '31/12/2025', true],
+    ['2026-01-01', 'Yesterday', true],
+    ['2026-01-02', 'Today', false],
+    ['2026-01-03', 'Tomorrow', false],
+    ['2026-01-05', 'Mon', false],
+    ['2026-01-10', '10/01/2026', false],
+  ] as const) {
+    expect(relativeDue({ ...dated, dueDate }, profile, t, now)).toEqual({ label, overdue });
+  }
+  expect(
+    relativeDue(
+      {
+        ...dated,
+        dateKind: 'datetime',
+        dueTime: '23:30:00',
+        timeZone: 'America/Los_Angeles',
+        dueAt: '2026-01-02T07:30:00Z',
+      },
+      profile,
+      t,
+      now,
+    ),
+  ).toEqual({ label: 'Today, 07:30', overdue: true });
+});
+
+it('refreshes the heading and due label after local midnight while the list stays open', async () => {
+  await workspace([dated]);
+  const button = screen.getByRole('button', { name: task.title });
+  expect(button).toHaveAccessibleDescription('Inbox Today');
+  vi.mocked(Temporal.Now.instant).mockReturnValue(Temporal.Instant.from('2026-01-02T00:00Z'));
+  fireEvent(document, new Event('visibilitychange'));
+  expect(screen.getByText('Friday, 02/01/2026')).toBeVisible();
+  expect(button).toHaveAccessibleDescription('Inbox Yesterday');
 });

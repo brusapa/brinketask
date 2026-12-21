@@ -141,8 +141,8 @@ export function QuickAdd({
         <span className="flex flex-wrap gap-x-2 max-sm:hidden">
           {(['new', 'search', 'select', 'reorder'] as const).map((action) => (
             <span key={action}>
-              <kbd className="rounded border bg-muted px-1">{t(`visual.keys.${action}`)}</kbd>{' '}
-              {t(`visual.shortcuts.${action}`)}
+              <kbd className="rounded border bg-muted px-1">{t(`shortcutKeys.${action}`)}</kbd>{' '}
+              {t(`shortcutLabels.${action}`)}
             </span>
           ))}
         </span>
