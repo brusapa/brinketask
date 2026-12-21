@@ -38,3 +38,4 @@ export const completed = (cursor?: string) =>
     '/views/completed' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
     completedViewResponseSchema,
   );
+export { counts } from './tasks';
