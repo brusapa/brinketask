@@ -3798,7 +3798,9 @@ it('collapses the overdue section and moves its tasks to the profile day with Un
     .mockReturnValueOnce(Response.json({ ...late, dueDate: '2026-01-01', version: 2 }))
     .mockReturnValueOnce(Response.json({ ...late, version: 3 }));
   clickButton('Move to Today');
-  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  const undo = await screen.findByRole('button', { name: 'Undo' });
+  await waitFor(() => expect(undo).toBeEnabled());
+  fireEvent.click(undo);
   await waitFor(() =>
     expect(mutations.mock.calls).toEqual([
       [taskPath, 'PATCH', { version: 1, dueDate: '2026-01-01', dateKind: 'allday' }],
