@@ -383,31 +383,36 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
           />
         )}
         <footer>
-          <div
-            role="group"
-            aria-label={t('shell.theme')}
-            className="flex rounded-lg border bg-background p-0.5"
-          >
-            {(['system', 'light', 'dark'] as const).map((theme) => (
-              <Button
-                key={theme}
-                variant="ghost"
-                size="sm"
-                className="flex-1 px-1 aria-pressed:bg-primary/10"
-                aria-pressed={profile.theme === theme}
-                aria-disabled={saving}
-                onClick={() => void save({ theme })}
-              >
-                {t(`shell.${theme}`)}
-              </Button>
-            ))}
-          </div>
-          <div className="flex items-center gap-2">
+          {!settings && (
+            <div
+              role="group"
+              aria-label={t('shell.theme')}
+              className="flex min-w-0 rounded-lg border bg-background p-0.5"
+            >
+              {(['system', 'light', 'dark'] as const).map((theme) => (
+                <Button
+                  key={theme}
+                  variant="ghost"
+                  size="sm"
+                  className="flex-1 px-1 aria-pressed:bg-primary/10"
+                  aria-pressed={profile.theme === theme}
+                  aria-disabled={saving}
+                  onClick={() => {
+                    if (profile.theme !== theme) void save({ theme });
+                  }}
+                >
+                  {t(`shell.${theme}`)}
+                </Button>
+              ))}
+            </div>
+          )}
+          <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
               className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground"
             >
               {name
+                .trim()
                 .split(/\s+/)
                 .slice(0, 2)
                 .map((word) => Array.from(word)[0])
@@ -415,8 +420,8 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
                 .toLocaleUpperCase(profile.locale)}
             </span>
             <div className="min-w-0 flex-1 text-sm">
-              <p className="truncate">{t('session.signedInAs', { name })}</p>
-              <small>
+              <p className="truncate">{name}</p>
+              <small className="block truncate">
                 {profile.timeZone} · {t(profile.timeFormat24h ? 'prefs.fullDay' : 'prefs.halfDay')}
               </small>
             </div>
@@ -502,8 +507,9 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
           onExpired={onExpired}
         >
           {zoneNotice}
-          <section>
+          <section className="grid gap-3 rounded-lg border p-5">
             <h2>{t('visual.account')}</h2>
+            <p>{t('session.signedInAs', { name })}</p>
             {account}
           </section>
           <Preferences {...preferences} error={errorNotice} />

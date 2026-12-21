@@ -107,11 +107,14 @@ async function workspace(
         JSON.parse(options.body as string) as Record<string, unknown>,
       );
     if (path === '/api/v1/counts')
-      return Response.json({
-        smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
-        lists: {},
-        tags: {},
-      });
+      return (
+        readOverride?.(path) ??
+        Response.json({
+          smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
+          lists: {},
+          tags: {},
+        })
+      );
     reads.push(path);
     const override = readOverride?.(path);
     if (override) return override;
@@ -3807,4 +3810,55 @@ it('collapses the overdue section and moves its tasks to the profile day with Un
       [taskPath, 'PATCH', { version: 2, dueDate: '2025-12-30', dateKind: 'allday' }],
     ]),
   );
+});
+
+it('displays loaded navigation counts and refreshes them after adding an Inbox task', async () => {
+  const counts = vi.fn(() => {
+    const inboxCount = 1 + mutations.mock.calls.length;
+    return Response.json({
+      smart: { today: 2, tomorrow: 0, next7: 3, inbox: inboxCount },
+      lists: { [listId]: inboxCount, [eventId]: 4 },
+      tags: { [eventId]: 5 },
+    });
+  });
+  await workspace([task], undefined, true, (path) =>
+    path === '/api/v1/counts' ? counts() : undefined,
+  );
+  const nav = within(screen.getByRole('navigation', { name: 'My lists' }));
+  for (const [name, count] of [
+    ['Today', 2],
+    ['Tomorrow', 0],
+    ['Next 7 Days', 3],
+    ['Inbox', 1],
+    ['Roadmap', 4],
+    ['Planning', 5],
+  ] as const) {
+    const button = nav.getByRole('button', { name });
+    expect(within(button).getByText(String(count))).toBeVisible();
+    expect(button).toHaveAccessibleDescription(count === 1 ? '1 open task' : count + ' open tasks');
+  }
+  for (const name of ['Completed', 'Projects']) {
+    const button = nav.getByRole('button', { name });
+    expect(button).toHaveTextContent(new RegExp('^' + name + '$'));
+    expect(button).not.toHaveAccessibleDescription();
+  }
+  expect(counts).toHaveBeenCalledTimes(1);
+  mutations.mockReturnValueOnce(Response.json(other));
+  const input = screen.getByLabelText('Add a task…');
+  fireEvent.change(input, { target: { value: other.title } });
+  fireEvent.submit(input.closest('form')!);
+  await screen.findByRole('button', { name: other.title });
+  await waitFor(() =>
+    expect(nav.getByRole('button', { name: 'Inbox' })).toHaveAccessibleDescription('2 open tasks'),
+  );
+  expect(counts).toHaveBeenCalledTimes(2);
+});
+
+it('keeps one Appearance control in Settings and skips saving the current theme', async () => {
+  await workspace();
+  clickButton('System');
+  expect(mutations).not.toHaveBeenCalled();
+  clickButton('Settings');
+  expect(screen.queryByRole('group', { name: 'Appearance' })).toBeNull();
+  expect(screen.getByRole('combobox', { name: 'Appearance' })).toBeVisible();
 });

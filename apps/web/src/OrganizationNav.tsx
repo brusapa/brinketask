@@ -244,6 +244,11 @@ export function OrganizationNav({
   function item(kind: Kind, row: Row, siblings: (ListDto | FolderDto)[] = []) {
     const list = 'kind' in row ? row : undefined;
     const inbox = list?.kind === 'inbox';
+    const count = inbox
+      ? counts?.smart.inbox
+      : kind !== 'folders'
+        ? counts?.[kind][row.id]
+        : undefined;
     const folded = collapsed.includes(row.id);
     const index = siblings.findIndex((item) => item.id === row.id);
     function action(deleting: boolean, button: HTMLElement) {
@@ -274,9 +279,9 @@ export function OrganizationNav({
           <List />
         ) : null}
         <span className="truncate">{row.name}</span>
-        {kind !== 'folders' && (
+        {count !== undefined && (
           <small aria-hidden="true" className="ml-auto tabular-nums">
-            {inbox ? counts?.smart.inbox : counts?.[kind][row.id]}
+            {count}
           </small>
         )}
       </>
@@ -348,6 +353,7 @@ export function OrganizationNav({
           <Button
             variant="ghost"
             className="min-w-0 flex-1 justify-start aria-[current=page]:bg-primary/10"
+            aria-description={count === undefined ? undefined : t('shell.count', { count })}
             aria-current={
               active === (kind === 'tags' ? 'tag/' + row.id : row.id) ? 'page' : undefined
             }
@@ -479,6 +485,11 @@ export function OrganizationNav({
           <Button
             variant="ghost"
             className="w-full justify-start aria-[current=page]:bg-primary/10"
+            aria-description={
+              view !== 'completed' && counts
+                ? t('shell.count', { count: counts.smart[view] })
+                : undefined
+            }
             aria-current={active === view ? 'page' : undefined}
             onClick={() => selectView(view)}
           >
@@ -492,7 +503,7 @@ export function OrganizationNav({
               <CircleCheck />
             )}
             {t(`views.${view}`)}
-            {view !== 'completed' && (
+            {counts && view !== 'completed' && (
               <small aria-hidden="true" className="ml-auto tabular-nums">
                 {counts?.smart[view]}
               </small>

@@ -370,7 +370,14 @@
   "visual": {
     "account": "Account",
     "syntax": "Add a task… tomorrow 9am #tag ^list !high",
-    "shortcuts": "N New · / Search · Ctrl/Shift+Click multi-select · Alt+↑↓ reorder",
+    "supports": "Supports today, tomorrow, 15/12, 9am/21:00, #tag, !high and ^List",
+    "keys": { "new": "N", "search": "/", "select": "Ctrl/Shift+Click", "reorder": "Alt+↑↓" },
+    "shortcuts": {
+      "new": "New",
+      "search": "Search",
+      "select": "Multi-select",
+      "reorder": "Reorder"
+    },
     "yesterday": "Yesterday",
     "moveMarked": "Move selected tasks",
     "moveToday": "Move to Today"

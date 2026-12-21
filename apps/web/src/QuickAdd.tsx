@@ -136,7 +136,17 @@ export function QuickAdd({
           );
         })}
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">{t('visual.shortcuts')}</p>
+      <div className="mt-2 flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span>{t('visual.supports')}</span>
+        <span className="flex flex-wrap gap-x-2 max-sm:hidden">
+          {(['new', 'search', 'select', 'reorder'] as const).map((action) => (
+            <span key={action}>
+              <kbd className="rounded border bg-muted px-1">{t(`visual.keys.${action}`)}</kbd>{' '}
+              {t(`visual.shortcuts.${action}`)}
+            </span>
+          ))}
+        </span>
+      </div>
     </form>
   );
 }

@@ -319,6 +319,7 @@ export function TaskList({
         }
       }
       if (error instanceof api.ApiError && error.kind === 'not_found' && id) {
+        countsChanged?.();
         if (search || view) invalidate();
         const pruneChild = (row: TaskDto) =>
           row.subtasks.some((child) => child.id === id)
