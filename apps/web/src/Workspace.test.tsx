@@ -106,6 +106,12 @@ async function workspace(
         options.method,
         JSON.parse(options.body as string) as Record<string, unknown>,
       );
+    if (path === '/api/v1/counts')
+      return Response.json({
+        smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
+        lists: {},
+        tags: {},
+      });
     reads.push(path);
     const override = readOverride?.(path);
     if (override) return override;
@@ -637,7 +643,7 @@ it('persists a manual theme across initialization', async () => {
     removeEventListener: vi.fn(),
   }));
   await workspace();
-  fireEvent.change(screen.getByLabelText('Appearance'), { target: { value: 'dark' } });
+  clickButton('Dark');
   document.documentElement.classList.remove('dark');
   const stop = followSystemColorScheme();
   expect(document.documentElement).toHaveClass('dark');
@@ -1489,14 +1495,14 @@ it('loads scoped smart sections, restores the view sort and refreshes only on vi
     const start = reads.length;
     const go = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
     go('Today');
-    const overdue = await screen.findByRole('heading', { name: 'Overdue' });
+    const overdue = await screen.findByRole('heading', { name: /^Overdue/ });
     expect(within(overdue.closest('section')!).getByText('Subtask of Project draft')).toBeVisible();
-    expect(screen.getAllByRole('heading', { name: 'Today' })).toHaveLength(2);
+    expect(screen.getAllByRole('heading', { name: /^Today/ })).toHaveLength(2);
     expect(screen.getByLabelText('Sort by')).toHaveValue('date');
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'priority' } });
     await screen.findByText('Subtask of Project draft');
     go('Next 7 Days');
-    await screen.findByRole('heading', { name: 'Friday, 02/01/2026' });
+    await screen.findByRole('heading', { name: /^Friday, 02\/01\/2026/ });
     expect(screen.getAllByText('Nothing planned')).toHaveLength(6);
     expect(within(screen.getByRole('main')).getAllByRole('status')).toHaveLength(1);
     go('Tomorrow');
@@ -1967,9 +1973,9 @@ it('formats pinned and floating times and all-day dates for the profile in Today
       return todayRows(pinned, floating, { ...dated, title: 'All day', id: eventId });
   });
   clickButton('Today');
-  expect(await screen.findByText('02/01/2026, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
-  expect(screen.getByText('01/01/2026, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
-  expect(screen.getByText('01/01/2026')).toHaveAttribute('datetime', '2026-01-01');
+  expect(await screen.findByText('Tomorrow, 00:30')).toHaveAttribute('datetime', pinned.dueAt);
+  expect(screen.getByText('Today, 23:30')).toHaveAttribute('datetime', '2026-01-01T23:30:00');
+  expect(screen.getByText('Today', { selector: 'time' })).toHaveAttribute('datetime', '2026-01-01');
 });
 
 it('opens search with slash outside editing fields and restores focus on Escape', async () => {
@@ -2030,7 +2036,7 @@ it('refreshes search after completing and undoing a result', async () => {
       current = { ...task, version: 3 };
       return Response.json({ task: current, reversion: { ...event, kind: 'reverted' } });
     });
-  fireEvent.click(screen.getByRole('button', { name: 'Search tasks' }));
+  fireEvent.click(screen.getByRole('textbox', { name: 'Search tasks' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Complete Review draft' }));
   expect(await screen.findByRole('checkbox', { checked: true })).toBeDisabled();
@@ -2078,7 +2084,9 @@ it.each([400, 409])('restores preferences after a rejected save (%i)', async (st
   expect(reads.filter((p) => p === '/api/v1/me')).toHaveLength(status === 409 ? 2 : 1);
   if (status === 409) {
     mutations.mockReturnValueOnce(Response.json({ ...latest, theme: 'dark', version: 4 }));
-    changeField('Appearance', 'dark');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Appearance' }), {
+      target: { value: 'dark' },
+    });
     await waitFor(() => expect(card).toHaveAttribute('aria-busy', 'false'));
     expect(mutations.mock.calls[1]).toEqual(['/api/v1/me', 'PATCH', { version: 3, theme: 'dark' }]);
   }
@@ -2972,7 +2980,9 @@ it('reloads a conflicted row and keeps the authoritative order', async () => {
   await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
   expect(reads.at(-1)).toBe(taskPath);
   expect(
-    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) =>
+      el.getAttribute('aria-label'),
+    ),
   ).toEqual([other.title, fresh.title]);
 });
 
@@ -2989,10 +2999,10 @@ it('makes space between tied neighbors without changing their order', () => {
 });
 
 async function openRowOptions(title: string) {
-  const summary = screen.getByLabelText('Options for ' + title);
+  const summary = screen.getByLabelText('Task actions for ' + title);
   fireEvent.click(summary);
-  const menu = within(summary.closest('details')!);
-  await menu.findByRole('button', { name: 'Move down' });
+  const menu = within(screen.getByRole('menu'));
+  await menu.findByRole('menuitem', { name: 'Move down' });
   return { menu, summary };
 }
 
@@ -3006,7 +3016,7 @@ it('keeps focus on row options after Move down and Move up', async () => {
     ['Move up', 1],
   ] as const) {
     const { menu, summary } = await openRowOptions(task.title);
-    fireEvent.click(menu.getByRole('button', { name: action }));
+    fireEvent.click(menu.getByRole('menuitem', { name: action }));
     await screen.findByText('Moved ' + task.title + ' to position ' + position);
     expect(document.querySelectorAll('li button[id^="task-"]')[position - 1]).toHaveTextContent(
       task.title,
@@ -3033,7 +3043,11 @@ it.each(['next', 'previous', 'empty', 'smart'])(
     }
     mutations.mockReturnValueOnce(Response.json(moved));
     const { summary, menu } = await openRowOptions(task.title);
-    fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+    fireEvent.click(
+      menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+        menu.getByRole('menuitem', { name: 'Move to list' }),
+    );
+    fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
     await screen.findByText('Moved to Roadmap');
     const target =
       mode === 'smart'
@@ -3101,7 +3115,9 @@ it('drags the task in the second Today section and omits unavailable subtask opt
   fireEvent.dragStart(row, { dataTransfer });
   expect(dataTransfer.setData.mock.calls).toEqual([['text/plain', other.id]]);
   expect(screen.getByLabelText('Complete Child')).toBeVisible();
-  expect(screen.queryByLabelText('Options for Child')).toBeNull();
+  expect(screen.getByLabelText('Task actions for Child')).toBeVisible();
+  fireEvent.click(within(row).getByRole('button', { name: new RegExp('^' + other.title) }));
+  expect(row.querySelectorAll('[aria-haspopup=menu],summary')).toHaveLength(1);
 });
 
 it.each([1, 2])('undoes only the %i successful writes in a partial batch move', async (count) => {
@@ -3136,7 +3152,11 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
     return Response.json(updated);
   });
   const { menu } = await openRowOptions(task.title);
-  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(
+    menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+      menu.getByRole('menuitem', { name: 'Move to list' }),
+  );
+  fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
   await screen.findByText(
     'Moved ' +
       count +
@@ -3159,7 +3179,9 @@ it.each([1, 2])('undoes only the %i successful writes in a partial batch move', 
       ]),
   ]);
   expect(
-    [...document.querySelectorAll('li button[id^="task-"]')].map((el) => el.textContent),
+    [...document.querySelectorAll('li button[id^="task-"]')].map((el) =>
+      el.getAttribute('aria-label'),
+    ),
   ).toEqual(rows.map((row) => row.title));
 });
 
@@ -3178,7 +3200,11 @@ it('reloads after an Undo conflict and still restores the other moved task', asy
     .mockReturnValueOnce(Response.json({ error: 'version_conflict' }, { status: 409 }))
     .mockReturnValueOnce(Response.json(restored));
   const { menu } = await openRowOptions(task.title);
-  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(
+    menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+      menu.getByRole('menuitem', { name: 'Move to list' }),
+  );
+  fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
   await screen.findByText('This task changed elsewhere. Review the latest version and try again.');
   expect(reads.slice(5)).toEqual([path]);
@@ -3199,7 +3225,11 @@ it('stops a batch move when the session expires', async () => {
     .mockReturnValueOnce(Response.json({ ...task, listId: eventId, version: 2 }))
     .mockReturnValueOnce(Response.json({ error: 'unauthenticated' }, { status: 401 }));
   const { menu } = await openRowOptions(task.title);
-  fireEvent.change(menu.getByRole('combobox'), { target: { value: eventId } });
+  fireEvent.click(
+    menu.queryByRole('menuitem', { name: 'Move selected tasks' }) ??
+      menu.getByRole('menuitem', { name: 'Move to list' }),
+  );
+  fireEvent.click(menu.getByRole('menuitem', { name: 'Roadmap' }));
   await screen.findByRole('link', { name: 'Sign in' });
   expect(mutations.mock.calls).toEqual([
     [taskPath, 'PATCH', { version: 1, listId: eventId }],
@@ -3386,7 +3416,9 @@ it.each([
     Planning: { tagIds: [eventId] },
   };
   expect(mutations).toHaveBeenCalledWith(taskPath, 'PATCH', { version: 1, ...patches[option] });
-  expect(await screen.findByText('Task updated.')).toBeVisible();
+  expect(
+    await screen.findByText(section === 'Move to list' ? 'Moved to Roadmap' : 'Task updated.'),
+  ).toBeVisible();
 });
 
 it('opens the calendar and subtask editor, copies a deep link and duplicates the task', async () => {
@@ -3545,7 +3577,7 @@ async function searchMenuRows(results: TaskDto[], openBackgroundDetail = false) 
       : undefined,
   );
   if (openBackgroundDetail) clickButton(task.title);
-  clickButton('Search tasks');
+  fireEvent.click(screen.getByRole('textbox', { name: 'Search tasks' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } });
   return screen.findByRole('button', { name: new RegExp('^' + results[0]!.title) });
 }
@@ -3749,4 +3781,28 @@ it('moves only tasks outside the drop destination in a mixed Today selection', a
   fireEvent.drop(dest, { dataTransfer });
   await screen.findByRole('button', { name: 'Undo' });
   expect(mutations.mock.calls).toEqual([[taskPath, 'PATCH', { listId: eventId, version: 1 }]]);
+});
+
+it('collapses the overdue section and moves its tasks to the profile day with Undo', async () => {
+  const late = { ...dated, dueDate: '2025-12-30', parent: null };
+  await workspace([], undefined, false, (path) =>
+    path === todayPath ? Response.json({ overdue: [late], today: [] }) : undefined,
+  );
+  clickButton('Today');
+  const toggle = await screen.findByRole('button', { name: /^Overdue/ });
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByLabelText('Complete ' + late.title)).not.toBeVisible();
+  fireEvent.click(toggle);
+  mutations
+    .mockReturnValueOnce(Response.json({ ...late, dueDate: '2026-01-01', version: 2 }))
+    .mockReturnValueOnce(Response.json({ ...late, version: 3 }));
+  clickButton('Move to Today');
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+  await waitFor(() =>
+    expect(mutations.mock.calls).toEqual([
+      [taskPath, 'PATCH', { version: 1, dueDate: '2026-01-01', dateKind: 'allday' }],
+      [taskPath, 'PATCH', { version: 2, dueDate: '2025-12-30', dateKind: 'allday' }],
+    ]),
+  );
 });

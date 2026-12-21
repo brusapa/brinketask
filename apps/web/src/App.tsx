@@ -48,11 +48,6 @@ export function App() {
         profile={state.me}
         account={
           <>
-            <p className="text-sm" data-testid="signed-in-as">
-              {t('session.signedInAs', {
-                name: state.me.displayName ?? state.me.email ?? t('session.unnamed'),
-              })}
-            </p>
             <Button type="button" variant="outline" onClick={signOut} disabled={signingOut}>
               {t('session.signOut')}
             </Button>

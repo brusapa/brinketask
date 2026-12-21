@@ -4,7 +4,7 @@ import type { CompletedViewResponse, Me, TaskDto } from '@brinketask/core';
 import { Button } from '@/components/ui/button';
 import { completed } from './api/views';
 import { ApiError, get } from './api/tasks';
-import { instantLabel } from './view-format';
+import { dateLabel, instantLabel } from './view-format';
 
 export function Completed({
   rowEvents,
@@ -95,6 +95,12 @@ export function Completed({
       <h1 id="list-heading" tabIndex={-1}>
         {t('views.completed')}
       </h1>
+      <p className="text-sm text-muted-foreground">
+        {dateLabel(
+          Temporal.Now.instant().toZonedDateTimeISO(profile.timeZone).toPlainDate(),
+          profile.dateFormat,
+        )}
+      </p>
       {notice}
       <p role="status">
         {busy

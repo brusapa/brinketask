@@ -656,7 +656,7 @@ test('zero CSP violations and console errors across login, main views, dialogs, 
     await page.getByRole('button', { name: 'Choose Due date' }).click();
     await page.keyboard.press('Escape');
 
-    await page.getByRole('button', { name: 'Search' }).click();
+    await page.getByRole('textbox', { name: 'Search tasks' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await page.getByRole('searchbox', { name: 'Search query' }).fill('CSP Today');
     await expect(page.getByRole('dialog').getByText('CSP Today Task')).toBeVisible();
@@ -755,6 +755,7 @@ test('zero CSP violations and console errors across login, main views, dialogs, 
     // 7. Sign out cleanly.
     const lists = await apiGetJson<{ lists: { id: string }[] }>(page, '/api/v1/lists');
     expect(lists.lists.length).toBeGreaterThanOrEqual(2);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
 

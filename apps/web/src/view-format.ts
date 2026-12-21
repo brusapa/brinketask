@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next';
-import type { Me, TaskDto } from '@brinketask/core';
+import { classifyTaskForSmartList, type Me, type TaskDto } from '@brinketask/core';
 
 export function firstWeekday(value: Me['weekStart']) {
   const day = Number(value);
@@ -42,4 +42,30 @@ export function dueLabel(
   return task.dueTime
     ? dateTimeLabel(date.toPlainDateTime(task.dueTime), profile, t)
     : dateLabel(date, profile.dateFormat);
+}
+
+export function relativeDue(task: TaskDto, profile: Me, t: TFunction, now: Temporal.Instant) {
+  if (!task.dueDate) return { label: '', overdue: false };
+  const zoned = now.toZonedDateTimeISO(profile.timeZone);
+  const pinned = task.dueAt
+    ? Temporal.Instant.from(task.dueAt).toZonedDateTimeISO(profile.timeZone)
+    : null;
+  const date = pinned?.toPlainDate() ?? Temporal.PlainDate.from(task.dueDate);
+  const time =
+    pinned?.toPlainTime() ?? (task.dueTime ? Temporal.PlainTime.from(task.dueTime) : null);
+  const days = zoned.toPlainDate().until(date).days;
+  const day =
+    days === 0
+      ? t('views.today')
+      : days === 1
+        ? t('views.tomorrow')
+        : days === -1
+          ? t('visual.yesterday')
+          : days > 1 && days < 7
+            ? date.toLocaleString(profile.locale, { weekday: 'short' })
+            : dateLabel(date, profile.dateFormat);
+  return {
+    label: time ? t('views.dateTime', { date: day, time: timeLabel(time, profile) }) : day,
+    overdue: classifyTaskForSmartList(task, profile.timeZone, now).bucket === 'overdue',
+  };
 }

@@ -1,7 +1,7 @@
 import { TaskDrag, type SidebarDrag } from './task-order';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Layers, Menu, SearchIcon, X } from 'lucide-react';
+import { Layers, Menu, SearchIcon, SettingsIcon, X } from 'lucide-react';
 import {
   meResponseSchema,
   type MeInput,
@@ -10,9 +10,10 @@ import {
   type ListDto,
   type Me,
 } from '@brinketask/core';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { Preferences, ThemeSelect, ZoneNotice } from './Preferences';
+import { Preferences, ZoneNotice } from './Preferences';
 import * as api from './api/tasks';
 import { setTheme } from './theme';
 import { OrganizationNav } from './OrganizationNav';
@@ -47,6 +48,23 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
   const [org, setOrg] = useState<Organization>();
   const reloadOrganization = useCallback(async () => setOrg(await loadOrganization()), []);
   const [taskRevision, setTaskRevision] = useState(0);
+  const [countRevision, refreshCounts] = useState(0);
+  const [counts, setCounts] = useState<Awaited<ReturnType<typeof api.counts>>>();
+  useEffect(() => {
+    if (!org) return;
+    const controller = new AbortController();
+    api
+      .counts(controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setCounts(result);
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setCounts(undefined);
+        if (error instanceof api.ApiError && error.status === 401) onExpired();
+      });
+    return () => controller.abort();
+  }, [org, countRevision, taskRevision, onExpired]);
   const [profile, setProfile] = useState(initialProfile);
   const [saving, setSaving] = useState(false);
   const [preferenceError, setPreferenceError] = useState('');
@@ -87,6 +105,7 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
       setSaving(false);
     }
   }
+  const name = profile.displayName ?? profile.email ?? t('session.unnamed');
   const preferences = { profile, busy: saving, save };
   const [selection, setActive] = useState<ListDto>();
   const [chosenView, setView] = useState<SmartView>();
@@ -123,17 +142,22 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
   const menuButton = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
 
+  const [initialQuery, setInitialQuery] = useState('');
   const [search, setSearch] = useState(false);
   const searchOrigin = useRef<HTMLElement | null>(null);
-  const openSearch = useCallback(() => {
-    const input = document.getElementById('search-query');
-    if (input) input.focus();
-    else {
-      searchOrigin.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setSearch(true);
-    }
-  }, [setSearch]);
+  const openSearch = useCallback(
+    (query = '') => {
+      const input = document.getElementById('search-query');
+      if (input) input.focus();
+      else {
+        searchOrigin.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setInitialQuery(query);
+        setSearch(true);
+      }
+    },
+    [setSearch],
+  );
   useEffect(() => {
     if (!active) return;
     function shortcut(event: KeyboardEvent) {
@@ -308,13 +332,39 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
           {t('app.name')}
         </p>
         {active && (
-          <Button variant="ghost" aria-keyshortcuts="/" onClick={openSearch}>
-            <SearchIcon aria-hidden="true" />
-            {t('search.heading')}
-          </Button>
+          <div className="relative mb-3">
+            <SearchIcon
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-2.5"
+            />
+            <Input
+              value=""
+              type="text"
+              aria-label={t('search.heading')}
+              aria-haspopup="dialog"
+              aria-keyshortcuts="/"
+              placeholder={t('search.heading')}
+              className="bg-background pl-9 pr-8"
+              onClick={() => openSearch()}
+              onChange={(event) => openSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === '/') {
+                  event.preventDefault();
+                  openSearch();
+                }
+              }}
+            />
+            <kbd
+              aria-hidden="true"
+              className="pointer-events-none absolute top-2 right-3 text-muted-foreground"
+            >
+              /
+            </kbd>
+          </div>
         )}
         {org && (
           <OrganizationNav
+            counts={counts}
             reload={reloadOrganization}
             tasksChanged={() => setTaskRevision((revision) => revision + 1)}
             org={org}
@@ -333,23 +383,61 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
           />
         )}
         <footer>
-          <Button
-            variant="ghost"
-            className="aria-[current=page]:bg-primary/10"
-            aria-current={settings ? 'page' : undefined}
-            onClick={() => {
-              setPreferenceError('');
-              history.replaceState(null, '', '/settings');
-              setSettings(true);
-              setMenu(false);
-            }}
+          <div
+            role="group"
+            aria-label={t('shell.theme')}
+            className="flex rounded-lg border bg-background p-0.5"
           >
-            {t('push.settings')}
-          </Button>
-          {!settings && <ThemeSelect {...preferences} />}
+            {(['system', 'light', 'dark'] as const).map((theme) => (
+              <Button
+                key={theme}
+                variant="ghost"
+                size="sm"
+                className="flex-1 px-1 aria-pressed:bg-primary/10"
+                aria-pressed={profile.theme === theme}
+                aria-disabled={saving}
+                onClick={() => void save({ theme })}
+              >
+                {t(`shell.${theme}`)}
+              </Button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground"
+            >
+              {name
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((word) => Array.from(word)[0])
+                .join('')
+                .toLocaleUpperCase(profile.locale)}
+            </span>
+            <div className="min-w-0 flex-1 text-sm">
+              <p className="truncate">{t('session.signedInAs', { name })}</p>
+              <small>
+                {profile.timeZone} · {t(profile.timeFormat24h ? 'prefs.fullDay' : 'prefs.halfDay')}
+              </small>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t('push.settings')}
+              className="aria-[current=page]:bg-primary/10"
+              aria-current={settings ? 'page' : undefined}
+              onClick={() => {
+                setPreferenceError('');
+                history.replaceState(null, '', '/settings');
+                setSettings(true);
+                setMenu(false);
+              }}
+            >
+              <SettingsIcon />
+            </Button>
+          </div>
           {!settings && errorNotice}
           {pushError && <p role="alert">{t('push.syncFailed')}</p>}
-          {account}
         </footer>
       </aside>
       {org && active && (
@@ -387,6 +475,7 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
             <div className="flex">
               <TaskList
                 search
+                initialQuery={initialQuery}
                 view={undefined}
                 heading={t('search.heading')}
                 invalidate={() => setTaskRevision((n) => n + 1)}
@@ -413,6 +502,10 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
           onExpired={onExpired}
         >
           {zoneNotice}
+          <section>
+            <h2>{t('visual.account')}</h2>
+            {account}
+          </section>
           <Preferences {...preferences} error={errorNotice} />
         </Settings>
       ) : missing ? (
@@ -439,6 +532,7 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
                 {zoneNotice}
                 <p className="text-sm text-muted-foreground">{t('order.manual')}</p>
                 <CompletedQuickAdd
+                  countsChanged={() => refreshCounts((n) => n + 1)}
                   listId={org!.lists.find((l) => l.kind === 'inbox')!.id}
                   lists={org!.lists}
                   tags={org!.tags}
@@ -461,6 +555,7 @@ function WorkspaceBody({ account, onExpired, profile: initialProfile }: Workspac
           }
           invalidate={() => setTaskRevision((n) => n + 1)}
           reloadOrganization={reloadOrganization}
+          countsChanged={() => refreshCounts((n) => n + 1)}
           revision={taskRevision}
           linked={linked}
           folders={org!.folders}

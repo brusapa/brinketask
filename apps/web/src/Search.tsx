@@ -14,6 +14,7 @@ import { ApiError } from './api/tasks';
 import { dueLabel } from './view-format';
 
 type Props = {
+  initialQuery?: string | undefined;
   rowEvents?: (task: TaskDto, rows: TaskDto[]) => React.HTMLAttributes<HTMLElement>;
   menuButton?: (task: TaskDto) => React.ReactNode;
   selectionBar?: (rows: TaskDto[]) => React.ReactNode;
@@ -28,7 +29,7 @@ type Props = {
 
 export function Search(props: Props) {
   const { t } = useTranslation();
-  const [text, setText] = useState('');
+  const [text, setText] = useState(props.initialQuery ?? '');
   const [message, setMessage] = useState('');
   const q = text.trim();
   return (

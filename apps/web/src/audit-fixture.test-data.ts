@@ -114,10 +114,20 @@ export function auditResponse(path: string, state = 'ready'): Response {
       theme: 'system',
       version: 1,
     });
+  if (path.endsWith('/counts'))
+    return Response.json({
+      smart: { today: 2, tomorrow: 1, next7: 1, inbox: 2 },
+      lists: { [listId]: 2, [eventId]: 0 },
+      tags: { [eventId]: 0 },
+    });
   if (path.endsWith('/lists')) return Response.json({ lists: [inbox, list] });
   if (path.endsWith('/folders')) return Response.json({ folders: [] });
   if (path.endsWith('/tags')) return Response.json({ tags: [tag] });
-  if (path.includes('/views/today')) return Response.json({ today: [], overdue: [dated] });
+  if (path.includes('/views/today'))
+    return Response.json({
+      today: [{ ...child, subtasks: [], parent: { id: taskId, title: task.title } }],
+      overdue: [parent],
+    });
   if (path.includes('/views/tomorrow'))
     return Response.json({ tasks: [{ ...dated, title: 'Tomorrow draft', dueDate: '2026-01-02' }] });
   if (path.includes('/views/next7'))

@@ -80,7 +80,9 @@ for (const theme of ['light', 'dark']) {
       if (!['empty', 'error', 'Inbox'].includes(view)) {
         await screen.findByText('Second draft');
         fireEvent.click(
-          detail ? screen.getByText('Review draft') : screen.getByRole('button', { name: view }),
+          detail
+            ? screen.getByText('Review draft')
+            : screen.getByRole(view === 'Search tasks' ? 'textbox' : 'button', { name: view }),
         );
       }
       if (view === 'Search tasks')
@@ -89,7 +91,8 @@ for (const theme of ['light', 'dark']) {
         await screen.findByRole('checkbox', { name: 'Complete Review draft' });
       else if (view === 'Tomorrow')
         await screen.findByRole('checkbox', { name: 'Complete Tomorrow draft' });
-      else if (view === 'Next 7 Days') await screen.findByRole('heading', { name: marker });
+      else if (view === 'Next 7 Days')
+        await screen.findByRole('heading', { name: new RegExp(marker) });
       else await screen.findByText(marker, { exact: true });
       if (view === 'Inbox') {
         fireEvent.change(screen.getByLabelText('Add a task…'), {

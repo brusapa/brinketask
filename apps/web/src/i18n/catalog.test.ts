@@ -44,6 +44,7 @@ const domains: Record<string, readonly string[]> = {
   'summary.${rule.freq}': frequencies,
   'actions.${p}': SNOOZE_PRESETS,
   'actions.${result.status}': ['snoozed', 'already_handled'],
+  'shell.${theme}': ['system', 'light', 'dark'],
   'shell.${v}': ['system', 'light', 'dark'],
   'push.${permission}': ['granted', 'denied', 'default'],
   'priority.p${row.priority}': ['1', '3', '5'],

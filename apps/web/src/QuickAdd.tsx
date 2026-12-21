@@ -73,7 +73,7 @@ export function QuickAdd({
   const dueTime = date?.kind === 'datetime' ? date.time.toString({ smallestUnit: 'minute' }) : null;
   return (
     <form
-      className="relative mt-5 mb-8"
+      className="relative mt-3 mb-5"
       onSubmit={(event) => {
         event.preventDefault();
         if (readOnly) return;
@@ -97,11 +97,11 @@ export function QuickAdd({
       />
       <Input
         ref={input}
-        className="h-10 pl-10"
+        className="h-11 border-primary/40 bg-muted/40 pl-10"
         id="quick-add"
         aria-keyshortcuts="N Q"
         aria-label={t('shell.add')}
-        placeholder={t('shell.add')}
+        placeholder={t('visual.syntax')}
         value={raw}
         readOnly={readOnly}
         aria-busy={busy}
@@ -136,6 +136,7 @@ export function QuickAdd({
           );
         })}
       </div>
+      <p className="mt-2 text-xs text-muted-foreground">{t('visual.shortcuts')}</p>
     </form>
   );
 }
@@ -181,9 +182,11 @@ export function TaskComposer({
 
 export function CompletedQuickAdd({
   onExpired,
+  countsChanged,
   ...props
 }: Omit<Parameters<typeof TaskComposer>[0], 'run' | 'created' | 'busy' | 'readOnly'> & {
   onExpired: () => void;
+  countsChanged: () => void;
 }) {
   const { t } = useTranslation();
   const lock = useRef(false);
@@ -195,7 +198,10 @@ export function CompletedQuickAdd({
         {...props}
         busy={busy}
         readOnly={busy}
-        created={(_task, text) => notify({ text, duration: 3000 })}
+        created={(_task, text) => {
+          countsChanged();
+          notify({ text, duration: 3000 });
+        }}
         run={async (write) => {
           if (lock.current) return;
           lock.current = true;

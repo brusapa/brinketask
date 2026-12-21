@@ -203,7 +203,6 @@
     "browserDevice": "{browser} on {os}"
   },
   "order": {
-    "destination": "Move {name} to list",
     "manual": "To reorder tasks, open a list and choose Manual order.",
     "moved": "Moved to {name}",
     "marked": "Selected",
@@ -367,5 +366,13 @@
     "removeTag": "Remove {name}",
     "single": "{failed, plural, =0 {{undo, select, true {Change undone.} other {Task updated.}}} other {{undo, select, true {Could not undo the change.} other {Could not update the task.}}}}",
     "summary": "{success} succeeded, {failed} failed."
+  },
+  "visual": {
+    "account": "Account",
+    "syntax": "Add a task… tomorrow 9am #tag ^list !high",
+    "shortcuts": "N New · / Search · Ctrl/Shift+Click multi-select · Alt+↑↓ reorder",
+    "yesterday": "Yesterday",
+    "moveMarked": "Move selected tasks",
+    "moveToday": "Move to Today"
   }
 }

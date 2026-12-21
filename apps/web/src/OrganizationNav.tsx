@@ -5,6 +5,12 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
+  CalendarDays,
+  CalendarClock,
+  CalendarRange,
+  CircleCheck,
+  Folder,
+  Tag,
   FolderPlus,
   Inbox,
   List,
@@ -14,6 +20,7 @@ import {
 import {
   generateKeyBetween,
   orgNameSchema,
+  type CountsResponse,
   type FolderDto,
   type ListDto,
   type TagDto,
@@ -62,6 +69,7 @@ function useReorderFocus(org: Organization) {
 
 export function OrganizationNav({
   org,
+  counts,
   changed,
   selectView,
   reload,
@@ -71,6 +79,7 @@ export function OrganizationNav({
   select,
 }: {
   org: Organization;
+  counts?: CountsResponse | undefined;
   selectView: (view: SmartView) => void;
   reload: () => Promise<void>;
   tasksChanged: () => void;
@@ -252,15 +261,24 @@ export function OrganizationNav({
       <>
         {inbox ? (
           <Inbox />
-        ) : 'color' in row && row.color ? (
+        ) : kind === 'tags' ? (
+          <Tag style={{ color: 'color' in row ? (row.color ?? undefined) : undefined }} />
+        ) : kind === 'folders' ? (
+          <Folder />
+        ) : 'color' in row ? (
           <span
             className="size-3 shrink-0 rounded-full border"
-            style={{ backgroundColor: row.color }}
+            style={{ backgroundColor: row.color ?? 'var(--muted-foreground)' }}
           />
         ) : list ? (
           <List />
         ) : null}
         <span className="truncate">{row.name}</span>
+        {kind !== 'folders' && (
+          <small aria-hidden="true" className="ml-auto tabular-nums">
+            {inbox ? counts?.smart.inbox : counts?.[kind][row.id]}
+          </small>
+        )}
       </>
     );
     return (
@@ -464,7 +482,21 @@ export function OrganizationNav({
             aria-current={active === view ? 'page' : undefined}
             onClick={() => selectView(view)}
           >
+            {view === 'today' ? (
+              <CalendarDays />
+            ) : view === 'tomorrow' ? (
+              <CalendarClock />
+            ) : view === 'next7' ? (
+              <CalendarRange />
+            ) : (
+              <CircleCheck />
+            )}
             {t(`views.${view}`)}
+            {view !== 'completed' && (
+              <small aria-hidden="true" className="ml-auto tabular-nums">
+                {counts?.smart[view]}
+              </small>
+            )}
           </Button>
         </div>
       ))}

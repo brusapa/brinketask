@@ -67,6 +67,7 @@ describe('App', () => {
     await renderApp();
 
     expect(await screen.findByText('Signed in as Alice Test')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByRole('link', { name: 'Sign in' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(

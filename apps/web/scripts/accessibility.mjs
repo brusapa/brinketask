@@ -103,11 +103,11 @@ try {
           ),
         });
       await page.keyboard.press('Escape');
-      const orderOptions = page.getByLabel('Options for Review draft', { exact: true });
+      const orderOptions = page.getByLabel('Task actions for Review draft', { exact: true });
       await orderOptions.click();
-      await expect(button('Move down')).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: 'Move down' })).toBeVisible();
       await audit('Task order options');
-      await orderOptions.press('Escape');
+      await page.keyboard.press('Escape');
       await page.getByRole('checkbox', { name: 'Complete Review draft' }).focus();
       await page.keyboard.press('Tab');
       await expect(row).toBeFocused();
@@ -252,14 +252,25 @@ try {
         await page.keyboard.press('Escape');
         await expect(options).toBeFocused();
       }
-      const appearance = page.getByLabel('Appearance');
+      const searchField = page.getByRole('textbox', { name: 'Search tasks' });
+      assert.equal(
+        await searchField.evaluate((el) => getComputedStyle(el).textAlign === 'center'),
+        false,
+      );
+      const settings = button('Settings');
+      assert.ok(
+        await settings.evaluate(
+          (el) => el.querySelector('svg') && el.parentElement.querySelector('small'),
+        ),
+      );
+      const appearance = page.getByRole('group', { name: 'Appearance' });
       const opposite = theme === 'dark' ? 'light' : 'dark';
-      await appearance.selectOption(opposite);
+      await appearance.getByRole('button', { name: opposite, exact: false }).click();
       assert.equal(
         await page.locator('html').evaluate((el) => el.classList.contains('dark')),
         opposite === 'dark',
       );
-      await appearance.selectOption('system');
+      await appearance.getByRole('button', { name: 'System' }).click();
       assert.equal(
         await page.locator('html').evaluate((el) => el.classList.contains('dark')),
         theme === 'dark',
@@ -276,12 +287,31 @@ try {
         await nav();
         await button(view).click();
         await expect(
-          view === 'Next 7 Days'
-            ? page.getByRole('heading', { name: marker })
+          view === 'Next 7 Days' || view === 'Today'
+            ? page.getByRole('heading', { name: new RegExp(marker) })
             : view === 'Tomorrow'
               ? page.getByRole('checkbox', { name: 'Complete ' + marker })
               : page.getByRole('main').getByText(marker, { exact: true }),
         ).toBeVisible();
+        if (view === 'Today') {
+          const rows = page.locator('.task-list li');
+          await expect(rows).toHaveCount(2);
+          const columns = await rows.evaluateAll((items) =>
+            items.map((item) => {
+              const actions = item.querySelectorAll('[aria-haspopup=menu],summary');
+              const date = item.querySelector('time').getBoundingClientRect();
+              return {
+                buttons: actions.length,
+                menu: actions[0].getBoundingClientRect().right,
+                date: date.right,
+              };
+            }),
+          );
+          assert.equal(columns[0].buttons, 1);
+          assert.equal(columns[1].buttons, 1);
+          assert.equal(columns[0].menu, columns[1].menu);
+          if (width > 390) assert.equal(columns[0].date, columns[1].date);
+        }
         if (view === 'Planning') await expect(row).toBeVisible();
         await audit(view);
         if (view === 'Settings' && width === 1280 && process.env.PREFS_SCREENSHOTS)

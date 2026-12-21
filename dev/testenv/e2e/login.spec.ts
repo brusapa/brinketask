@@ -23,6 +23,7 @@ test('alice (in group brinketask) signs in, sees her name and signs out', async 
         locale: 'en',
       });
 
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
       await page.getByRole('button', { name: 'Sign out' }).click();
       await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
       expect((await page.request.get('/api/v1/me')).status()).toBe(401);

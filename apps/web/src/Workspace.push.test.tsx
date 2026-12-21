@@ -62,7 +62,17 @@ beforeEach(() => {
   vi.stubGlobal('Notification', { permission: 'granted' });
   vi.stubGlobal('PushManager', class {});
   vi.stubGlobal('crypto', webcrypto);
-  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+    url === '/api/v1/counts'
+      ? Promise.resolve(
+          Response.json({
+            smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
+            lists: {},
+            tags: {},
+          }),
+        )
+      : fetcher(url, init),
+  );
   Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: worker });
   manager.getSubscription.mockResolvedValue(sub);
   const material = JSON.stringify([sub.endpoint, keys.p256dh, keys.auth]);
