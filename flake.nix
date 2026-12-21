@@ -33,6 +33,7 @@
           quality = pkgs.callPackage ./nix/tests/quality.nix { inherit brinketask; };
           nixos = pkgs.callPackage ./nix/tests/nixos.nix { inherit self brinketask; };
           nixos-login = pkgs.callPackage ./nix/tests/nixos-login.nix { inherit self; };
+          nixos-guide = pkgs.callPackage ./nix/tests/nixos-guide.nix { inherit self brinketask; };
           format = pkgs.callPackage ./nix/tests/format.nix { };
           shellcheck = pkgs.callPackage ./nix/tests/shellcheck.nix { };
           actionlint = pkgs.callPackage ./nix/tests/actionlint.nix { };

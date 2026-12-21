@@ -72,7 +72,7 @@ After editing `apps/server/src/db/schema.ts`, generate migrations with `pnpm --f
 nix build --no-link .#checks.x86_64-linux.quality -L          # typecheck, lint, unit + Postgres integration tests, build
 nix build --no-link .#checks.x86_64-linux.format .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.module-eval -L
 nix fmt -- --fail-on-change
-nix flake check --no-write-lock-file -L                       # all checks incl. NixOS VM tests nixos & nixos-login (needs KVM)
+nix flake check --no-write-lock-file -L                       # all checks incl. NixOS VM tests nixos, nixos-login & nixos-guide (needs KVM)
 ```
 
 ### Test environment (rootless Podman pod — unverified in this docs-only task)

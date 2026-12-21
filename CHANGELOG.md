@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `checks.<system>.nixos-guide`: NixOS VM test that rehearses the deployment guide (the NixOS example
+  and its backup, off-host copy, and restore commands are extracted from `docs/deployment.md`).
+- Deployment guide: **Automated backups** (NixOS `services.postgresqlBackup` with off-host copy,
+  Compose/Podman systemd timer), a "what to back up" table, and a tested restore for plain SQL dumps.
+
+### Fixed
+
+- Deployment guide: the Compose restore block silently skipped the restore (`docker compose exec -T`
+  consumed the script from stdin); NixOS example lacked the required ACME terms; secret-file and
+  VAPID key handling, Compose prerequisites, and local-image instructions were incomplete or wrong.
+
 ## [0.1.0] - 2026-12-19
 
 First MVP release completing Phase 0 (foundations), Phase 1a (vertical slice), and Phase 1b
