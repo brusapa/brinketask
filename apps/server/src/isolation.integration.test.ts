@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
   CompletedViewResponse,
+  CountsResponse,
   FolderDto,
   ListDto,
   Next7ViewResponse,
@@ -778,6 +779,18 @@ describe.skipIf(!databaseUrl)('two-user isolation audit across every registered 
     },
 
     // --- Smart list views & Search ---
+    {
+      route: 'GET /api/v1/counts',
+      run: async ({ fixture, request }) => {
+        const res = await request('GET', '/api/v1/counts');
+        expect(res.status).toBe(200);
+        expect(res.json as CountsResponse).toEqual({
+          smart: { today: 0, tomorrow: 0, next7: 0, inbox: 0 },
+          lists: { [fixture.bob.inboxId]: 0, [fixture.bobList.id]: 1 },
+          tags: {},
+        });
+      },
+    },
     {
       route: 'GET /api/v1/views/today',
       run: async ({ request }) => {
