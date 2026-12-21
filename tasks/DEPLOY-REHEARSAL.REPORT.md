@@ -56,7 +56,30 @@ Branch `docs/deploy-rehearsal` from `origin/main`.
 | Teardown: `compose down -v`, volumes/networks/images/secret dirs/units removed | done; shared test pod untouched (verified `podman ps`, volumes) |
 | `nix fmt -- --fail-on-change` | PASS (0 files changed) |
 | `nix flake check --no-write-lock-file -L` (quality, nixos, nixos-login, nixos-guide, module-eval, format, shellcheck, actionlint, brinketask) | PASS (`all checks passed!`) |
-| `git diff --check`; grep of the diff for `10.80.`, `/home/`, `file://`, hostnames | clean |
+| `git diff --check`; grep of the diff for private RFC 1918 prefixes, `/home/`, `file://`, hostnames | clean |
+
+## Review fixes (r1, `reviews/PR51-r1-gemini.md`)
+
+| Finding | Fix | Verified by |
+| --- | --- | --- |
+| IMPORTANT 1: plain-SQL restore failed with `Permission denied` on a `0600` dump copied back from the backup host | `sudo gzip -t "$DUMP"` and `sudo zcat "$DUMP" \| sudo -u postgres psql ...`; prose says any root-readable path works without moving or `chown` | VM test fetches the off-host copy back as `root:root 0600` under `/root/offsite-restore/` (asserts `postgres` cannot read it) and restores from it. Negative control: reverting to `sudo -u postgres gzip -t` fails the test (`Permission denied`). |
+| IMPORTANT 2: `compose-dump.sh` / `compose-restore.sh` extracted but never run | New subtest runs `compose-backup.sh`, `compose-dump.sh`, and `compose-restore.sh` against a stub `docker` whose `exec -T` drains stdin and logs each call with its stdin source and size; asserts the exact five-call restore sequence with `stdin=/dev/null` on both `psql` calls, plus a built-in negative control (no `{ ... }`, no `< /dev/null`) that reproduces gap 1 (only three calls, block exits `0`) | Negative control: removing `< /dev/null` from the `DROP/CREATE` call in the guide fails the test (`stdin=pipe:[...]`). |
+| IMPORTANT 3: brittle fence regex in `extract-guide-blocks.py` | Line-by-line state machine (opening fence `` ^( *)(`{3,})([^`]*)$ ``, closing fence of at least the same length with optional trailing whitespace, `textwrap.dedent`, unterminated block is an error); `--self-test` (hyphenated/uppercase info strings, trailing whitespace, indented list blocks, nested longer fence) runs before every extraction | Self-test passes; extraction of the unchanged guide was byte-identical to the old extractor. |
+| IMPORTANT 4: literal private-network prefix in this report | Replaced with "private RFC 1918 prefixes" | Grep of `git diff main...HEAD` for RFC 1918 prefixes, `/home/`, `file://`, user and host names: clean. |
+| MINOR 1: implicit rsync/ssh behavior | `rsync --chmod=F600`, `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes`; prose: the job never deletes or overwrites remote files, optional `restrict,command="rrsync -wo <dir>"` | VM test asserts the off-host copy is `backup 600`. The `rrsync` restriction is documented as optional and was **not** rehearsed. |
+| MINOR 2: unquoted `$compose` and relative backup dir | `read -r -a compose` + `"${compose[@]}"`; `BRINKETASK_BACKUP_DIR` resolved with `realpath -m` before `cd` | VM test runs the script from another directory with a relative `BRINKETASK_BACKUP_DIR`; dump lands there, mode `600`, no `.tmp` left. |
+| MINOR 3: "Both blocks" wording; heredoc stdin | "All three restore blocks"; every restore body wrapped in `{ ... }` (and the Compose `< /dev/null` kept as a second guard) | `bash -n` and ShellCheck on the extracted blocks and on the heredoc bodies; all VM restore subtests pass. |
+| MINOR 4: missing assertions | Mode `600` on the manual NixOS dump, the Compose dumps, and the off-host copy; positive `database migrations up to date` journal line before the leak scan; VAPID private key checked by decoded length `32` and canonical unpadded base64url round-trip | `nixos-guide` VM test. The hand-copied section 4 NixOS configuration in `nixos-guide.nix` remains a copy (drift risk noted by the review; not addressed in this round). |
+
+Commands for this round:
+
+| Command | Result |
+| --- | --- |
+| `python3 -I nix/tests/extract-guide-blocks.py --self-test` | PASS |
+| `shellcheck --shell=bash` on every extracted `.sh` block and the three restore heredoc bodies | clean except intentional `SC2024` (`sudo` does not affect redirects: the operator's shell opens the dump file) on `nixos-dump.sh` and the NixOS custom-format restore body |
+| `nix eval --raw .#checks.x86_64-linux.nixos-guide.drvPath` | PASS |
+| `nix build --no-link .#checks.x86_64-linux.nixos-guide -L` | PASS; both negative controls above FAIL as expected |
+| `nix fmt -- --fail-on-change`; `prettier --check` on changed Markdown; `git diff --check` | PASS |
 
 ## Not rehearsed
 
@@ -71,6 +94,7 @@ Branch `docs/deploy-rehearsal` from `origin/main`.
   of the containers.
 - **Upgrade and rollback flows** (`nixos-rebuild switch --rollback`, `--force-recreate`): only the restore
   halves were run.
+- **`rrsync` write-only restriction** of the off-host key (documented as optional).
 - **Waiting for a timer to fire** at its scheduled time, and pulling dumps from a real remote host
   (the VM test pushes to a second VM).
 - **Web Push delivery and OIDC login with the Compose stacks** (no reachable identity provider on the rehearsal hosts).
