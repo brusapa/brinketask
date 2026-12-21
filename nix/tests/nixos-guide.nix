@@ -17,6 +17,7 @@
   lib,
   testers,
   runCommand,
+  writeText,
   openssl,
   openssh,
   python3,
@@ -73,6 +74,24 @@ let
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
       -subj "/CN=${domain}" -addext "subjectAltName=DNS:${domain},DNS:${idpDomain}" \
       -keyout $out/key.pem -out $out/cert.pem
+  '';
+
+  # Stand-in for `docker` / `podman` in the Compose blocks: logs every call and, like the real
+  # `compose exec -T`, forwards (here: drains) stdin, recording where it came from and how many
+  # bytes it held. A restore block that lets `exec -T` read its own script therefore loses lines.
+  dockerStub = writeText "docker-stub" ''
+    #!/usr/bin/env bash
+    set -euo pipefail
+    entry="$*"
+    if [[ " $* " == *" exec -T "* ]]; then
+      source=$(readlink "/proc/$$/fd/0" || echo unknown)
+      bytes=$(wc -c | tr -d ' ')
+      entry+=" [stdin=$source bytes=$bytes]"
+    fi
+    printf '%s\n' "$entry" >> "''${DOCKER_STUB_LOG:?}"
+    if [[ " $* " == *" pg_dump "* ]]; then
+      printf 'PGDMP stub archive\n'
+    fi
   '';
 
   # SSH host key of the "backup host" node, so the guide's `programs.ssh.knownHosts` entry can be
@@ -329,11 +348,15 @@ testers.runNixOSTest {
         for out in (node_out, ossl_out):
             kv = dict(line.split("=", 1) for line in out.strip().splitlines())
             assert set(kv) == {"BRINKETASK_VAPID_PUBLIC_KEY", "BRINKETASK_VAPID_PRIVATE_KEY"}, out
+            # Same rules as apps/server/src/config.ts: exactly 32 decoded bytes, canonical unpadded
+            # base64url; the public key must belong to the private key.
             check = (
-                "const c=require('node:crypto');const e=c.createECDH('prime256v1');"
-                f"e.setPrivateKey(Buffer.from('{kv['BRINKETASK_VAPID_PRIVATE_KEY']}','base64url'));"
-                f"const ok=e.getPublicKey().toString('base64url')==='{kv['BRINKETASK_VAPID_PUBLIC_KEY']}';"
-                "process.exit(ok&&e.getPrivateKey().length===32?0:1)"
+                "const c=require('node:crypto');"
+                f"const priv='{kv['BRINKETASK_VAPID_PRIVATE_KEY']}';const pub='{kv['BRINKETASK_VAPID_PUBLIC_KEY']}';"
+                "const raw=Buffer.from(priv,'base64url');"
+                "if(raw.length!==32||raw.toString('base64url')!==priv)process.exit(2);"
+                "const e=c.createECDH('prime256v1');e.setPrivateKey(raw);"
+                "process.exit(e.getPublicKey().toString('base64url')===pub?0:1)"
             )
             machine.succeed(f"node -e \"{check}\"")
 
@@ -357,6 +380,7 @@ testers.runNixOSTest {
         stage_guide_block("nixos-dump.sh")
         machine.succeed("cd /root && bash /tmp/nixos-dump.sh")
         dump = machine.succeed("ls /root/brinketask-*.dump").strip()
+        machine.succeed(f"stat -c '%U %a' {dump} | grep -qx 'root 600'")  # the guide's (umask 077; ...)
         psql(f"INSERT INTO tasks (id, list_id, created_by, title, sort_key) VALUES ('018f0000-0000-7000-8000-000000000004', '{lst}', '{user}', 'task after dump', 'a1')")
         assert psql("SELECT count(*) FROM tasks") == "2"
         stage_guide_block("nixos-restore.sh")
@@ -397,6 +421,63 @@ testers.runNixOSTest {
         machine.succeed("systemd-analyze verify /tmp/brinketask-backup.service /tmp/brinketask-backup.timer")
         machine.succeed("systemd-analyze calendar '*-*-* 03:30:00' | grep -q 'Next elapse'")
 
+    with subtest("Compose backup script, dump and restore blocks run every step (stub docker)"):
+        for name in ("compose-dump.sh", "compose-restore.sh"):
+            stage_guide_block(name)
+            machine.succeed(f"bash -n /tmp/{name}")
+        machine.copy_from_host("${dockerStub}", "/tmp/stub-bin/docker")
+        machine.succeed("chmod 0755 /tmp/stub-bin/docker && mkdir -p /tmp/compose /tmp/caller")
+        stub_env = "PATH=/tmp/stub-bin:$PATH DOCKER_STUB_LOG"
+        stub_size = len("PGDMP stub archive\n")
+
+        # Backup script: relative BRINKETASK_BACKUP_DIR resolves against the caller's directory.
+        machine.succeed(
+            f"cd /tmp/caller && {stub_env}=/tmp/backup.log BRINKETASK_COMPOSE_DIR=/tmp/compose "
+            "BRINKETASK_BACKUP_DIR=rel-backups bash /tmp/compose-backup.sh < /dev/null"
+        )
+        out = machine.succeed("ls /tmp/caller/rel-backups/").split()
+        assert len(out) == 1 and out[0].startswith("brinketask-") and out[0].endswith(".dump"), out
+        machine.succeed(f"stat -c '%a' /tmp/caller/rel-backups/{out[0]} | grep -qx 600")
+        calls = machine.succeed("cat /tmp/backup.log").splitlines()
+        assert calls == [
+            "compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketask [stdin=/dev/null bytes=0]",
+            f"compose exec -T db pg_restore --file=- [stdin=/tmp/caller/rel-backups/{out[0]}.tmp bytes={stub_size}]",
+        ], calls
+
+        # Manual dump block.
+        machine.succeed(f"cd /tmp/compose && {stub_env}=/tmp/dump.log bash /tmp/compose-dump.sh < /dev/null")
+        cdump = machine.succeed("ls /tmp/compose/brinketask-*.dump").strip()
+        machine.succeed(f"stat -c '%a' {cdump} | grep -qx 600")
+
+        # Restore block: every step must run, and no `exec -T` call without input may read stdin.
+        machine.succeed(f"sed -i 's|brinketask-YYYYMMDDTHHMMSSZ.dump|{cdump}|' /tmp/compose-restore.sh")
+        machine.succeed(f"cd /tmp/compose && {stub_env}=/tmp/restore.log bash /tmp/compose-restore.sh")
+        calls = machine.succeed("cat /tmp/restore.log").splitlines()
+        counts = (
+            "SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; "
+            "SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
+        )
+        assert calls == [
+            "compose stop app",
+            f"compose exec -T db pg_restore --file=- [stdin={cdump} bytes={stub_size}]",
+            "compose exec -T db psql -U brinketask -d postgres -v ON_ERROR_STOP=1 "
+            "-c DROP DATABASE IF EXISTS brinketask; -c CREATE DATABASE brinketask OWNER brinketask; "
+            "[stdin=/dev/null bytes=0]",
+            "compose exec -T db pg_restore -U brinketask -d brinketask --no-owner --no-acl "
+            f"--role=brinketask --exit-on-error [stdin={cdump} bytes={stub_size}]",
+            f"compose exec -T db psql -U brinketask -d brinketask -v ON_ERROR_STOP=1 -c {counts} "
+            "[stdin=/dev/null bytes=0]",
+        ], calls
+
+        # Negative control: without `{ ... }` and `< /dev/null` (the original gap), the stub really
+        # swallows the rest of the script, so the restore never runs while the block exits 0.
+        machine.succeed(
+            "sed -e '/^{$/d' -e '/^}$/d' -e 's| < /dev/null$||' /tmp/compose-restore.sh > /tmp/compose-restore-broken.sh"
+        )
+        machine.succeed(f"cd /tmp/compose && {stub_env}=/tmp/broken.log bash /tmp/compose-restore-broken.sh")
+        calls = machine.succeed("cat /tmp/broken.log").splitlines()
+        assert len(calls) == 3 and "DROP DATABASE" in calls[2] and "bytes=0" not in calls[2], calls
+
     with subtest("automated backup writes a dump and copies it off-host"):
         backup.wait_for_unit("sshd.service")
         pub = machine.succeed("cat /var/lib/brinketask-offsite/id_ed25519.pub").strip()
@@ -411,20 +492,39 @@ testers.runNixOSTest {
         machine.succeed("gzip -t /var/backup/postgresql/brinketask.sql.gz")
         backup.wait_until_succeeds("ls /srv/backup-home/brinketask-*.sql.gz", timeout=60)
         copied = backup.succeed("ls /srv/backup-home/brinketask-*.sql.gz").strip()
+        backup.succeed(f"stat -c '%U %a' {copied} | grep -qx 'backup 600'")
         backup.succeed(f"zcat {copied} > /tmp/copied.sql && grep -q 'task before dump' /tmp/copied.sql")
+        # Fetch the copy back as an operator would for disaster recovery: root-owned, mode 0600, in a
+        # directory the postgres user cannot read.
+        machine.succeed(
+            "install -d -m 0700 /root/offsite-restore && "
+            "rsync -e 'ssh -i /var/lib/brinketask-offsite/id_ed25519 -o BatchMode=yes' "
+            f"backup@backup.example.com:{copied.rsplit('/', 1)[1]} /root/offsite-restore/"
+        )
+        offsite_dump = machine.succeed("ls /root/offsite-restore/brinketask-*.sql.gz").strip()
+        machine.succeed(f"stat -c '%U %a' {offsite_dump} | grep -qx 'root 600'")
+        machine.fail(f"sudo -u postgres test -r {offsite_dump}")
 
-    with subtest("restore from the plain SQL dump after data loss"):
-        psql("DELETE FROM tasks")
-        assert psql("SELECT count(*) FROM tasks") == "0"
-        run_guide_block("nixos-restore-sql.sh")
-        machine.fail("systemctl is-active brinketask.service")
-        assert psql("SELECT title FROM tasks") == "task before dump"
-        assert psql("SELECT tableowner FROM pg_tables WHERE tablename = 'tasks'") == "brinketask"
-        machine.succeed("systemctl start brinketask.service")
-        machine.wait_until_succeeds(f"curl --fail --silent {base}/healthz", timeout=60)
-        assert psql("SELECT count(*) FROM drizzle.__drizzle_migrations") == "${toString migrationCount}"
+    with subtest("restore from the plain SQL dump after data loss (local and off-host copy)"):
+        stage_guide_block("nixos-restore-sql.sh")
+        machine.succeed(
+            "sed 's|/var/backup/postgresql/brinketask.sql.gz|" + offsite_dump + "|' "
+            "/tmp/nixos-restore-sql.sh > /tmp/nixos-restore-sql-offsite.sh"
+        )
+        for script in ("nixos-restore-sql.sh", "nixos-restore-sql-offsite.sh"):
+            psql("DELETE FROM tasks")
+            assert psql("SELECT count(*) FROM tasks") == "0"
+            machine.succeed(f"bash /tmp/{script}")
+            machine.fail("systemctl is-active brinketask.service")
+            assert psql("SELECT title FROM tasks") == "task before dump"
+            assert psql("SELECT tableowner FROM pg_tables WHERE tablename = 'tasks'") == "brinketask"
+            machine.succeed("systemctl start brinketask.service")
+            machine.wait_until_succeeds(f"curl --fail --silent {base}/healthz", timeout=60)
+            assert psql("SELECT count(*) FROM drizzle.__drizzle_migrations") == "${toString migrationCount}"
 
     with subtest("no secret reaches the journal"):
+        # Positive control first, so an empty or unreadable journal cannot pass vacuously.
+        machine.succeed("journalctl -u brinketask.service --output=cat | grep -qF 'database migrations up to date'")
         machine.fail("journalctl -u brinketask.service --output=cat | grep -qF 'guide-rehearsal-oidc-client-secret'")
         machine.fail("journalctl -u brinketask.service --output=cat | grep -qF '${vapidPrivateKey}'")
   '';
