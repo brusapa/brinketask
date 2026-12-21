@@ -962,7 +962,10 @@ sudo cat /var/lib/brinketask-offsite/id_ed25519.pub
     serviceConfig.Type = "oneshot"; # runs as root so it can read the 0700 backup directory
     script = ''
       stamp=$(date -u +%Y%m%dT%H%M%SZ)
-      rsync -e "ssh -i /var/lib/brinketask-offsite/id_ed25519" \
+      # BatchMode: fail instead of prompting; StrictHostKeyChecking: only the pinned host key below.
+      # --chmod=F600: the copy is created mode 0600 on the backup host whatever its umask.
+      rsync --chmod=F600 \
+        -e "ssh -i /var/lib/brinketask-offsite/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes" \
         /var/backup/postgresql/brinketask.sql.gz \
         "backup@backup.example.com:brinketask-$stamp.sql.gz"
     '';
@@ -972,9 +975,13 @@ sudo cat /var/lib/brinketask-offsite/id_ed25519.pub
 ```
 
 Prune old copies on the backup host (for example `find <dir> -name 'brinketask-*.sql.gz' -mtime +30
--delete` from cron or a timer there); the BrinkeTask host never needs delete rights. Also copy the
-VAPID keys and secret files (table above) once, and again whenever they change; they are not part
-of the dump.
+-delete` from cron or a timer there). The copy job itself never deletes or overwrites remote files
+(every copy gets a new timestamped name), but a plain `authorized_keys` entry still gives the key
+a full shell as the `backup` user. If you want the backup host to enforce write-only access,
+restrict the key there, for example with `rrsync` (usually shipped with rsync 3.2.4 and later):
+`restrict,command="rrsync -wo /srv/backups/brinketask" ssh-ed25519 AAAA... brinketask-offsite`
+(the copy then lands in `/srv/backups/brinketask/`). Also copy the VAPID keys and secret files
+(table above) once, and again whenever they change; they are not part of the dump.
 
 **Docker / Podman Compose.** The Compose stack has no scheduler for backups; use a systemd timer on
 the host. Save this script as `/usr/local/bin/brinketask-backup.sh` (mode `0755`):
@@ -984,17 +991,19 @@ the host. Save this script as `/usr/local/bin/brinketask-backup.sh` (mode `0755`
 # Dump the BrinkeTask database from the Compose `db` service and prune old dumps.
 set -euo pipefail
 umask 077
-cd "${BRINKETASK_COMPOSE_DIR:?set BRINKETASK_COMPOSE_DIR to the directory containing compose.yaml}"
+compose_dir="${BRINKETASK_COMPOSE_DIR:?set BRINKETASK_COMPOSE_DIR to the directory containing compose.yaml}"
 backup_dir="${BRINKETASK_BACKUP_DIR:?set BRINKETASK_BACKUP_DIR}"
+backup_dir="$(realpath -m -- "$backup_dir")" # resolve a relative path before changing directory
 keep_days="${BRINKETASK_BACKUP_KEEP_DAYS:-14}"
-compose="${BRINKETASK_COMPOSE:-docker compose}" # or: podman compose
+read -r -a compose <<< "${BRINKETASK_COMPOSE:-docker compose}" # or: podman compose
 
+cd "$compose_dir"
 mkdir -p "$backup_dir"
 out="$backup_dir/brinketask-$(date -u +%Y%m%dT%H%M%SZ).dump"
 trap 'rm -f "$out.tmp"' EXIT # never leave a partial dump behind
-$compose exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketask > "$out.tmp"
+"${compose[@]}" exec -T db pg_dump -U brinketask -Fc --no-owner --no-acl brinketask > "$out.tmp"
 # Verify the whole archive before publishing it under its final name.
-$compose exec -T db pg_restore --file=- < "$out.tmp" > /dev/null
+"${compose[@]}" exec -T db pg_restore --file=- < "$out.tmp" > /dev/null
 mv "$out.tmp" "$out"
 find "$backup_dir" -maxdepth 1 -name 'brinketask-*.dump' -mtime "+$keep_days" -delete
 ```
@@ -1055,11 +1064,13 @@ A backup that only exists on the same disk as the database does not protect agai
 #### Restore
 
 Restore into a **fresh** database owned by the application role (`brinketask`). Each procedure
-below runs inside a fail-fast `bash` block (`set -euo pipefail`) that **stops the application
-first**, reads and verifies the full dump archive **before** dropping the database, and **ends with
-the application stopped** so any error (including a missing, unreadable, or truncated dump) leaves
-BrinkeTask stopped and a rollback never restarts the newer release before switching versions. Do
-**not** rely on `pg_restore --clean`: `--clean` only drops objects present in the dump, so tables,
+below runs inside a fail-fast `bash` block (`set -euo pipefail`) wrapped in `{ ... }`, so Bash
+reads the whole procedure before running any command and no command (for example `sudo` with
+`use_pty`, or `docker compose exec -T`) can consume the rest of the script from standard input.
+Each block **stops the application first**, reads and verifies the full dump archive **before**
+dropping the database, and **ends with the application stopped** so any error (including a
+missing, unreadable, or truncated dump) leaves BrinkeTask stopped and a rollback never restarts the
+newer release before switching versions. Do **not** rely on `pg_restore --clean`: `--clean` only drops objects present in the dump, so tables,
 columns, or indexes introduced by a later migration would remain after a rollback. Passing
 `--role=brinketask` ensures every restored schema, table, sequence, and index is owned by the
 application role rather than the database administrator (`postgres`):
@@ -1067,6 +1078,7 @@ application role rather than the database administrator (`postgres`):
 ```sh
 # NixOS (local PostgreSQL — role "brinketask" is a non-superuser DynamicUser role):
 bash <<'EOF'
+{
 set -euo pipefail
 DUMP="brinketask-YYYYMMDDTHHMMSSZ.dump"
 # Stop the application first so any subsequent preflight or restore failure leaves it stopped:
@@ -1085,32 +1097,36 @@ sudo -u postgres pg_restore -d brinketask \
 # Verify ownership and readability as the non-superuser application role:
 sudo -u postgres psql -d brinketask -v ON_ERROR_STOP=1 \
   -c "SET ROLE brinketask; SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
+}
 EOF
 ```
 
 For a dump written by `services.postgresqlBackup` (plain SQL, created with `-C`) use `psql`
 instead of `pg_restore`. The dump re-creates the database and its owner itself, so only drop the
-old database first. The `postgres` user must be able to read the file (the backup directory is
-readable by it; if you copy a dump back from the backup host, put it somewhere `postgres` can
-read, such as `/var/backup/postgresql/`):
+old database first. The dump is read with `sudo` (as `root`) and piped into `psql`, so it works
+both for `/var/backup/postgresql/brinketask.sql.gz` and for a mode-`0600` copy fetched back from
+the backup host into any directory (for example `/root/`), without moving or `chown`ing it; set
+`DUMP` to that file:
 
 ```sh
 # NixOS, dump from services.postgresqlBackup:
 bash <<'EOF'
+{
 set -euo pipefail
 DUMP="/var/backup/postgresql/brinketask.sql.gz"
 # Stop the application first so any subsequent preflight or restore failure leaves it stopped:
 sudo systemctl stop brinketask.service
 # Verify the whole gzip stream BEFORE dropping the database:
-sudo -u postgres gzip -t "$DUMP"
+sudo gzip -t "$DUMP"
 
 sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS brinketask;"
 # The dump contains CREATE DATABASE ... and ALTER DATABASE ... OWNER TO brinketask itself:
-sudo -u postgres zcat "$DUMP" | sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 -q
+sudo zcat "$DUMP" | sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 -q
 # Verify ownership and readability as the non-superuser application role:
 sudo -u postgres psql -d brinketask -v ON_ERROR_STOP=1 \
   -c "SET ROLE brinketask; SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;"
+}
 EOF
 ```
 
@@ -1119,6 +1135,7 @@ EOF
 # `systemctl --user stop brinketask.service` and replace `docker compose exec -T db` with
 # `podman exec -i systemd-brinketask-db`):
 bash <<'EOF'
+{
 set -euo pipefail
 DUMP="brinketask-YYYYMMDDTHHMMSSZ.dump"
 # Stop the application first so any subsequent preflight or restore failure leaves it stopped:
@@ -1128,8 +1145,9 @@ docker compose stop app
 test -r "$DUMP"
 docker compose exec -T db pg_restore --file=- < "$DUMP" > /dev/null
 
-# `< /dev/null` is essential: `exec -T` would otherwise read the rest of this script from stdin,
-# so the restore below would silently never run (while the block still exits 0).
+# Keep `< /dev/null` on `exec -T` calls that take no input: `exec -T` forwards stdin, so without
+# it (and without the `{ ... }` wrapper) psql would read the rest of this script and the restore
+# below would silently never run (while the block still exits 0).
 docker compose exec -T db psql -U brinketask -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS brinketask;" \
   -c "CREATE DATABASE brinketask OWNER brinketask;" < /dev/null
@@ -1140,11 +1158,12 @@ docker compose exec -T db pg_restore -U brinketask -d brinketask \
 # prepend `SET ROLE <app_role>;` just like the NixOS check above):
 docker compose exec -T db psql -U brinketask -d brinketask -v ON_ERROR_STOP=1 \
   -c "SELECT count(*) AS users FROM users; SELECT count(*) AS tasks FROM tasks; SELECT count(*) AS migrations FROM drizzle.__drizzle_migrations;" < /dev/null
+}
 EOF
 ```
 
-Both blocks intentionally leave BrinkeTask **stopped**. **Only after** the block exits `0` and
-the verification counts look right, bring the right release back up:
+All three restore blocks intentionally leave BrinkeTask **stopped**. **Only after** the block
+exits `0` and the verification counts look right, bring the right release back up:
 
 - **Rolling back to a previous release** (never restart the release being rolled back first, or
   automatic startup migrations can re-apply the schema change):

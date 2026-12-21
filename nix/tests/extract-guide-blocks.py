@@ -19,7 +19,7 @@ SELECTORS = {
     "vapid-openssl.sh": "openssl ecparam -name prime256v1",
     "nixos-dump.sh": "sudo -u postgres pg_dump -Fc",
     "nixos-restore.sh": "sudo -u postgres pg_restore -d brinketask",
-    "nixos-restore-sql.sh": "zcat \"$DUMP\"",
+    "nixos-restore-sql.sh": "sudo zcat \"$DUMP\"",
     "nixos-secrets-setup.sh": "install -d -m 0700 /var/lib/brinketask-secrets",
     "offsite-setup.sh": "ssh-keygen -t ed25519",
     "nixos-backup-config.nix": "services.postgresqlBackup = {",
