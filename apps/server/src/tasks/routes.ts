@@ -53,6 +53,7 @@ import {
   updateTask,
   updateUserProfile,
 } from './service.js';
+import { getSidebarCounts } from './counts.js';
 import { searchTasks } from './search.js';
 import {
   listCompletedView,
@@ -267,6 +268,12 @@ export function createTaskApiRoutes({ db, now, logger }: TaskRoutesDeps): Hono<A
   });
 
   // --- Smart list & tag views ---
+
+  router.get('/counts', async (c) => {
+    const userId = requireUserId(c);
+    const result = await getSidebarCounts(db, userId, now(), logger);
+    return c.json(result, 200);
+  });
 
   router.get('/views/today', async (c) => {
     const userId = requireUserId(c);

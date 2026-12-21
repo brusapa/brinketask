@@ -1,4 +1,5 @@
 import {
+  countsResponseSchema,
   listsResponseSchema,
   tasksResponseSchema,
   taskResponseSchema,
@@ -113,6 +114,8 @@ export async function request<T>(
   return schema.parse(await response.json());
 }
 export const lists = () => request('/lists', listsResponseSchema);
+export const counts = (signal?: AbortSignal) =>
+  request('/counts', countsResponseSchema, 'GET', undefined, signal);
 export const tasks = (id: string, sort: TaskSortMode = 'manual') =>
   request(
     '/lists/' + id + '/tasks' + (sort === 'manual' ? '' : '?sort=' + sort),

@@ -43,7 +43,7 @@ import {
  * task's civil date by up to 2 days across zone boundaries. Widening the SQL `due_date`
  * pre-filter by +/- 2 days guarantees zero missed edge rows before exact core classification.
  */
-const PINNED_DATE_PADDING_DAYS = 2;
+export const PINNED_DATE_PADDING_DAYS = 2;
 
 const MAX_CURSOR_LENGTH = 256;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
@@ -114,7 +114,18 @@ function decodeCompletedCursor(raw: string): DecodedCompletedCursor {
   };
 }
 
-function rowToSmartListDateInput(row: TaskRow): SmartListTaskDateInput {
+export type SmartListCandidateRow = Pick<
+  TaskRow,
+  'id' | 'dateKind' | 'dueDate' | 'dueTime' | 'timeZone' | 'dueAt'
+>;
+
+export interface AccessibleListMeta {
+  readonly id: string;
+  readonly kind: string;
+  readonly ownerId: string;
+}
+
+function rowToSmartListDateInput(row: SmartListCandidateRow): SmartListTaskDateInput {
   return {
     dateKind: row.dateKind as TaskDateKind,
     dueDate: row.dueDate,
@@ -124,7 +135,7 @@ function rowToSmartListDateInput(row: TaskRow): SmartListTaskDateInput {
   };
 }
 
-async function readUserTimeZone(tx: Tx, userId: string, logger?: Logger): Promise<string> {
+export async function readUserTimeZone(tx: Tx, userId: string, logger?: Logger): Promise<string> {
   const [user] = await tx
     .select({ timeZone: users.timeZone })
     .from(users)
@@ -138,8 +149,8 @@ async function readUserTimeZone(tx: Tx, userId: string, logger?: Logger): Promis
  * Classifies one stored task row defensively so a single invalid stored `time_zone` (or corrupted
  * schedule) falls back to `'UTC'` or skips the row cleanly instead of failing the whole view with 500.
  */
-function classifyRowSafely(
-  row: TaskRow,
+export function classifyRowSafely(
+  row: SmartListCandidateRow,
   profileZone: string,
   now: Temporal.Instant,
   logger: Logger | undefined,
@@ -184,12 +195,16 @@ function classifyRowSafely(
   }
 }
 
-async function loadAccessibleListIds(tx: Tx, userId: string): Promise<string[]> {
-  const rows = await tx
-    .select({ id: lists.id })
+export async function loadAccessibleLists(tx: Tx, userId: string): Promise<AccessibleListMeta[]> {
+  return tx
+    .select({ id: lists.id, kind: lists.kind, ownerId: lists.ownerId })
     .from(listMembers)
     .innerJoin(lists, eq(lists.id, listMembers.listId))
     .where(and(eq(listMembers.userId, userId), isNull(lists.deletedAt)));
+}
+
+export async function loadAccessibleListIds(tx: Tx, userId: string): Promise<string[]> {
+  const rows = await loadAccessibleLists(tx, userId);
   return rows.map((r) => r.id);
 }
 
